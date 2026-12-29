@@ -9,7 +9,7 @@
 #pragma once
 
 #include "script_export_macroses.h"
-#include "../xr_3da/NET_Server_Trash\NET_utils.h"
+#include "../xr_3da/NET_Server_Trash/NET_utils.h"
 #include "ai_space.h"
 #include "script_engine.h"
 
@@ -31,7 +31,6 @@ class CALifeSmartTerrainTask;
     DEFINE_LUA_WRAPPER_CONST_METHOD_0(can_switch_offline, bool) \
     DEFINE_LUA_WRAPPER_CONST_METHOD_0(interactive, bool)
 
-#ifdef XRGAME_EXPORTS
 #define INHERIT_DYNAMIC_ALIFE \
     INHERIT_ALIFE \
     DEFINE_LUA_WRAPPER_METHOD_V0(on_spawn) \
@@ -39,11 +38,7 @@ class CALifeSmartTerrainTask;
     DEFINE_LUA_WRAPPER_METHOD_V0(on_register) \
     DEFINE_LUA_WRAPPER_METHOD_V0(on_unregister) \
     DEFINE_LUA_WRAPPER_CONST_METHOD_0(keep_saved_data_anyway, bool)
-#else
-#define INHERIT_DYNAMIC_ALIFE INHERIT_ALIFE
-#endif
 
-#ifdef XRGAME_EXPORTS
 #define INHERIT_ZONE \
     INHERIT_DYNAMIC_ALIFE \
     DEFINE_LUA_WRAPPER_METHOD_V0(update) \
@@ -54,28 +49,13 @@ class CALifeSmartTerrainTask;
     DEFINE_LUA_WRAPPER_METHOD_V1(unregister_npc, CSE_ALifeMonsterAbstract*) \
     DEFINE_LUA_WRAPPER_METHOD_1(task, CALifeSmartTerrainTask*, CSE_ALifeMonsterAbstract*) \
     DEFINE_LUA_WRAPPER_METHOD_0(detect_probability, float)
-#else
-#define INHERIT_ZONE \
-    INHERIT_DYNAMIC_ALIFE \
-    DEFINE_LUA_WRAPPER_METHOD_V0(update) \
-    DEFINE_LUA_WRAPPER_METHOD_V1(smart_touch, CSE_ALifeMonsterAbstract*) \
-    DEFINE_LUA_WRAPPER_METHOD_0(detect_probability, float)
-#endif
 
-#ifdef XRGAME_EXPORTS
 #define INHERIT_CREATURE \
     INHERIT_DYNAMIC_ALIFE \
     DEFINE_LUA_WRAPPER_METHOD_0(g_team, u8) \
     DEFINE_LUA_WRAPPER_METHOD_0(g_squad, u8) \
     DEFINE_LUA_WRAPPER_METHOD_0(g_group, u8) \
     DEFINE_LUA_WRAPPER_METHOD_V1(on_death, CSE_Abstract*)
-#else // XRGAME_EXPORTS
-#define INHERIT_CREATURE \
-    INHERIT_DYNAMIC_ALIFE \
-    DEFINE_LUA_WRAPPER_METHOD_0(g_team, u8) \
-    DEFINE_LUA_WRAPPER_METHOD_0(g_squad, u8) \
-    DEFINE_LUA_WRAPPER_METHOD_0(g_group, u8)
-#endif // XRGAME_EXPORTS
 
 #define INHERIT_MONSTER \
     INHERIT_CREATURE \
@@ -171,31 +151,19 @@ struct CWrapperAbstractItem : public T, public luabind::wrap_base
     DEFINE_LUABIND_VIRTUAL_FUNCTION_EXPLICIT_CONST_0(a, b, used_ai_locations, bool) \
     DEFINE_LUABIND_VIRTUAL_FUNCTION(a, b, can_save)
 
-#ifdef XRGAME_EXPORTS
 #define luabind_virtual_dynamic_alife(a, b) \
     DEFINE_LUABIND_VIRTUAL_FUNCTION(a, b, on_spawn) \
     DEFINE_LUABIND_VIRTUAL_FUNCTION(a, b, on_before_register) \
     DEFINE_LUABIND_VIRTUAL_FUNCTION(a, b, on_register) \
     DEFINE_LUABIND_VIRTUAL_FUNCTION(a, b, on_unregister) \
     DEFINE_LUABIND_VIRTUAL_FUNCTION(a, b, keep_saved_data_anyway)
-#else
-#define luabind_virtual_dynamic_alife(a, b)
-#endif
 
-#ifdef XRGAME_EXPORTS
 #define luabind_virtual_creature(a, b) \
     DEFINE_LUABIND_VIRTUAL_FUNCTION(a, b, g_team) \
     DEFINE_LUABIND_VIRTUAL_FUNCTION(a, b, g_squad) \
     DEFINE_LUABIND_VIRTUAL_FUNCTION(a, b, g_group) \
     DEFINE_LUABIND_VIRTUAL_FUNCTION(a, b, on_death)
-#else // XRGAME_EXPORTS
-#define luabind_virtual_creature(a, b) \
-    DEFINE_LUABIND_VIRTUAL_FUNCTION(a, b, g_team) \
-    DEFINE_LUABIND_VIRTUAL_FUNCTION(a, b, g_squad) \
-    DEFINE_LUABIND_VIRTUAL_FUNCTION(a, b, g_group)
-#endif // XRGAME_EXPORTS
 
-#ifdef XRGAME_EXPORTS
 #define luabind_virtual_zone(a, b) \
     DEFINE_LUABIND_VIRTUAL_FUNCTION(a, b, update) \
     DEFINE_LUABIND_VIRTUAL_FUNCTION(a, b, smart_touch) \
@@ -205,12 +173,6 @@ struct CWrapperAbstractItem : public T, public luabind::wrap_base
     DEFINE_LUABIND_VIRTUAL_FUNCTION(a, b, unregister_npc) \
     DEFINE_LUABIND_VIRTUAL_FUNCTION(a, b, task) \
     DEFINE_LUABIND_VIRTUAL_FUNCTION(a, b, detect_probability)
-#else
-#define luabind_virtual_zone(a, b) \
-    DEFINE_LUABIND_VIRTUAL_FUNCTION(a, b, update) \
-    DEFINE_LUABIND_VIRTUAL_FUNCTION(a, b, smart_touch) \
-    DEFINE_LUABIND_VIRTUAL_FUNCTION(a, b, detect_probability)
-#endif
 
 #define luabind_virtual_monster(a, b) DEFINE_LUABIND_VIRTUAL_FUNCTION(a, b, update)
 

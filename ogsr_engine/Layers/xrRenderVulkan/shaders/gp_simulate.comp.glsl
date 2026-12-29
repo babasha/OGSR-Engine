@@ -216,7 +216,7 @@ void main()
 
     if (dead) {
         p.pos_age.w = -1.0;
-        pool[idx]   = p;
+        gp_store(idx, p);
         uint fi = atomicAdd(counters[0], 1u);    // push slot back to free-list
         freeList[fi] = idx;
         // #5: release the per-program alive budget (defId bit31 = HUD → mask).
@@ -233,7 +233,7 @@ void main()
     p.size      = size;
     p.rot       = rot;
     p.colorRGBA = gp_packBGRA(col);
-    pool[idx]   = p;
+    gp_store(idx, p);
 
     // Route into one of 4 alive groups so the draw can issue one indirect draw
     // per (projection × blend) combo: world/HUD × alpha/additive. aliveList has

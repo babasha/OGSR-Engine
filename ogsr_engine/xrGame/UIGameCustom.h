@@ -91,6 +91,7 @@ public:
 
     SDrawStaticStruct* AddCustomStatic(LPCSTR id, bool bSingleInstance);
     SDrawStaticStruct* GetCustomStatic(LPCSTR id);
+    SDrawStaticStruct* GetCustomStatic(const shared_str& id); // no string-table lookup (the RmlUi HUD asks every frame)
     void RemoveCustomStatic(LPCSTR id);
 
     virtual shared_str shedule_Name() const { return shared_str("CUIGameCustom"); };

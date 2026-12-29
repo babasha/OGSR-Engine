@@ -6,17 +6,61 @@
 //	Description : Object actions
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "object_actions.h"
-#include "inventory.h"
+#include "Inventory.h"
 #include "ai/stalker/ai_stalker.h"
 #include "xr_level_controller.h"
-#include "xrmessages.h"
-#include "fooditem.h"
-#include "weapon.h"
-#include "weaponmagazined.h"
+#include "xrMessages.h"
+#include "FoodItem.h"
+#include "Weapon.h"
+#include "WeaponMagazined.h"
 #include "object_handler_space.h"
 #include "stalker_animation_manager.h"
+
+namespace
+{
+// ⭐⭐⭐How long a weapon-in-hands transition may last before we admit that the
+// animation which was supposed to end it is never going to.
+//
+// The four strapping/unstrapping actions below all have the same shape: they
+// arm a TORSO ANIMATION CALLBACK in initialize() and clear their world property
+// in exactly one place -- on_animation_end(). So an animation that never plays
+// does not make the transition instant, it makes it ETERNAL. And while
+// eWorldPropertyStrapped2Idle (or its siblings) stays set, CObjectHandler::
+// weapon_unstrapped() returns false, which means the creature is holding a
+// weapon it can never fire.
+//
+// ⚠⚠Measured 28-07-2026 on the headless host, five against five: NINE of ten
+// stalkers sat in Unstrapping2Idle for the whole engagement -- combat planner
+// running, an enemy selected, ready_to_kill=1, a full magazine -- while the one
+// creature that reached "Show" did every kill in the fight. Five men died
+// without a shot fired between them.
+//
+// ⭐This is the same bug, one layer down, as the one already fixed in
+// CHudItem::PlayHUDMotion 27-07 (see untimed_state_duration there): that one was
+// the WEAPON's own state machine, this one is the STALKER's. The same reading
+// applies -- "the animation does not exist" means "it takes its nominal time",
+// not "it never ends".
+//
+// Deliberately generous. A real torso animation for drawing or slinging a rifle
+// runs well under a second, finishes first and removes its own callback, so a
+// client with content never reaches this path; it exists to stop a MISSING one
+// from lasting for ever.
+constexpr u32 k_weapon_transition_timeout = 1500;
+
+// Says it once, so a headless server does not print this per creature per state.
+void say_transition_timed_out(const char* which)
+{
+    static bool s_said = false;
+    if (!s_said)
+    {
+        s_said = true;
+        Msg("! [object_handler] '%s' waited %u ms for a torso animation that never ended -- ending it on a timer. A creature stuck here can never fire.", which,
+            k_weapon_transition_timeout);
+    }
+}
+} // namespace
 
 #define ALLOW_STRANGE_BEHAVIOUR
 
@@ -282,12 +326,24 @@ void CObjectActionStrapping::initialize()
 
     object().animation().torso().add_callback(fastdelegate::MakeDelegate(this, &CObjectActionStrapping::on_animation_end));
 
+    // Backstop: see k_weapon_transition_timeout.
+    m_animation_deadline = Device.dwTimeGlobal + k_weapon_transition_timeout;
+
     //	Msg							("[%6d][%s] adding callback CObjectActionStrapping::on_animation_end",Device.dwTimeGlobal,*object().cName());
 }
 
 void CObjectActionStrapping::execute()
 {
     inherited::execute();
+
+    // Backstop for a torso animation that is never going to end. See
+    // k_weapon_transition_timeout: without this the creature can never fire.
+    if (!m_callback_removed && Device.dwTimeGlobal > m_animation_deadline)
+    {
+        say_transition_timed_out("CObjectActionStrapping");
+        on_animation_end();
+        return;
+    }
 
     VERIFY(m_item);
     VERIFY(object().inventory().ActiveItem());
@@ -360,12 +416,24 @@ void CObjectActionStrappingToIdle::initialize()
 
     object().animation().torso().add_callback(fastdelegate::MakeDelegate(this, &CObjectActionStrappingToIdle::on_animation_end));
 
+    // Backstop: see k_weapon_transition_timeout.
+    m_animation_deadline = Device.dwTimeGlobal + k_weapon_transition_timeout;
+
     //	Msg							("[%6d][%s] adding callback CObjectActionStrappingToIdle::on_animation_end",Device.dwTimeGlobal,*object().cName());
 }
 
 void CObjectActionStrappingToIdle::execute()
 {
     inherited::execute();
+
+    // Backstop for a torso animation that is never going to end. See
+    // k_weapon_transition_timeout: without this the creature can never fire.
+    if (!m_callback_removed && Device.dwTimeGlobal > m_animation_deadline)
+    {
+        say_transition_timed_out("CObjectActionStrappingToIdle");
+        on_animation_end();
+        return;
+    }
 
     VERIFY(m_item);
     VERIFY(object().inventory().ActiveItem());
@@ -439,12 +507,24 @@ void CObjectActionUnstrapping::initialize()
 
     object().animation().torso().add_callback(fastdelegate::MakeDelegate(this, &CObjectActionUnstrapping::on_animation_end));
 
+    // Backstop: see k_weapon_transition_timeout.
+    m_animation_deadline = Device.dwTimeGlobal + k_weapon_transition_timeout;
+
     //	Msg							("[%6d][%s] adding callback CObjectActionUnstrapping::on_animation_end",Device.dwTimeGlobal,*object().cName());
 }
 
 void CObjectActionUnstrapping::execute()
 {
     inherited::execute();
+
+    // Backstop for a torso animation that is never going to end. See
+    // k_weapon_transition_timeout: without this the creature can never fire.
+    if (!m_callback_removed && Device.dwTimeGlobal > m_animation_deadline)
+    {
+        say_transition_timed_out("CObjectActionUnstrapping");
+        on_animation_end();
+        return;
+    }
 
     VERIFY(m_item);
     VERIFY(object().inventory().ActiveItem());
@@ -516,12 +596,24 @@ void CObjectActionUnstrappingToIdle::initialize()
 
     object().animation().torso().add_callback(fastdelegate::MakeDelegate(this, &CObjectActionUnstrappingToIdle::on_animation_end));
 
+    // Backstop: see k_weapon_transition_timeout.
+    m_animation_deadline = Device.dwTimeGlobal + k_weapon_transition_timeout;
+
     //	Msg							("[%6d][%s] adding callback CObjectActionUnstrappingToIdle::on_animation_end",Device.dwTimeGlobal,*object().cName());
 }
 
 void CObjectActionUnstrappingToIdle::execute()
 {
     inherited::execute();
+
+    // Backstop for a torso animation that is never going to end. See
+    // k_weapon_transition_timeout: without this the creature can never fire.
+    if (!m_callback_removed && Device.dwTimeGlobal > m_animation_deadline)
+    {
+        say_transition_timed_out("CObjectActionUnstrappingToIdle");
+        on_animation_end();
+        return;
+    }
 
     VERIFY(m_item);
     VERIFY(object().inventory().ActiveItem());

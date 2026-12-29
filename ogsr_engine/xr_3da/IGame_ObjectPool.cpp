@@ -1,9 +1,9 @@
 #include "stdafx.h"
-#include "igame_level.h"
+#include "IGame_Level.h"
 #include "IGame_Persistent.h"
-#include "igame_objectpool.h"
+#include "IGame_ObjectPool.h"
 #include "xr_object.h"
-#include "..\xr_3da\x_ray.h"
+#include "../xr_3da/x_ray.h"
 
 IGame_ObjectPool::IGame_ObjectPool(void) {}
 
@@ -64,11 +64,27 @@ void IGame_ObjectPool::clear()
     m_PrefetchObjects.clear();
 }
 
+// Spawn-burst profiling (see SpawnProf in xrGameLevel_network_spawn.cpp). This
+// call is 1161 deep on the first precache frame and measured 80-111 ms of it.
+namespace SpawnProf
+{
+extern u64 s_clsid, s_alloc, s_objLoad;
+struct scope
+{
+    u64& sink;
+    u64  t0;
+    scope(u64& s) : sink(s), t0(CPU::QPC()) {}
+    ~scope() { sink += CPU::QPC() - t0; }
+};
+}   // namespace SpawnProf
+
 CObject* IGame_ObjectPool::create(LPCSTR name)
 {
-    CLASS_ID CLS = pSettings->r_clsid(name, "class");
-    CObject* O = (CObject*)NEW_INSTANCE(CLS);
-    O->Load(name);
+    CLASS_ID CLS;
+    { SpawnProf::scope _p(SpawnProf::s_clsid);   CLS = pSettings->r_clsid(name, "class"); }
+    CObject* O;
+    { SpawnProf::scope _p(SpawnProf::s_alloc);   O = (CObject*)NEW_INSTANCE(CLS); }
+    { SpawnProf::scope _p(SpawnProf::s_objLoad); O->Load(name); }
     return O;
 }
 

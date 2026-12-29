@@ -1,7 +1,7 @@
 #pragma once
-#include "missile.h"
-#include "explosive.h"
-#include "..\xr_3da\feel_touch.h"
+#include "Missile.h"
+#include "Explosive.h"
+#include "../xr_3da/Feel_Touch.h"
 
 #define SND_RIC_COUNT 5
 
@@ -56,6 +56,8 @@ private:
     void TrySwitchGrenade(CGrenade* grenade = nullptr);
     float m_grenade_detonation_threshold_hit{};
     bool m_thrown{};
+    u32 m_next_heard{};   // next time the stalkers round a live grenade are told of it (alert_nearby)
+    void alert_nearby();
 
 protected:
     virtual void UpdateXForm() { CMissile::UpdateXForm(); };

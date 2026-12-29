@@ -2,11 +2,11 @@
 
 #include "../../../Include/xrRender/KinematicsAnimated.h"
 #include "../../../xr_3da/bone.h"
-#include "../../../xr_3da/cameramanager.h"
+#include "../../../xr_3da/CameraManager.h"
 
 typedef u32 TTime;
 
-#define COLOR D3DCOLOR_XRGB
+#define COLOR color_xrgb
 #define COLOR_RED COLOR(255, 0, 0)
 #define COLOR_GREEN COLOR(0, 255, 0)
 #define COLOR_BLUE COLOR(0, 0, 255)
@@ -17,21 +17,13 @@ class CBlend;
 #define ASP_MOVE_BKWD (1 << 0)
 #define ASP_DRAG_CORPSE (1 << 1)
 #define ASP_CHECK_CORPSE (1 << 2)
-#define ASP_ATTACK_RAT (1 << 3)
-#define ASP_ATTACK_RAT_JUMP (1 << 4)
 #define ASP_STAND_SCARED (1 << 5)
 #define ASP_THREATEN (1 << 6)
 #define ASP_BACK_ATTACK (1 << 7)
 #define ASP_ROTATION_JUMP (1 << 8)
-#define ASP_ROTATION_RUN_LEFT (1 << 9)
-#define ASP_ROTATION_RUN_RIGHT (1 << 10)
 #define ASP_ATTACK_RUN (1 << 11)
 #define ASP_PSI_ATTACK (1 << 12)
-#define ASP_UPPER_STATE (1 << 13)
 #define ASP_MOVE_SMELLING (1 << 14)
-
-#define AA_FLAG_ATTACK_RAT (1 << 0) // аттака крыс?
-#define AA_FLAG_FIRE_ANYWAY (1 << 1) // трассировка не нужна
 
 #define CRITICAL_STAND_TIME 1400
 #define TIME_STAND_RECHECK 2000
@@ -52,10 +44,7 @@ class CBlend;
 #define FLAG_ENEMY_GO_CLOSER_FAST (1 << 4)
 #define FLAG_ENEMY_GO_FARTHER_FAST (1 << 5)
 #define FLAG_ENEMY_STANDING (1 << 6)
-#define FLAG_ENEMY_HIDING (1 << 7)
-#define FLAG_ENEMY_RUN_AWAY (1 << 8)
 #define FLAG_ENEMY_DOESNT_KNOW_ABOUT_ME (1 << 9)
-#define FLAG_ENEMY_GO_OFFLINE (1 << 10)
 #define FLAG_ENEMY_DOESNT_SEE_ME (1 << 11)
 #define FLAG_ENEMY_STATS_NOT_READY (1 << 12)
 
@@ -393,7 +382,6 @@ struct SCurrentAnimationInfo
             target = v;
             VERIFY2(_abs(v) < 1000, "_set_target(). monster speed is too big");
         }
-        IC float _get_current() { return current; }
         IC float _get_target() { return target; }
 
     private:
@@ -472,25 +460,6 @@ enum EAccelValue
 };
 
 #define deg(x) (x * PI / 180)
-
-///////////////////////////////////////////////////////////////////////////////
-// State Management
-#define DO_ONCE_BEGIN(flag) \
-    if (!flag) \
-    { \
-        flag = true;
-#define DO_ONCE_END() }
-
-#define TIME_OUT(a, b) a + b < m_dwCurrentTime
-
-#define DO_IN_TIME_INTERVAL_BEGIN(varLastTime, varTimeInterval) \
-    if (TIME_OUT(varLastTime, varTimeInterval)) \
-    { \
-        varLastTime = m_dwCurrentTime;
-#define DO_IN_TIME_INTERVAL_END() }
-///////////////////////////////////////////////////////////////////////////////
-
-#define PATH_NEED_REBUILD() m_object->IsPathEnd(2, 0.5f)
 
 // тип монстра (по количеству ног)
 #define QUADRUPEDAL 4

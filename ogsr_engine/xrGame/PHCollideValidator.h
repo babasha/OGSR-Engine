@@ -75,12 +75,12 @@ public:
         case 0: return DoCollideNonMatched(obj1, obj2); break;
         default: NODEFAULT;
         }
-#ifdef DEBUG
-        return false;
-#endif // DEBUG
     }
 
     static IC bool DoCollideStatic(const CPHObject& obj) { return !obj.collide_class_bits().test(cbNCStatic); }
+
+    // Crowd gate helper: is this object a character capsule (NPC/actor)?
+    static IC bool IsCharacter(const CPHObject& obj) { return !!obj.collide_class_bits().test(cbClassCharacter); }
 
 protected:
 private:

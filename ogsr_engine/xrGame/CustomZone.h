@@ -297,7 +297,6 @@ protected:
     void UpdateBlowoutLight();
 
     //список партиклов для объетов внутри зоны
-    //	DEFINE_MAP (CObject*, SZoneObjectInfo, OBJECT_INFO_MAP, OBJECT_INFO_MAP_IT);
     DEFINE_VECTOR(SZoneObjectInfo, OBJECT_INFO_VEC, OBJECT_INFO_VEC_IT);
     OBJECT_INFO_VEC m_ObjectInfoMap;
 
@@ -341,12 +340,10 @@ protected:
     //выброс артефактов из зоны
     void ThrowOutArtefact(CArtefact* pArtefact);
 
-    // void	PrefetchArtefacts			();
     virtual BOOL AlwaysTheCrow();
 
 protected:
     DEFINE_VECTOR(CArtefact*, ARTEFACT_VECTOR, ARTEFACT_VECTOR_IT);
-    ARTEFACT_VECTOR m_SpawnedArtefacts;
 
     //есть ли вообще функция выбрасывания артефактов во время срабатывания
     //	bool					m_bSpawnBlowoutArtefacts;

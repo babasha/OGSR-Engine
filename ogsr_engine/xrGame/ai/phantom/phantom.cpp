@@ -1,10 +1,10 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "phantom.h"
-#include "../../../xr_3da/NET_Server_Trash/net_utils.h"
-#include "level.h"
+#include "../../../xr_3da/NET_Server_Trash/NET_utils.h"
+#include "Level.h"
 #include "xrServer_Objects_ALife_Monsters.h"
 #include "../../../xr_3da/motion.h"
-#include "../../../Include\xrRender\KinematicsAnimated.h"
+#include "../../../Include/xrRender/KinematicsAnimated.h"
 
 CPhantom::CPhantom()
 {
@@ -142,7 +142,7 @@ void CPhantom::SwitchToState_internal(EState new_state)
     {
         IKinematicsAnimated* K = smart_cast<IKinematicsAnimated*>(Visual());
         Fmatrix xform = XFORM_center();
-        UpdateEvent = 0;
+        UpdateEvent.clear();
         // after event
         switch (m_CurState)
         {

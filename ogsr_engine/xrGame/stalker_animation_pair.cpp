@@ -6,7 +6,7 @@
 //	Description : Stalker animation pair
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "stalker_animation_pair.h"
 #include "../xr_3da/motion.h"
 #include "ai_debug.h"
@@ -34,20 +34,14 @@ void CStalkerAnimationPair::synchronize(IKinematicsAnimated* skeleton_animated, 
     blend()->timeCurrent = stalker_animation.blend()->timeCurrent;
 }
 
-#ifndef USE_HEAD_BONE_PART_FAKE
-void CStalkerAnimationPair::play_global_animation(IKinematicsAnimated* skeleton_animated, PlayCallback callback, CAI_Stalker* object, const bool& use_animation_movement_control)
-#else
 void CStalkerAnimationPair::play_global_animation(IKinematicsAnimated* skeleton_animated, PlayCallback callback, CAI_Stalker* object, const u32& bone_part,
                                                   const bool& use_animation_movement_control)
-#endif
 {
     m_blend = 0;
     for (u16 i = 0; i < MAX_PARTS; ++i)
     {
-#ifdef USE_HEAD_BONE_PART_FAKE
         if (!(bone_part & (1 << i)))
             continue;
-#endif
 
         CBlend* blend = 0;
         if (!m_blend)
@@ -64,27 +58,12 @@ void CStalkerAnimationPair::play_global_animation(IKinematicsAnimated* skeleton_
     }
 }
 
-#ifndef USE_HEAD_BONE_PART_FAKE
-void CStalkerAnimationPair::play(IKinematicsAnimated* skeleton_animated, PlayCallback callback, CAI_Stalker* object, const bool& use_animation_movement_control,
-                                 bool continue_interrupted_animation)
-#else
 void CStalkerAnimationPair::play(IKinematicsAnimated* skeleton_animated, PlayCallback callback, CAI_Stalker* object, const bool& use_animation_movement_control,
                                  bool continue_interrupted_animation, const u32& bone_part)
-#endif
 {
     VERIFY(animation());
     if (actual())
     {
-#if 0
-#ifdef DEBUG
-		if (psAI_Flags.is(aiAnimation) && blend())
-			Msg				("%6d [%s][%s][%s][%f]",Device.dwTimeGlobal,m_object_name,m_animation_type_name,*animation()->name(),blend()->timeCurrent);
-#endif
-#endif
-
-#ifdef DEBUG
-        m_just_started = false;
-#endif // DEBUG
         return;
     }
 
@@ -93,10 +72,6 @@ void CStalkerAnimationPair::play(IKinematicsAnimated* skeleton_animated, PlayCal
         m_array_animation.invalidate();
         m_array = 0;
     }
-
-#ifdef DEBUG
-    m_just_started = true;
-#endif // DEBUG
 
     if (!global_animation())
     {
@@ -119,54 +94,12 @@ void CStalkerAnimationPair::play(IKinematicsAnimated* skeleton_animated, PlayCal
         }
     }
     else
-#ifndef USE_HEAD_BONE_PART_FAKE
-        play_global_animation(skeleton_animated, callback, object, use_animation_movement_control);
-#else
         play_global_animation(skeleton_animated, callback, object, bone_part, use_animation_movement_control);
-#endif
     m_actual = true;
 
     if (m_step_dependence)
         object->CStepManager::on_animation_start(animation(), blend());
-
-#ifdef DEBUG
-    if (psAI_Flags.is(aiAnimation))
-    {
-        CMotionDef* motion = skeleton_animated->LL_GetMotionDef(animation());
-        VERIFY(motion);
-        LPCSTR name = skeleton_animated->LL_MotionDefName_dbg(animation()).first;
-        Msg("%6d [%s][%s][%s][%d] - LOOPED: %d", Device.dwTimeGlobal, m_object_name, m_animation_type_name, name, motion->bone_or_part, !(motion->flags & esmStopAtEnd));
-    }
-#endif
 }
-
-#ifdef DEBUG
-std::pair<LPCSTR, LPCSTR>* CStalkerAnimationPair::blend_id(IKinematicsAnimated* skeleton_animated, std::pair<LPCSTR, LPCSTR>& result) const
-{
-    if (!blend())
-        return (0);
-
-    u32 bone_part_id = 0;
-    if (!global_animation())
-        bone_part_id = blend()->bone_or_part;
-
-    const BlendSVec& blends = skeleton_animated->blend_cycle(bone_part_id);
-    if (blends.size() < 2)
-        return (0);
-
-#if 0
-	VERIFY2					(
-		blends[blends.size() - 2]->motionID != animation(),
-		make_string(
-			"animation is blending with itself (%s)",
-			skeleton_animated->LL_MotionDefName_dbg(animation()).first
-		)
-	);
-#endif
-    result = skeleton_animated->LL_MotionDefName_dbg(blends[blends.size() - 2]->motionID);
-    return (&result);
-}
-#endif // DEBUG
 
 void CStalkerAnimationPair::select_animation(const ANIM_VECTOR& array, const ANIMATION_WEIGHTS* weights)
 {

@@ -1,6 +1,7 @@
-#include "stdafx.h"
-#include "xrserver.h"
-#include "xrserver_objects.h"
+#include "StdAfx.h"
+#include "xrServer.h"
+#include "xrServer_Objects.h"
+#include "sv_telemetry.h"
 
 bool xrServer::Process_event_reject(NET_Packet& P, const ClientID sender, const u32 time, const u16 id_parent, const u16 id_entity, bool send_message)
 {
@@ -8,9 +9,6 @@ bool xrServer::Process_event_reject(NET_Packet& P, const ClientID sender, const 
     CSE_Abstract* e_parent = game->get_entity_from_eid(id_parent);
     CSE_Abstract* e_entity = game->get_entity_from_eid(id_entity);
 
-#ifdef DEBUG
-    Msg("sv reject. id_parent %s id_entity %s [%d]", ent_name_safe(id_parent).c_str(), ent_name_safe(id_entity).c_str(), Device.dwFrame);
-#endif
     //	R_ASSERT			(e_parent && e_entity);
     if (!e_parent)
     {
@@ -47,6 +45,11 @@ bool xrServer::Process_event_reject(NET_Packet& P, const ClientID sender, const 
         MsgDbg("! ERROR: SV: can't find children [%d] of parent [%d]", id_entity, e_parent);
         return false;
     }
+
+    // Counterpart of the ownership event: dropping, selling, or taking
+    // something out of a container. Logged before the link is cut, so the
+    // record can still name who is losing it.
+    SVTelemetry::OnItemMoved("drop", e_entity, e_parent, nullptr);
 
     e_entity->ID_Parent = 0xffff;
 

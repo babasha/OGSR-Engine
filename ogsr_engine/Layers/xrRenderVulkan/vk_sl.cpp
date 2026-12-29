@@ -1,6 +1,33 @@
 // xrRenderVulkan — NVIDIA Streamline (SL) integration. See vk_sl.h.
 #include "stdafx.h"
+#include "vk_render_view.h"
 #include "vk_sl.h"
+
+#ifndef _WIN32
+// Streamline ships for Windows only (sl.interposer.dll). Off Windows SL is simply
+// never available — the same state Init() leaves behind when slInit fails there,
+// so every caller already takes its raw-NGX / no-FG route.
+namespace VK { namespace SL {
+bool Init() { Msg("[VK SL] Streamline is not available on this platform"); return false; }
+void Shutdown() {}
+bool Inited() { return false; }
+void OnDeviceReady(VkPhysicalDevice) {}
+bool SuperResAvailable() { return false; }
+bool ReflexAvailable() { return false; }
+bool FrameGenAvailable() { return false; }
+bool EvaluateSR(VkCommandBuffer, const SrImg&, const SrImg&, const SrImg&, const SrImg&, const Fmatrix&,
+                const Fmatrix&, float, float, bool) { return false; }
+bool SrResolvedThisFrame() { return false; }
+void FrameBegin() {}
+bool FrameGenWanted() { return false; }
+void ConfigureFG(u32, u32, u32, u32, u32) {}
+void MarkSimEnd() {}
+void MarkRenderSubmit(bool) {}
+void MarkPresent(bool) {}
+void TagHudless(VkCommandBuffer, VkImage, u32, u32, VkFormat) {}
+void DebugTick() {}
+}}  // namespace VK::SL
+#else
 
 #include "sl.h"
 #include "sl_consts.h"
@@ -10,7 +37,7 @@
 
 #include <vector>                  // NvidiaAdapterVisible probe
 
-#include "../../xr_3da/device.h"   // Device.dwFrame + camera vectors (SR constants)
+#include "../../xr_3da/device.h"   // RV().frameIndex + camera vectors (SR constants)
 #include "vk_pass_ssao.h"          // ProjTerms / DeriveProjTerms (projection rebuild for sl::Constants)
 #include "HW_Vulkan.h"             // VulkanHW (device/allocator) — hudless image
 #include "vk_image.h"              // VK::CreateImage2D / CreateImageView
@@ -18,8 +45,8 @@
 
 extern u32 ps_r_dlss_quality;     // 0=DLAA 1=Q 2=B 3=P 4=UltraP (shared with the raw-NGX path)
 extern u32 ps_r_dlss_preset;      // DLSS model preset hint (11 = K transformer)
-extern int ps_r_dlss_sl_flip;     // SL-reported jitter sign (bit0=X, bit1=Y) — SL's convention may differ from NGX's (live A/B)
-extern int ps_r_dlss_sl_mv;       // 1 = negate mvecScale (SL MV direction convention A/B)
+// Уровень логирования Streamline: 0 = eOff (по умолчанию), 1 = eVerbose.
+extern int ps_r_sl_log;
 extern u32 ps_r_dlss;             // r_dlss — DLSS master (FG requires it: SR feeds FG)
 extern int ps_r_dlss_sl;          // r_dlss_sl — SR routed through SL (FG needs one NGX owner)
 extern int ps_r_dlss_fg;          // r_dlss_fg — Stage C: enable DLSS Frame Generation (MFG)
@@ -131,7 +158,14 @@ bool Init()
     pref.engineVersion     = "1.0";
     pref.projectId         = kProjectId;
     pref.logMessageCallback= &SL_CALLBACK_LogCb;
-    pref.logLevel          = sl::LogLevel::eDefault;
+    // eOff, а не eDefault — но ⛔НЕ РАДИ ПРОИЗВОДИТЕЛЬНОСТИ, это проверено и
+    // не подтвердилось. Прибор cpu_budget показал поток `sl.log` на
+    // 0.13-0.15 core-ms/КАДР (1.5% процесса), и гипотеза была, что он занят
+    // логированием. A/B: с eOff тот же поток жжёт 0.131 против 0.132 — уровень
+    // логирования на него не влияет вообще, Streamline держит его под что-то
+    // своё. Оставлено eOff только за тишину в логе.
+    // ⚠`r_sl_log 1` возвращает eVerbose, когда DLSS ведёт себя странно.
+    pref.logLevel          = ps_r_sl_log ? sl::LogLevel::eVerbose : sl::LogLevel::eOff;
     // flags: keep the SL defaults (eDisableCLStateTracking | eAllowOTA |
     // eLoadDownloadedPlugins) + eUseFrameBasedResourceTagging — REQUIRED for the
     // slSetTagForFrame path Stage B uses (without it every tag call errors and the
@@ -302,10 +336,9 @@ bool EvaluateSR(VkCommandBuffer cmd, const SrImg& color, const SrImg& depth, con
     Mul44(clipToPrev, invCur, prevVP);   // clip → world → prev clip
     Mul44(prevToClip, invPrev, curVP);
 
-    // Reported jitter sign — SL's convention can differ from NGX's (where flip 2 = Y
-    // was the verified answer), so it gets its OWN live A/B cvar (r_dlss_sl_flip).
-    const float jx = (ps_r_dlss_sl_flip & 1) ? -jitterPixX : jitterPixX;
-    const float jy = (ps_r_dlss_sl_flip & 2) ? -jitterPixY : jitterPixY;
+    // Reported jitter sign — Y flipped, the same answer NGX verified.
+    const float jx = jitterPixX;
+    const float jy = -jitterPixY;
 
     const float nearZ = (pt.p33 != 0.0f) ? (-pt.p43 / pt.p33) : 0.2f;
     const float farZ  = (pt.p33 != 1.0f) ? (pt.p33 * nearZ / (pt.p33 - 1.0f)) : 1000.0f;
@@ -320,13 +353,12 @@ bool EvaluateSR(VkCommandBuffer cmd, const SrImg& color, const SrImg& depth, con
     // — our MV is UV-space, so the correct factor here is 1.0, NOT the render dims
     // (that squared the scale ≈ ×850: history got rejected wherever MV != 0 — wind
     // foliage / any motion — which read as shimmer once render < display).
-    const float mvSign = ps_r_dlss_sl_mv ? -1.0f : 1.0f;       // SL MV direction convention A/B
-    c.mvecScale        = { mvSign, mvSign };
+    c.mvecScale        = { 1.0f, 1.0f };
     c.cameraPinholeOffset = { 0.0f, 0.0f };
-    c.cameraPos   = { Device.vCameraPosition.x, Device.vCameraPosition.y, Device.vCameraPosition.z };
-    c.cameraUp    = { Device.vCameraTop.x,      Device.vCameraTop.y,      Device.vCameraTop.z };
-    c.cameraRight = { Device.vCameraRight.x,    Device.vCameraRight.y,    Device.vCameraRight.z };
-    c.cameraFwd   = { Device.vCameraDirection.x,Device.vCameraDirection.y,Device.vCameraDirection.z };
+    c.cameraPos   = { RV().vCameraPosition.x, RV().vCameraPosition.y, RV().vCameraPosition.z };
+    c.cameraUp    = { RV().vCameraTop.x,      RV().vCameraTop.y,      RV().vCameraTop.z };
+    c.cameraRight = { RV().vCameraRight.x,    RV().vCameraRight.y,    RV().vCameraRight.z };
+    c.cameraFwd   = { RV().vCameraDirection.x,RV().vCameraDirection.y,RV().vCameraDirection.z };
     c.cameraNear  = nearZ;
     c.cameraFar   = farZ;
     c.cameraFOV   = 2.0f * atanf(pt.tanY);
@@ -642,3 +674,4 @@ void Shutdown()
 }
 
 }}  // namespace VK::SL
+#endif // _WIN32

@@ -70,7 +70,6 @@ public:
     void transfer_enemy(CBaseMonster* friend_monster);
 
     u32 get_my_vertex_enemy_last_seen() { return my_vertex_enemy_last_seen; }
-    u32 get_enemy_vertex_enemy_last_seen() { return enemy_vertex_enemy_last_seen; }
 
     u32 see_enemy_duration();
 

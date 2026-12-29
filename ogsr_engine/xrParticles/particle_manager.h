@@ -15,7 +15,7 @@ class CParticleManager : public IParticleManager
     ParticleEffectVec m_effect_vec;
     ParticleActionsVec m_alist_vec;
 
-    std::shared_mutex m_effect_mtx, m_action_mtx;
+    xrSharedMutex m_effect_mtx, m_action_mtx; // xrSyncronize.h: priority-inheriting on the Switch
 
 public:
     CParticleManager();

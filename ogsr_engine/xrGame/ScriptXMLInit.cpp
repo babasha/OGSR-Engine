@@ -1,23 +1,22 @@
-#include "stdafx.h"
-#include "ScriptXmlInit.h"
-#include "ui\UIXmlInit.h"
-#include "ui\UITextureMaster.h"
-#include "ui\UICheckButton.h" //#include "ui\UI3tButton.h"
-#include "ui\UISpinNum.h"
-#include "ui\UISpinText.h"
-#include "ui\UIComboBox.h"
-#include "ui\UIListWnd.h"
-#include "ui\UITabControl.h"
-#include "ui\UIFrameWindow.h"
-#include "ui\UILabel.h"
-#include "ui\UIKeyBinding.h"
-#include "ui\UIEditBox.h"
-#include "ui\UIEditBoxEx.h"
-#include "ui\UIAnimatedStatic.h"
-#include "ui\UITrackBar.h"
-#include "ui\UIMMShniaga.h"
-#include "ui\UIScrollView.h"
-#include "ui\UIProgressBar.h"
+#include "StdAfx.h"
+#include "ScriptXMLInit.h"
+#include "ui/UIXmlInit.h"
+#include "ui/UITextureMaster.h"
+#include "ui/UICheckButton.h" //#include "ui/UI3tButton.h"
+#include "ui/UISpinNum.h"
+#include "ui/UISpinText.h"
+#include "ui/UIComboBox.h"
+#include "ui/UIListWnd.h"
+#include "ui/UITabControl.h"
+#include "ui/UIFrameWindow.h"
+#include "ui/UILabel.h"
+#include "ui/UIKeyBinding.h"
+#include "ui/UIEditBox.h"
+#include "ui/UIEditBoxEx.h"
+#include "ui/UIAnimatedStatic.h"
+#include "ui/UITrackBar.h"
+#include "ui/UIScrollView.h"
+#include "ui/UIProgressBar.h"
 
 using namespace luabind;
 
@@ -224,16 +223,6 @@ CUITabControl* CScriptXmlInit::InitTab(LPCSTR path, CUIWindow* parent)
     return pWnd;
 }
 
-CUIMMShniaga* CScriptXmlInit::InitMMShniaga(LPCSTR path, CUIWindow* parent)
-{
-    CUIMMShniaga* pWnd = xr_new<CUIMMShniaga>();
-    pWnd->Init(m_xml, path);
-    pWnd->SetAutoDelete(true);
-    _attach_child(pWnd, parent);
-    //.	if(parent) parent->AttachChild(pWnd);
-    return pWnd;
-}
-
 CUIWindow* CScriptXmlInit::InitKeyBinding(LPCSTR path, CUIWindow* parent)
 {
     CUIKeyBinding* pWnd = xr_new<CUIKeyBinding>();
@@ -287,7 +276,6 @@ void CScriptXmlInit::script_register(lua_State* L)
                   .def("InitTab", &CScriptXmlInit::InitTab)
                   .def("InitTrackBar", &CScriptXmlInit::InitTrackBar)
                   .def("InitKeyBinding", &CScriptXmlInit::InitKeyBinding)
-                  .def("InitMMShniaga", &CScriptXmlInit::InitMMShniaga)
                   .def("InitScrollView", &CScriptXmlInit::InitScrollView)
                   .def("InitAutoStaticGroup", &CScriptXmlInit::InitAutoStaticGroup)
                   .def("InitProgressBar", &CScriptXmlInit::InitProgressBar)];

@@ -8,23 +8,9 @@
 
 #pragma once
 
-namespace MonsterSpace
-{
-enum EBodyState;
-enum EMovementType;
-enum EMentalState;
-enum EPathType;
-}; // namespace MonsterSpace
-
-namespace MovementManager
-{
-enum EPathType;
-};
-
-namespace DetailPathManager
-{
-enum EDetailPathType;
-};
+#include "ai_monster_space.h"
+#include "movement_manager_space.h"
+#include "detail_path_manager_space.h"
 
 class CStalkerMovementParams
 {

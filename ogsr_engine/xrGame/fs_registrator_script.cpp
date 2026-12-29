@@ -1,6 +1,6 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "fs_registrator.h"
-#include "LocatorApi.h"
+#include "LocatorAPI.h"
 
 using namespace luabind;
 
@@ -168,23 +168,55 @@ static std::string get_engine_dir() { return stdfs::current_path().string(); }
 //Перебор файлов в папке, подкаталоги не учитываются.
 static void directory_iterator(const char* dir, const luabind::functor<void>& iterator_func)
 {
-    if (!stdfs::exists(dir))
+    // error_code overloads throughout: an unreadable directory/entry used to throw filesystem_error out of the
+    // binding, luabind turned that into a Lua error and the engine terminated (Horizon, 30-09, on level start).
+    std::error_code ec;
+    if (!stdfs::exists(dir, ec))
         return;
 
-    for (const auto& file : stdfs::directory_iterator(dir))
-        if (stdfs::is_regular_file(file)) //Папки не учитываем
-            iterator_func(file);
+    stdfs::directory_iterator it(dir, stdfs::directory_options::skip_permission_denied, ec), end;
+    if (ec)
+    {
+        Msg("![stdfs] directory_iterator('%s'): %s", dir, ec.message().c_str());
+        return;
+    }
+    for (; it != end; it.increment(ec))
+    {
+        if (ec)
+        {
+            Msg("![stdfs] directory_iterator('%s'): %s", dir, ec.message().c_str());
+            break;
+        }
+        std::error_code ec2;
+        if (it->is_regular_file(ec2)) //Папки не учитываем
+            iterator_func(*it);
+    }
 }
 
 //Перебор файлов в папке включая подкаталоги.
 static void recursive_directory_iterator(const char* dir, const luabind::functor<void>& iterator_func)
 {
-    if (!stdfs::exists(dir))
+    std::error_code ec;
+    if (!stdfs::exists(dir, ec))
         return;
 
-    for (const auto& file : stdfs::recursive_directory_iterator(dir))
-        if (stdfs::is_regular_file(file)) //Папки не учитываем
-            iterator_func(file);
+    stdfs::recursive_directory_iterator it(dir, stdfs::directory_options::skip_permission_denied, ec), end;
+    if (ec)
+    {
+        Msg("![stdfs] recursive_directory_iterator('%s'): %s", dir, ec.message().c_str());
+        return;
+    }
+    for (; it != end; it.increment(ec))
+    {
+        if (ec)
+        {
+            Msg("![stdfs] recursive_directory_iterator('%s'): %s", dir, ec.message().c_str());
+            break;
+        }
+        std::error_code ec2;
+        if (it->is_regular_file(ec2)) //Папки не учитываем
+            iterator_func(*it);
+    }
 }
 
 //полный путь до файла с расширением.
@@ -199,6 +231,7 @@ static std::string get_short_filename(const stdfs::directory_entry& file) { retu
 //расширение файла.
 static std::string get_extension(const stdfs::directory_entry& file) { return file.path().extension().string(); }
 
+#ifdef _MSC_VER
 extern "C" int64_t __cdecl _Last_write_time(const wchar_t*); //так не надо делать нигде и никогда
 
 //Время последнего изменения файла
@@ -209,6 +242,14 @@ static decltype(auto) get_last_write_time(const stdfs::directory_entry& file)
     const auto cftime = decltype(ftime)::clock::to_time_t(ftime);
     return cftime;
 }
+#else
+// POSIX: the mtime straight from stat() -- the same seconds-since-epoch value the MSVC hack yields.
+static time_t get_last_write_time(const stdfs::directory_entry& file)
+{
+    struct stat st{};
+    return ::stat(file.path().c_str(), &st) == 0 ? st.st_mtime : time_t(0);
+}
+#endif
 
 static auto format_last_write_time = [](const stdfs::directory_entry& file, const char* fmt) {
     static std::ostringstream ss;

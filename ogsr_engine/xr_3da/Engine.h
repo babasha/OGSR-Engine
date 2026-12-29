@@ -4,18 +4,8 @@
 
 #pragma once
 
-// you must define ENGINE_BUILD then building the engine itself
-// and not define it if you are about to build DLL
-#ifdef XRENGINE_STATIC
 #define DLL_API
 #define ENGINE_API
-#elif defined ENGINE_BUILD
-#define DLL_API __declspec(dllimport)
-#define ENGINE_API __declspec(dllexport)
-#else
-#define DLL_API __declspec(dllexport)
-#define ENGINE_API __declspec(dllimport)
-#endif
 
 #define ECORE_API
 
@@ -25,8 +15,8 @@
 #define R__NUM_PARALLEL_CONTEXTS (R__NUM_SUN_CASCADES + R__NUM_AUX_CONTEXTS)
 #define R__NUM_CONTEXTS (R__NUM_PARALLEL_CONTEXTS + 1 /* imm */)
 
-#include "engineAPI.h"
-#include "eventAPI.h"
+#include "EngineAPI.h"
+#include "EventAPI.h"
 #include "xrSheduler.h"
 
 class ENGINE_API CEngine

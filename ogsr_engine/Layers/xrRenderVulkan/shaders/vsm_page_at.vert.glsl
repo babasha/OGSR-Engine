@@ -7,7 +7,12 @@
 #include "vsm_common.glsl"
 
 layout(location = 0) in vec3 aPos;   // world-space position (statics are world-baked, offset 0 / FLOAT3)
-layout(location = 1) in vec2 aUV;    // SHORT2 SSCALED @ the material group's tcOffset
+layout(location = 1) in vec2 aUV_raw;    // SHORT2 SSCALED @ the material group's tcOffset
+#ifndef XR_SHORT_ATTR_DECLARED
+#define XR_SHORT_ATTR_DECLARED
+layout(constant_id = 200) const float XR_SHORT_ATTR = 1.0; // 32767 where SSCALED is missing and SHORT2 comes as SNORM (vk_gfx_pipeline.cpp)
+#endif
+#define aUV (aUV_raw * XR_SHORT_ATTR)
 
 layout(set = 0, binding = 0) readonly buffer PageList    { uvec4 pageList[]; };   // slot -> (level, px, py, _)
 layout(set = 0, binding = 1) readonly buffer CasterPages { uint  casterPages[]; };// instance -> physical slot

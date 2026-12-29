@@ -9,7 +9,7 @@
 #include "../../../CharacterPhysicsSupport.h"
 #include "group_state_eat_drag.h"
 #include "group_state_custom.h"
-#include "group_state_eat_eat.h "
+#include "group_state_eat_eat.h"
 
 #define TEMPLATE_SPECIALIZATION template <typename _Object>
 
@@ -103,20 +103,6 @@ void CStateGroupEatAbstract::reselect_state()
         select_state(eStateEat_Eat);
         return;
     }
-
-    /*
-        if (prev_substate == eStateEat_CorpseApproachRun) { select_state(eStateEat_CheckCorpse); return; }
-
-        if (prev_substate == eStateEat_CheckCorpse) {
-            if (object->ability_can_drag()) select_state(eStateEat_Drag);
-            else {
-                if (get_state(eStateEat_Eat)->check_start_conditions())
-                    select_state(eStateEat_Eat);
-                else
-                    select_state(eStateEat_CorpseApproachWalk);
-            }
-            return;
-        }*/
 
     if (prev_substate == u32(-1))
     {
@@ -280,18 +266,6 @@ void CStateGroupEatAbstract::setup_substates()
         // Определить позицию ближайшей боны у трупа
         Fvector nearest_bone_pos;
         const CEntityAlive* corpse = object->EatedCorpse;
-
-        /*
-                #ifdef DEBUG
-                    if ( !corpse )
-                    {
-                        debug::text_tree tree;
-                        object->add_debug_info(tree);
-                        debug::log_text_tree(tree);
-                        FATAL("Debug info has been added, plz save log");
-                    }
-                #endif //#ifdef DEBUG
-        */
 
         if ((corpse->m_pPhysicsShell == NULL) || (!corpse->m_pPhysicsShell->isActive()))
         {

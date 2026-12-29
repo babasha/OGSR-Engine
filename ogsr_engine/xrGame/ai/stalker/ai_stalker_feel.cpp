@@ -6,7 +6,7 @@
 //	Description : Feelings for monster "Stalker"
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "ai_stalker.h"
 #include "../../inventory_item.h"
 #include "../../memory_manager.h"
@@ -15,11 +15,6 @@
 #include "../../stalker_movement_manager.h"
 #include "../../stalker_animation_manager.h"
 #include "../../holder_custom.h"
-
-#ifdef DEBUG
-#include "../../ai_debug.h"
-extern Flags32 psAI_Flags;
-#endif // DEBUG
 
 BOOL CAI_Stalker::feel_vision_isRelevant(CObject* O)
 {
@@ -45,8 +40,6 @@ void CAI_Stalker::Exec_Look(float dt)
 
     sight().Exec_Look(dt);
 }
-
-bool CAI_Stalker::bfCheckForNodeVisibility(u32 dwNodeID, bool bIfRayPick) { return (memory().visual().visible(dwNodeID, movement().m_head.current.yaw, ffGetFov())); }
 
 BOOL CAI_Stalker::feel_touch_contact(CObject* O)
 {

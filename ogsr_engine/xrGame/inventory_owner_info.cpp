@@ -3,7 +3,7 @@
 //
 //////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "InventoryOwner.h"
 #include "GameObject.h"
 #include "xrMessages.h"
@@ -12,8 +12,8 @@
 #include "alife_simulator.h"
 #include "alife_registry_container.h"
 #include "script_game_object.h"
-#include "level.h"
-#include "infoportion.h"
+#include "Level.h"
+#include "InfoPortion.h"
 #include "alife_registry_wrappers.h"
 #include "script_callback_ex.h"
 #include "game_object_space.h"
@@ -61,11 +61,6 @@ bool CInventoryOwner::OnReceiveInfo(shared_str info_id) const
     else
         return false;
 
-#ifdef DEBUG
-    if (psAI_Flags.test(aiInfoPortion))
-        Msg("[%s] Received Info [%s]", Name(), *info_id);
-#endif
-
     //Запустить скриптовый callback
     const CGameObject* pThisGameObject = smart_cast<const CGameObject*>(this);
     VERIFY(pThisGameObject);
@@ -85,31 +80,11 @@ bool CInventoryOwner::OnReceiveInfo(shared_str info_id) const
 
     return true;
 }
-#ifdef DEBUG
-void CInventoryOwner::DumpInfo() const
-{
-    KNOWN_INFO_VECTOR& known_info = m_known_info_registry->registry().objects();
-
-    Msg("------------------------------------------");
-    Msg("Start KnownInfo dump for [%s]", Name());
-    KNOWN_INFO_VECTOR_IT it = known_info.begin();
-    for (int i = 0; it != known_info.end(); ++it, ++i)
-    {
-        Msg("known info[%d]:%s", i, *(*it).info_id);
-    }
-    Msg("------------------------------------------");
-}
-#endif
 
 void CInventoryOwner::OnDisableInfo(shared_str info_id) const
 {
     VERIFY(info_id.size());
     //удалить запись из реестра
-
-#ifdef DEBUG
-    if (psAI_Flags.test(aiInfoPortion))
-        Msg("[%s] Disabled Info [%s]", Name(), *info_id);
-#endif
 
     KNOWN_INFO_VECTOR& known_info = m_known_info_registry->registry().objects();
 
@@ -122,17 +97,6 @@ void CInventoryOwner::OnDisableInfo(shared_str info_id) const
 void CInventoryOwner::TransferInfo(shared_str info_id, bool add_info) const
 {
     VERIFY(info_id.size());
-    /*
-        const CObject* pThisObject = smart_cast<const CObject*>(this); VERIFY(pThisObject);
-
-        //отправляем от нашему PDA пакет информации с номером
-        NET_Packet		P;
-        CGameObject::u_EventGen(P, GE_INFO_TRANSFER, pThisObject->ID());
-        P.w_u16			(pThisObject->ID());					//отправитель
-        P.w_stringZ		(info_id);							//сообщение
-        P.w_u8			(add_info?1:0);							//добавить/удалить информацию
-        CGameObject::u_EventSend(P);
-    */
 
     CInfoPortion info_portion;
     info_portion.Load(info_id);

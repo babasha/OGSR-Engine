@@ -101,9 +101,6 @@ public:
 
     IRenderVisual* dcast_RenderVisual() override { return this; }
 
-#ifdef DEBUG
-    void DebugRender(Fmatrix&) override {}
-#endif
     shared_str getDebugName() override { return dbg_name; }   // non-const overload from IKinematics
 
     // ---- IKinematicsAnimated ----------------------------------------------

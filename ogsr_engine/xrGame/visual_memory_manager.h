@@ -17,9 +17,6 @@ class vision_client;
 
 class CVisualMemoryManager
 {
-#ifdef DEBUG
-    friend class CAI_Stalker;
-#endif
 public:
     typedef MemorySpace::CVisibleObject CVisibleObject;
     typedef MemorySpace::CNotYetVisibleObject CNotYetVisibleObject;
@@ -69,11 +66,16 @@ protected:
     float object_visible_distance(const CGameObject* game_object, float& object_distance) const;
     float object_luminocity(const CGameObject* game_object) const;
     float get_visible_value(float distance, float object_distance, float time_delta, float object_velocity, float luminocity, float trans) const;
+    // a stalker making out the player: a time that grows with the distance
+    float actor_visible_value(float object_distance, float time_delta, float object_velocity, float trans, const CGameObject* actor) const;
+    float fog_visibility_factor(float object_distance) const;
     float get_object_velocity(const CGameObject* game_object, const CNotYetVisibleObject& not_yet_visible_object) const;
     u32 get_prev_time(const CGameObject* game_object) const;
 
 public:
     u32 visible_object_time_last_seen(const CObject* object) const;
+    // how far along making this object out is, 0..1 (1 = seen); for the instrument
+    float spot_progress(const CGameObject* game_object) const;
 
 protected:
     void add_not_yet_visible_object(const CNotYetVisibleObject& not_yet_visible_object);
@@ -127,16 +129,13 @@ public:
     IC void enable(bool value);
 
 public:
-    IC const VISIBLES& objects() const;
+    const VISIBLES& objects() const;
     IC const RAW_VISIBLES& raw_objects() const;
     IC const NOT_YET_VISIBLES& not_yet_visible_objects() const;
     /*IC*/ const CVisionParameters& current_state() const;
     squad_mask_type mask() const;
 
 public:
-#ifdef DEBUG
-    void check_visibles() const;
-#endif
 
 public:
     void save(NET_Packet& packet) const;

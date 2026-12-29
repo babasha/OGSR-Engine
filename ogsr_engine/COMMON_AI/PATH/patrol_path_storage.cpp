@@ -6,11 +6,11 @@
 //	Description : Patrol path storage
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "patrol_path_storage.h"
 #include "patrol_path.h"
 #include "patrol_point.h"
-#include "levelgamedef.h"
+#include "LevelGameDef.h"
 #include "ai_space.h"
 #include "level_graph.h"
 #include "game_graph.h"
@@ -97,10 +97,6 @@ void CPatrolPathStorage::load(IReader& stream)
         chunk1->close();
 
         VERIFY3(m_registry.find(pair.first) == m_registry.end(), "Duplicated patrol path found ", *pair.first);
-
-#ifdef DEBUG
-        pair.second->name(pair.first);
-#endif
 
         m_registry.insert(pair);
     }

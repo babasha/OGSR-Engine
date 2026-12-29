@@ -6,6 +6,7 @@
 // form must keep this notice and credit the author in-game (credits or splash).
 
 #pragma once
+#include <mutex>
 
 #include "stdafx.h"
 #include "vk_Visual.h"
@@ -51,6 +52,9 @@ private:
 
 private:
     xr_vector<ModelDef>         Models;         // Base/reference models (loaded once)
+    // RENDER_THREAD_PLAN step 10: Create() is already called from seqParallel (spawns) while the main thread deletes.
+    // Recursive: Create -> Instance_Load -> Create (hierarchy children) re-enters.
+    std::recursive_mutex        m_Mx;
     xr_vector<vkRender_Visual*> ModelsToDelete; // Deferred deletion queue
     REGISTRY                    Registry;       // Active instances -> name mapping
     POOL                        Pool;           // Inactive/cached instances
@@ -130,10 +134,6 @@ public:
     // Enable/disable logging
     void Logging(BOOL bEnable) { bLogging = bEnable; }
 
-    // Prefetch models
-    void Prefetch();
-    void Prefetch_One(LPCSTR N, bool assert_on_fail = true);
-
     // Check if model exists
     bool Exists(LPCSTR N);
 
@@ -142,7 +142,4 @@ public:
 
     // Debug dump
     void dump();
-
-    // Memory statistics
-    void memory_stats(u32& vb_mem_video, u32& vb_mem_system, u32& ib_mem_video, u32& ib_mem_system);
 };

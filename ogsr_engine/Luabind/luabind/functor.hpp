@@ -83,16 +83,12 @@ namespace luabind
 					push_args_from_tuple<1>::apply(L, m_args);
 					if (pcall(L, sizeof...(Ts), 0))
 					{ 
-#ifndef LUABIND_NO_EXCEPTIONS
-						throw luabind::error(L);
-#else
 						error_callback_fun e = get_error_callback();
 						if (e) e(L);
 	
 						assert(0 && "the lua function threw an error and exceptions are disabled."
 							"if you want to handle this error use luabind::set_error_callback()");
 						std::terminate();
-#endif
 					}
 				}
 
@@ -105,16 +101,12 @@ namespace luabind
 #ifndef LUABIND_NO_ERROR_CHECKING
 					if (L == nullptr)
 					{
-	#ifndef LUABIND_NO_EXCEPTIONS
-						throw error(L); 
-	#else
 						error_callback_fun e = get_error_callback();
 						if (e) e(L);
 	
 						assert(0 && "tried to call uninitialized functor object."
 							"if you want to handle this error use luabind::set_error_callback()");
 						std::terminate();
-	#endif
 					}
 #endif
 
@@ -126,32 +118,24 @@ namespace luabind
 					push_args_from_tuple<1>::apply(L, m_args);
 					if (pcall(L, sizeof...(Ts), 1))
 					{ 
-#ifndef LUABIND_NO_EXCEPTIONS
-						throw luabind::error(L);
-#else
 						error_callback_fun e = get_error_callback();
 						if (e) e(L);
 	
 						assert(0 && "the lua function threw an error and exceptions are disabled."
 							"if you want to handle this error use luabind::set_error_callback()");
 						std::terminate();
-#endif
 					}
 
 #ifndef LUABIND_NO_ERROR_CHECKING
 
 					if (converter.match(L, LUABIND_DECORATE_TYPE(Ret), -1) < 0)
 					{
-#ifndef LUABIND_NO_EXCEPTIONS
-						throw cast_failed(L, LUABIND_TYPEID(Ret));
-#else
 						cast_failed_callback_fun e = get_cast_failed_callback();
 						if (e) e(L, LUABIND_TYPEID(Ret));
 
 						assert(0 && "the lua function's return value could not be converted."
 								"if you want to handle this error use luabind::set_error_callback()");
 						std::terminate();
-#endif
 					}
 #endif
 					return converter.apply(L, LUABIND_DECORATE_TYPE(Ret), -1);
@@ -168,16 +152,12 @@ namespace luabind
 #ifndef LUABIND_NO_ERROR_CHECKING
 					if (L == nullptr)
 					{
-	#ifndef LUABIND_NO_EXCEPTIONS
-						throw error(L); 
-	#else
 						error_callback_fun e = get_error_callback();
 						if (e) e(L);
 	
 						assert(0 && "tried to call uninitialized functor object."
 							"if you want to handle this error use luabind::set_error_callback()");
 						std::terminate();
-	#endif
 					}
 #endif
 
@@ -189,32 +169,24 @@ namespace luabind
 					detail::push_args_from_tuple<1>::apply(L, m_args, p);
 					if (pcall(L, sizeof...(Ts), 1))
 					{ 
-#ifndef LUABIND_NO_EXCEPTIONS
-						throw error(L);
-#else
 						error_callback_fun e = get_error_callback();
 						if (e) e(L);
 	
 						assert(0 && "the lua function threw an error and exceptions are disabled."
 							"if you want to handle this error use luabind::set_error_callback()");
 						std::terminate();
-#endif
 					}
 
 #ifndef LUABIND_NO_ERROR_CHECKING
 
 					if (converter.match(L, LUABIND_DECORATE_TYPE(Ret), -1) < 0)
 					{
-#ifndef LUABIND_NO_EXCEPTIONS
-						throw cast_failed(L, LUABIND_TYPEID(Ret));
-#else
 						cast_failed_callback_fun e = get_cast_failed_callback();
 						if (e) e(L, LUABIND_TYPEID(Ret));
 
 						assert(0 && "the lua function's return value could not be converted."
 							"if you want to handle this error use luabind::set_error_callback()");
 						std::terminate();
-#endif
 					}
 #endif
 					return converter.apply(L, LUABIND_DECORATE_TYPE(Ret), -1);
@@ -232,6 +204,19 @@ namespace luabind
 			class proxy_functor_void_caller
 			{
                 using tuple_t = std::tuple<Ts...>;
+                // functor<Ret> (below, later in this file) is only
+                // forward-declared at this point (policy.hpp), so
+                // luabind::functor<void> is an incomplete type here --
+                // m_func->lua_state()/pushvalue() below would need it
+                // complete immediately under strict two-phase lookup.
+                // GCC/MSVC silently defer that completeness check to
+                // instantiation time (by which point functor<Ret> is fully
+                // defined, since nothing instantiates this class before
+                // then); Clang does not. Routing the type through a
+                // pack-dependent alias makes it a dependent type too, so
+                // Clang defers the same way.
+                template<typename...> struct defer_functor_void { using type = luabind::functor<void>; };
+                using func_t = typename defer_functor_void<Ts...>::type;
 			public:
 
 				proxy_functor_void_caller(luabind::functor<void>* o, const tuple_t& args)
@@ -273,16 +258,12 @@ namespace luabind
 #ifndef LUABIND_NO_ERROR_CHECKING
 					if (L == nullptr)
 					{
-	#ifndef LUABIND_NO_EXCEPTIONS
-						throw error(L); 
-	#else
 						error_callback_fun e = get_error_callback();
 						if (e) e(L);
 	
 						assert(0 && "tried to call uninitialized functor object."
 							"if you want to handle this error use luabind::set_error_callback()");
 						std::terminate();
-	#endif
 					}
 #endif
 					// get the function
@@ -291,16 +272,12 @@ namespace luabind
 					push_args_from_tuple<1>::apply(L, m_args);
 					if (pcall(L, sizeof...(Ts), 0))
 					{ 
-#ifndef LUABIND_NO_EXCEPTIONS
-						throw luabind::error(L);
-#else
 						error_callback_fun e = get_error_callback();
 						if (e) e(L);
 	
 						assert(0 && "the lua function threw an error and exceptions are disabled."
 							"if you want to handle this error use luabind::set_error_callback()");
 						std::terminate();
-#endif
 					}
 				}
 
@@ -312,16 +289,12 @@ namespace luabind
 #ifndef LUABIND_NO_ERROR_CHECKING
 					if (L == nullptr)
 					{
-	#ifndef LUABIND_NO_EXCEPTIONS
-						throw error(L); 
-	#else
 						error_callback_fun e = get_error_callback();
 						if (e) e(L);
 	
 						assert(0 && "tried to call uninitialized functor object."
 							"if you want to handle this error use luabind::set_error_callback()");
 						std::terminate();
-	#endif
 					}
 #endif
 					// get the function
@@ -330,22 +303,18 @@ namespace luabind
 					detail::push_args_from_tuple<1>::apply(L, m_args, p);
 					if (pcall(L, sizeof...(Ts), 0))
 					{ 
-#ifndef LUABIND_NO_EXCEPTIONS
-						throw error(L); 
-#else
 						error_callback_fun e = get_error_callback();
 						if (e) e(L);
 	
 						assert(0 && "the lua function threw an error and exceptions are disabled."
 							"if you want to handle this error use luabind::set_error_callback()");
 						std::terminate();
-#endif
 					}
 				}
 
 			private:
 
-				luabind::functor<void>* m_func;
+				func_t* m_func;
 				tuple_t m_args;
 				mutable bool m_called;
 			};

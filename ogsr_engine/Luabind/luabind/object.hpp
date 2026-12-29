@@ -167,7 +167,7 @@ namespace luabind
 			void assign(const T& val, const Policies& p)
 			{
 				lua_State* L = GetFuckingLuaStateByObject(&m_obj);
-				detail::getref(L, m_key);
+				m_key.get(L);
 				detail::convert_to_lua_p(L, val, p);
 				lua_settable(L, -3);
 				// pop table
@@ -268,7 +268,7 @@ namespace luabind
 			proxy_raw_object& operator=(const T& val)
 			{
 				lua_State* L = GetFuckingLuaStateByObject(&m_obj);
-				detail::getref(L, m_key);
+				m_key.get(L);
 				detail::convert_to_lua(L, val);
 				lua_rawset(L, -3);
 				// pop table
@@ -280,7 +280,7 @@ namespace luabind
 			void assign(const T& val, const policy_cons<Policies...> p)
 			{
 				lua_State* L = GetFuckingLuaStateByObject(&m_obj);
-				detail::getref(L, m_key);
+				m_key.get(L);
 				detail::convert_to_lua_p(L, val, p);
 				lua_settable(L, -3);
 				// pop table
@@ -1121,16 +1121,12 @@ private:
 			detail::push_args_from_tuple<1>::apply(L, m_args, p);
 			if (pcall(L, sizeof...(Ts), 1))
 			{ 
-#ifndef LUABIND_NO_EXCEPTIONS
-				throw error(L);
-#else
 				error_callback_fun e = get_error_callback();
 				if (e) e(L);
 	
 				assert(0 && "the lua function threw an error and exceptions are disabled."
 					"if you want to handle this error use luabind::set_error_callback()");
 				std::terminate();
-#endif
 			}
 			detail::lua_reference ref;
 			ref.set(L);
@@ -1237,9 +1233,6 @@ private:
 			push_args_from_tuple<1>::apply(L, m_args);
 			if (pcall(L, sizeof...(Ts), 0))
 			{ 
-#ifndef LUABIND_NO_EXCEPTIONS
-				throw luabind::error(L);
-#else
 				error_callback_fun e = get_error_callback();
 				// Историческое поведение OGSR: void-вызов после error-колбэка ПРОДОЛЖАЕТ работу.
 				// Колбэк (CScriptEngine::lua_error) теперь бросает — глотаем, см. call_member.hpp.
@@ -1251,7 +1244,6 @@ private:
                         "if you want to handle this error use luabind::set_error_callback()");
                     std::terminate();
                 }
-#endif
 			}
 		}
 
@@ -1265,16 +1257,12 @@ private:
 			push_args_from_tuple<1>::apply(L, m_args);
 			if (pcall(L, sizeof...(Ts), 1))
 			{ 
-#ifndef LUABIND_NO_EXCEPTIONS
-				throw luabind::error(L);
-#else
 				error_callback_fun e = get_error_callback();
 				if (e) e(L);
 	
 				assert(0 && "the lua function threw an error and exceptions are disabled."
 					"if you want to handle this error use luabind::set_error_callback()");
 				std::terminate();
-#endif
 			}
 			detail::lua_reference ref;
 			ref.set(L);

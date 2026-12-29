@@ -61,10 +61,6 @@ IC bool CSightAction::operator==(const CSightAction& sight_action) const
     case SightManager::eSightTypeFireObject: return ((m_torso_look == sight_action.m_torso_look) && (m_object_to_look == sight_action.m_object_to_look));
     default: NODEFAULT;
     }
-
-#ifdef DEBUG
-    return (true);
-#endif
 }
 
 IC void CSightAction::set_vector3d(const Fvector& vector3d) { m_vector3d = vector3d; }

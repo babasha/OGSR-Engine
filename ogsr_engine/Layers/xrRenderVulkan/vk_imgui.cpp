@@ -10,6 +10,7 @@
 #include "stdafx.h"
 #include "vk_descriptors.h"     // VK::DescriptorWriter
 #include "vk_rendering.h"       // VK::RenderingBuilder
+#include "vk_framegraph.h"
 #include "vk_imgui.h"
 #include "vk_profiler.h"            // Prof::GetZones / GetMem / GetFrame
 #include "vk_image.h"               // VK::CreateImage / CreateImageView
@@ -22,7 +23,9 @@
 // Editor viewport state (CRender_Vulkan.cpp) — how many objects the host has placed.
 namespace VKEditor { int HostModelCount(); }
 
+#include "../../xrCore/xr_platform_keys.h"   // DIK_* -- the game editor's key map (embedded_editor feeds scan codes)
 #include "../../../3rd_party/Src/imgui/imgui.h"
+#include "../../../3rd_party/Src/imgui/imgui_internal.h"   // ImGuiContext::WithinFrameScope (game editor frame recovery)
 #include "../../../3rd_party/Src/imgui/addons/ImGuizmo/ImGuizmo.h"
 
 #include <mutex>
@@ -58,6 +61,26 @@ struct FrameBuf {
 FrameBuf s_frame[kSlots];
 
 ImGuiContext* s_ctx = nullptr;
+
+// ---- the embedded GAME editor (xrGame embedded_editor, Shift+F10) ----------
+// Its own context: the engine drives it the DX way -- ImGui_Backend_NewFrame before the frame's logic (main thread),
+// windows built in CLevel::OnFrame, ImGui::Render + ImGui_Backend_RenderDrawData in End_Render (render thread) --
+// while the overlay above runs a whole NewFrame..Render of its own inside CRender::End. Sharing one context would
+// interleave the two frames. The font atlas IS shared (one texture, one descriptor set).
+// Its own vertex ring too: both can draw in the same frame, and the second upload would overwrite the first one's
+// mapped data before the GPU read it.
+ImGuiContext* s_gameCtx     = nullptr;
+ImDrawData*   s_gamePending = nullptr;   // set by GameSubmit (End_Render), drawn and cleared by DrawGame (CRender::End)
+FrameBuf      s_gameFrame[kSlots];
+
+// Keeps whichever context the caller had current: the overlay switches to its own for one NewFrame..Render, and the
+// game editor's context must still be the current one when xrGame calls ImGui next.
+struct CtxScope
+{
+    ImGuiContext* prev;
+    explicit CtxScope(ImGuiContext* c) : prev(ImGui::GetCurrentContext()) { ImGui::SetCurrentContext(c); }
+    ~CtxScope() { ImGui::SetCurrentContext(prev); }
+};
 
 struct PushC { float scale[2]; float translate[2]; };
 
@@ -231,6 +254,7 @@ bool Init()
 
     IMGUI_CHECKVERSION();
     s_ctx = ImGui::CreateContext();
+    CtxScope scope(s_ctx);   // CreateContext makes it current only when none is; the game editor's may be
     ImGuiIO& io = ImGui::GetIO();
     io.IniFilename = nullptr;            // no imgui.ini on disk
     io.LogFilename = nullptr;
@@ -270,6 +294,89 @@ void EnsureBuffers(FrameBuf& f, VkDeviceSize vbNeed, VkDeviceSize ibNeed)
     };
     make(f.vb, f.vbA, f.vbMap, f.vbSize, vbNeed, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
     make(f.ib, f.ibA, f.ibMap, f.ibSize, ibNeed, VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
+}
+
+// Upload `dd` into this frame's slot of `ring` and draw it on top of `view`. Every texture is the font atlas (no
+// window here binds an image of its own), so TextureId is not consulted.
+void RecordDrawData(VkCommandBuffer cmd, u32 imageIndex, VkExtent2D extent, ImDrawData* dd, FrameBuf* ring, const char* label)
+{
+    if (!dd || dd->TotalVtxCount == 0) return;
+
+    const u32 slot = CommandManager.GetCurrentFrame() % kSlots;
+    FrameBuf& f = ring[slot];
+    const VkDeviceSize vbNeed = (VkDeviceSize)dd->TotalVtxCount * sizeof(ImDrawVert);
+    const VkDeviceSize ibNeed = (VkDeviceSize)dd->TotalIdxCount * sizeof(ImDrawIdx);
+    EnsureBuffers(f, vbNeed, ibNeed);
+    if (!f.vb || !f.ib) return;
+
+    // upload all command lists into the slot's buffers
+    {
+        ImDrawVert* vtx = (ImDrawVert*)f.vbMap;
+        ImDrawIdx*  idx = (ImDrawIdx*)f.ibMap;
+        for (int n = 0; n < dd->CmdListsCount; ++n) {
+            const ImDrawList* cl = dd->CmdLists[n];
+            memcpy(vtx, cl->VtxBuffer.Data, cl->VtxBuffer.Size * sizeof(ImDrawVert));
+            memcpy(idx, cl->IdxBuffer.Data, cl->IdxBuffer.Size * sizeof(ImDrawIdx));
+            vtx += cl->VtxBuffer.Size;
+            idx += cl->IdxBuffer.Size;
+        }
+        vmaFlushAllocation(VulkanHW.m_Allocator, f.vbA, 0, vbNeed);
+        vmaFlushAllocation(VulkanHW.m_Allocator, f.ibA, 0, ibNeed);
+    }
+
+    Prof::CmdBeginLabel(cmd, label, 0.9f, 0.7f, 0.2f);
+
+    // loadOp LOAD — draw on top of the final frame. Scissor is per-draw below,
+    // so this opens the scope and sets only the viewport.
+    constexpr auto output = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+    g_FrameGraph.Track(Swapchain.m_Images[imageIndex], VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, output, 0)
+        .Require(cmd, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, output,
+                 VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+    VK::RenderingBuilder(extent).Color(Swapchain.m_ImageViews[imageIndex]).Begin(cmd);
+
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s_pipeline);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s_layout, 0, 1, &s_fontSet, 0, nullptr);
+
+    VkViewport vp{ 0.f, 0.f, (float)extent.width, (float)extent.height, 0.f, 1.f };
+    vkCmdSetViewport(cmd, 0, 1, &vp);
+
+    PushC pc;
+    pc.scale[0] = 2.0f / dd->DisplaySize.x;
+    pc.scale[1] = 2.0f / dd->DisplaySize.y;
+    pc.translate[0] = -1.0f - dd->DisplayPos.x * pc.scale[0];
+    pc.translate[1] = -1.0f - dd->DisplayPos.y * pc.scale[1];
+    vkCmdPushConstants(cmd, s_layout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(PushC), &pc);
+
+    VkDeviceSize voff = 0;
+    vkCmdBindVertexBuffers(cmd, 0, 1, &f.vb, &voff);
+    vkCmdBindIndexBuffer(cmd, f.ib, 0, sizeof(ImDrawIdx) == 2 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32);
+
+    // ImGui coordinates are in DisplaySize space; the image may be a different size (the Switch display crop, a
+    // game editor laid out at Device.dwWidth/dwHeight). The viewport maps positions; clip rects need the same factor.
+    const ImVec2 clipOff = dd->DisplayPos;
+    const float  sx = (float)extent.width / dd->DisplaySize.x, sy = (float)extent.height / dd->DisplaySize.y;
+    int globalVtx = 0, globalIdx = 0;
+    for (int n = 0; n < dd->CmdListsCount; ++n) {
+        const ImDrawList* cl = dd->CmdLists[n];
+        for (int c = 0; c < cl->CmdBuffer.Size; ++c) {
+            const ImDrawCmd* pcmd = &cl->CmdBuffer[c];
+            float x0 = (pcmd->ClipRect.x - clipOff.x) * sx, y0 = (pcmd->ClipRect.y - clipOff.y) * sy;
+            float x1 = (pcmd->ClipRect.z - clipOff.x) * sx, y1 = (pcmd->ClipRect.w - clipOff.y) * sy;
+            if (x0 < 0) x0 = 0; if (y0 < 0) y0 = 0;
+            if (x1 > extent.width)  x1 = (float)extent.width;
+            if (y1 > extent.height) y1 = (float)extent.height;
+            if (x1 <= x0 || y1 <= y0) continue;
+            VkRect2D sc{ { (int32_t)x0, (int32_t)y0 }, { (u32)(x1 - x0), (u32)(y1 - y0) } };
+            vkCmdSetScissor(cmd, 0, 1, &sc);
+            vkCmdDrawIndexed(cmd, pcmd->ElemCount, 1,
+                             pcmd->IdxOffset + globalIdx, pcmd->VtxOffset + globalVtx, 0);
+        }
+        globalVtx += cl->VtxBuffer.Size;
+        globalIdx += cl->IdxBuffer.Size;
+    }
+
+    vkCmdEndRendering(cmd);
+    Prof::CmdEndLabel(cmd);
 }
 
 // ---- the profiler window ---------------------------------------------------
@@ -561,18 +668,32 @@ void PushEditorLog(const char* text, bool isError)
     s_editorLogDirty = true;
 }
 
-void DrawOverlay(VkCommandBuffer cmd, VkImageView swapchainView, VkExtent2D extent, float dt)
+// Called only on the render thread, after the screenshot has been written.
+static char shotLabel[160]{};
+static bool shotOK = false;
+static u32 shotStart = 0;
+void ShotResult(const char* path)
+{
+    shotStart = GetTickCount();
+    shotOK = path != nullptr;
+    const char* leaf = path ? strrchr(path, '\\') : nullptr;
+    if (path) xr_sprintf(shotLabel, "screenshots / %s", leaf ? leaf+1 : path);
+    else xr_sprintf(shotLabel, "Screenshot failed");
+}
+
+void DrawOverlay(VkCommandBuffer cmd, u32 imageIndex, VkExtent2D extent, float dt, bool capturing)
 {
     // SPIKE 3: also run when -vk_spike is set (interactive editor-UI probe), not
     // only for the r_profiler>=2 overlay. -vk_editor adds the hosted-editor overlay
     // (Log window + axis compass over the viewport).
     static const bool s_spike  = Core.Params && strstr(Core.Params, "-vk_spike");
     static const bool s_editor = Core.Params && strstr(Core.Params, "-vk_editor");
-    if (ps_r_profiler < 2 && !s_spike && !s_editor) return;
+    const bool notice = !capturing && shotLabel[0] && u32(GetTickCount()-shotStart)<2400;
+    if (ps_r_profiler < 2 && !s_spike && !s_editor && !notice) return;
     if (!Init()) return;
     if (extent.width == 0 || extent.height == 0) return;
 
-    ImGui::SetCurrentContext(s_ctx);
+    CtxScope scope(s_ctx);
     ImGuiIO& io = ImGui::GetIO();
     io.DisplaySize = ImVec2((float)extent.width, (float)extent.height);
     io.DeltaTime   = dt > 1e-5f ? dt : 1.0f / 60.0f;
@@ -606,6 +727,20 @@ void DrawOverlay(VkCommandBuffer cmd, VkImageView swapchainView, VkExtent2D exte
     }
 
     ImGui::NewFrame();
+    if (notice) {
+        const float scale = io.DisplaySize.y >= 1200 ? 1.5f : 1.f;
+        const float w = ImGui::CalcTextSize(shotLabel).x * scale + 56*scale;
+        const float x = io.DisplaySize.x-w-24, y = 48;
+        auto* dl = ImGui::GetForegroundDrawList();
+        const ImU32 accent = shotOK ? IM_COL32(174,203,131,255) : IM_COL32(234,114,90,255);
+        dl->AddRectFilled({x,y},{x+w,y+38*scale},IM_COL32(18,21,19,226),4);
+        dl->AddRectFilled({x,y},{x+3*scale,y+38*scale},accent);
+        if (shotOK) {
+            dl->AddLine({x+12*scale,y+19*scale},{x+17*scale,y+24*scale},accent,2*scale);
+            dl->AddLine({x+17*scale,y+24*scale},{x+26*scale,y+14*scale},accent,2*scale);
+        }
+        dl->AddText(ImGui::GetFont(), ImGui::GetFontSize()*scale,{x+35*scale,y+12*scale},IM_COL32(238,231,206,255),shotLabel);
+    }
     if (s_editor) ImGuizmo::BeginFrame();
     if (ps_r_profiler >= 2) BuildProfilerWindow();
     if (s_spike)            BuildSpikeWindow();
@@ -617,87 +752,99 @@ void DrawOverlay(VkCommandBuffer cmd, VkImageView swapchainView, VkExtent2D exte
     // The gizmo counts too, or dragging a handle would orbit the camera at the same time.
     if (s_editor)
         s_editorWantMouse = ImGui::GetIO().WantCaptureMouse || s_gizmo.over || s_gizmo.using_;
-    ImDrawData* dd = ImGui::GetDrawData();
-    if (!dd || dd->TotalVtxCount == 0) return;
+    RecordDrawData(cmd, imageIndex, extent, ImGui::GetDrawData(), s_frame, "ImGui Overlay");
+}
 
-    const u32 slot = CommandManager.GetCurrentFrame() % kSlots;
-    FrameBuf& f = s_frame[slot];
-    const VkDeviceSize vbNeed = (VkDeviceSize)dd->TotalVtxCount * sizeof(ImDrawVert);
-    const VkDeviceSize ibNeed = (VkDeviceSize)dd->TotalIdxCount * sizeof(ImDrawIdx);
-    EnsureBuffers(f, vbNeed, ibNeed);
-    if (!f.vb || !f.ib) return;
-
-    // upload all command lists into the slot's buffers
+// ---- the embedded GAME editor ----------------------------------------------
+bool GameInit()
+{
+    if (s_gameCtx) return true;
+    if (!Init()) return false;   // pipeline + the font atlas the game context shares
+    ImFontAtlas* atlas = nullptr;
     {
-        ImDrawVert* vtx = (ImDrawVert*)f.vbMap;
-        ImDrawIdx*  idx = (ImDrawIdx*)f.ibMap;
-        for (int n = 0; n < dd->CmdListsCount; ++n) {
-            const ImDrawList* cl = dd->CmdLists[n];
-            memcpy(vtx, cl->VtxBuffer.Data, cl->VtxBuffer.Size * sizeof(ImDrawVert));
-            memcpy(idx, cl->IdxBuffer.Data, cl->IdxBuffer.Size * sizeof(ImDrawIdx));
-            vtx += cl->VtxBuffer.Size;
-            idx += cl->IdxBuffer.Size;
-        }
-        vmaFlushAllocation(VulkanHW.m_Allocator, f.vbA, 0, vbNeed);
-        vmaFlushAllocation(VulkanHW.m_Allocator, f.ibA, 0, ibNeed);
+        CtxScope scope(s_ctx);
+        atlas = ImGui::GetIO().Fonts;
     }
+    s_gameCtx = ImGui::CreateContext(atlas);
+    ImGui::SetCurrentContext(s_gameCtx);   // from here on THE context xrGame talks to
+    ImGuiIO& io = ImGui::GetIO();
+    // Window layout persists in the user's app data: the editor's windows open at ImGui's default size (the Weather
+    // panel cuts its labels), so a resize the player makes once has to survive the session.
+    static string_path s_ini;
+    FS.update_path(s_ini, "$app_data_root$", "imgui_editor.ini");
+    io.IniFilename = s_ini;
+    io.LogFilename = nullptr;
+    io.BackendRendererName = "vk_imgui (game editor)";
+    // embedded_editor feeds the legacy io.KeysDown[] with DirectInput scan codes (Editor_KeyPress), so the
+    // navigation keys are mapped to the same codes -- without this a text field takes characters but no
+    // Backspace, arrows or Enter.
+    io.KeyMap[ImGuiKey_Tab]        = DIK_TAB;
+    io.KeyMap[ImGuiKey_LeftArrow]  = DIK_LEFT;
+    io.KeyMap[ImGuiKey_RightArrow] = DIK_RIGHT;
+    io.KeyMap[ImGuiKey_UpArrow]    = DIK_UP;
+    io.KeyMap[ImGuiKey_DownArrow]  = DIK_DOWN;
+    io.KeyMap[ImGuiKey_PageUp]     = DIK_PRIOR;
+    io.KeyMap[ImGuiKey_PageDown]   = DIK_NEXT;
+    io.KeyMap[ImGuiKey_Home]       = DIK_HOME;
+    io.KeyMap[ImGuiKey_End]        = DIK_END;
+    io.KeyMap[ImGuiKey_Insert]     = DIK_INSERT;
+    io.KeyMap[ImGuiKey_Delete]     = DIK_DELETE;
+    io.KeyMap[ImGuiKey_Backspace]  = DIK_BACK;
+    io.KeyMap[ImGuiKey_Space]      = DIK_SPACE;
+    io.KeyMap[ImGuiKey_Enter]      = DIK_RETURN;
+    io.KeyMap[ImGuiKey_Escape]     = DIK_ESCAPE;
+    io.KeyMap[ImGuiKey_KeypadEnter] = DIK_NUMPADENTER;
+    io.KeyMap[ImGuiKey_A] = DIK_A; io.KeyMap[ImGuiKey_C] = DIK_C; io.KeyMap[ImGuiKey_V] = DIK_V;
+    io.KeyMap[ImGuiKey_X] = DIK_X; io.KeyMap[ImGuiKey_Y] = DIK_Y; io.KeyMap[ImGuiKey_Z] = DIK_Z;
+    ImGui::StyleColorsDark();
+    Msg("[VK ImGui] game editor context ready");
+    return true;
+}
 
-    Prof::CmdBeginLabel(cmd, "ImGui Overlay", 0.9f, 0.7f, 0.2f);
+void GameNewFrame()
+{
+    // Join the render thread first. This runs before the frame's Begin, so the previous frame may still be in flight
+    // (the frame the editor opens on overlapped), and that frame's DrawOverlay switches ImGui's current context --
+    // a global -- for its own NewFrame..Render. The first call also builds GPU objects through the queue.
+    RT_WaitIdle();
+    if (!s_gameCtx && !GameInit()) return;
+    ImGui::SetCurrentContext(s_gameCtx);
+    // A frame the loop abandoned (Frame_Logic bails while load events run) was opened and never rendered or ended.
+    if (s_gameCtx->WithinFrameScope)
+        ImGui::EndFrame();
+    ImGuiIO& io = ImGui::GetIO();
+    io.DisplaySize = ImVec2((float)Device.dwWidth, (float)Device.dwHeight);
+    io.DeltaTime   = Device.fTimeDeltaReal > 1e-5f ? Device.fTimeDeltaReal : 1.0f / 60.0f;
+    // The pointer is moved by Editor_MouseMove from relative deltas; start it in the middle of the screen.
+    if (io.MousePos.x < 0.f || io.MousePos.y < 0.f)
+        io.MousePos = ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.5f);
+    ImGui::NewFrame();
+}
 
-    // loadOp LOAD — draw on top of the final frame. Scissor is per-draw below,
-    // so this opens the scope and sets only the viewport.
-    VK::RenderingBuilder(extent).Color(swapchainView).Begin(cmd);
+void GameSubmit(ImDrawData* dd) { s_gamePending = dd; }
 
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s_pipeline);
-    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s_layout, 0, 1, &s_fontSet, 0, nullptr);
-
-    VkViewport vp{ 0.f, 0.f, (float)extent.width, (float)extent.height, 0.f, 1.f };
-    vkCmdSetViewport(cmd, 0, 1, &vp);
-
-    PushC pc;
-    pc.scale[0] = 2.0f / dd->DisplaySize.x;
-    pc.scale[1] = 2.0f / dd->DisplaySize.y;
-    pc.translate[0] = -1.0f - dd->DisplayPos.x * pc.scale[0];
-    pc.translate[1] = -1.0f - dd->DisplayPos.y * pc.scale[1];
-    vkCmdPushConstants(cmd, s_layout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(PushC), &pc);
-
-    VkDeviceSize voff = 0;
-    vkCmdBindVertexBuffers(cmd, 0, 1, &f.vb, &voff);
-    vkCmdBindIndexBuffer(cmd, f.ib, 0, sizeof(ImDrawIdx) == 2 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32);
-
-    const ImVec2 clipOff = dd->DisplayPos;
-    int globalVtx = 0, globalIdx = 0;
-    for (int n = 0; n < dd->CmdListsCount; ++n) {
-        const ImDrawList* cl = dd->CmdLists[n];
-        for (int c = 0; c < cl->CmdBuffer.Size; ++c) {
-            const ImDrawCmd* pcmd = &cl->CmdBuffer[c];
-            float x0 = pcmd->ClipRect.x - clipOff.x, y0 = pcmd->ClipRect.y - clipOff.y;
-            float x1 = pcmd->ClipRect.z - clipOff.x, y1 = pcmd->ClipRect.w - clipOff.y;
-            if (x0 < 0) x0 = 0; if (y0 < 0) y0 = 0;
-            if (x1 > extent.width)  x1 = (float)extent.width;
-            if (y1 > extent.height) y1 = (float)extent.height;
-            if (x1 <= x0 || y1 <= y0) continue;
-            VkRect2D sc{ { (int32_t)x0, (int32_t)y0 }, { (u32)(x1 - x0), (u32)(y1 - y0) } };
-            vkCmdSetScissor(cmd, 0, 1, &sc);
-            vkCmdDrawIndexed(cmd, pcmd->ElemCount, 1,
-                             pcmd->IdxOffset + globalIdx, pcmd->VtxOffset + globalVtx, 0);
-        }
-        globalVtx += cl->VtxBuffer.Size;
-        globalIdx += cl->IdxBuffer.Size;
-    }
-
-    vkCmdEndRendering(cmd);
-    Prof::CmdEndLabel(cmd);
+void DrawGame(VkCommandBuffer cmd, u32 imageIndex, VkExtent2D extent)
+{
+    // The draw data belongs to the game context and stays valid until its next NewFrame -- which the main thread
+    // cannot reach before this frame is done: editor frames are joined in CRenderDevice::End.
+    ImDrawData* dd = s_gamePending;
+    s_gamePending = nullptr;
+    if (!dd || !s_inited || extent.width == 0 || extent.height == 0) return;
+    RecordDrawData(cmd, imageIndex, extent, dd, s_gameFrame, "ImGui Game Editor");
 }
 
 void Shutdown()
 {
     if (VulkanHW.m_Device == VK_NULL_HANDLE) return;
-    for (FrameBuf& f : s_frame) {
-        if (f.vb) VK::Vram::DestroyBuffer(VulkanHW.m_Allocator, f.vb, f.vbA);
-        if (f.ib) VK::Vram::DestroyBuffer(VulkanHW.m_Allocator, f.ib, f.ibA);
-        f = FrameBuf{};
-    }
+    for (FrameBuf* ring : { s_frame, s_gameFrame })
+        for (u32 i = 0; i < kSlots; ++i) {
+            FrameBuf& f = ring[i];
+            if (f.vb) VK::Vram::DestroyBuffer(VulkanHW.m_Allocator, f.vb, f.vbA);
+            if (f.ib) VK::Vram::DestroyBuffer(VulkanHW.m_Allocator, f.ib, f.ibA);
+            f = FrameBuf{};
+        }
+    // The game context borrows the overlay context's font atlas: it goes first.
+    if (s_gameCtx) { ImGui::DestroyContext(s_gameCtx); s_gameCtx = nullptr; s_gamePending = nullptr; }
     if (s_pipeline)  { vkDestroyPipeline(VulkanHW.m_Device, s_pipeline, nullptr); s_pipeline = VK_NULL_HANDLE; }
     if (s_layout)    { vkDestroyPipelineLayout(VulkanHW.m_Device, s_layout, nullptr); s_layout = VK_NULL_HANDLE; }
     if (s_pool)      { vkDestroyDescriptorPool(VulkanHW.m_Device, s_pool, nullptr); s_pool = VK_NULL_HANDLE; }

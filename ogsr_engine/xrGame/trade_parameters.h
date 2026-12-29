@@ -10,6 +10,10 @@
 
 #include "trade_action_parameters.h"
 
+// The parsed buy/sell section of a trade ini, shared by every NPC that uses it (trade_parameters.cpp); null for an ini
+// without a file name -- nothing to key it by.
+std::shared_ptr<const CTradeFactorParameters::Data>* trade_section_cache(LPCSTR ini_fname, const shared_str& section);
+
 class CTradeParameters
 {
 public:

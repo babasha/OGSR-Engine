@@ -127,16 +127,6 @@ protected:
     int ID_parent;
 
 public:
-    enum
-    {
-        //flFlotation		= (1<<0),
-        //flBreakingSounds = (1 << 1),
-        //flStepSounds = (1 << 2),
-        //flCollideSounds	= (1<<3),
-        //flCollideSounds = (1 << 4),
-        //flCollideParticles = (1 << 5),
-        //flCollideMarks = (1 << 6)
-    };
     Flags32 OwnProps; // unused in game
     //	properties
     SoundVec BreakingSounds;
@@ -175,9 +165,6 @@ public:
     void Load(IReader& fs);
     //IC int GetParent() { return ID_parent; }
     BOOL SetParent(int parent);
-#ifdef DEBUG
-    LPCSTR dbg_Name();
-#endif
 
     void CreateAllSounds();
     void CreateAllParticles();
@@ -201,11 +188,6 @@ public:
     CGameMtlLibrary();
     ~CGameMtlLibrary()
     {
-        /*
-        R_ASSERT		(0==material_pairs_rt.size());
-        R_ASSERT		(0==material_pairs.size());
-        R_ASSERT		(0==materials.size());
-        */
     }
     IC void Unload()
     {
@@ -335,10 +317,10 @@ private:
 
 #define CLONE_MTL_SOUND(_res_, _mtl_pair_, _a_vector_) \
     { \
-        VERIFY(!_mtl_pair_##->_a_vector_.empty(), _mtl_pair_->dbg_Name()); \
-        _res_.clone(GET_RANDOM(_mtl_pair_##->_a_vector_), st_Effect, sg_SourceType); \
+        VERIFY(!_mtl_pair_->_a_vector_.empty(), _mtl_pair_->dbg_Name()); \
+        _res_.clone(GET_RANDOM(_mtl_pair_->_a_vector_), st_Effect, sg_SourceType); \
     }
 
 extern ENGINE_API CGameMtlLibrary GMLib;
 
-#include "../include/xrapi/xrapi.h"
+#include "../Include/xrAPI/xrAPI.h"

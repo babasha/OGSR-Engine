@@ -24,11 +24,7 @@ public:
     void SetData(void* data);
     void* GetData();
 
-    CUIStatic* AddField(LPCSTR txt, float len, LPCSTR key = "");
-    LPCSTR GetField(LPCSTR key);
-
 protected:
-    float FieldsLength();
     xr_vector<CUIStatic*> fields;
     u32 txt_color;
     u32 txt_color_s;

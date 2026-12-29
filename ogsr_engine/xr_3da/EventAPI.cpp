@@ -1,6 +1,6 @@
 #include "stdafx.h"
-#include "eventapi.h"
-#include "xr_ioconsole.h"
+#include "EventAPI.h"
+#include "XR_IOConsole.h"
 
 //---------------------------------------------------------------------
 class ENGINE_API CEvent
@@ -152,10 +152,23 @@ void CEventAPI::OnFrame()
         CS.Leave();
         return;
     }
+    // The deferred queue is 131 ms on the frame a level goes live -- CApplication's
+    // seqFrame slot, which the frame trace reports as one number ("seq:CApplication").
+    // Name the events that cost something; a handler here runs on the main thread
+    // with the load screen still up, so whoever owns the time is worth knowing.
+    static u32 s_shown = 0;
+    CTimer _t;
     for (auto& I : Events_Deferred)
     {
         Deferred& DEF = I;
+        const bool timed = s_shown < 12;
+        if (timed) _t.Start();
+        const char* nm = timed && DEF.E ? DEF.E->GetFull() : nullptr;
         Signal(DEF.E, DEF.P1, DEF.P2);
+        if (timed) {
+            const float ms = _t.GetElapsed_ms_total();
+            if (ms >= 5.f) { ++s_shown; Msg("[load step]   deferred event '%s': %.0f ms", nm ? nm : "?", ms); }
+        }
         Destroy(I.E);
     }
     Events_Deferred.clear();

@@ -1,4 +1,4 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "alife_space.h"
 #include "Car.h"
 #include "CarWeapon.h"

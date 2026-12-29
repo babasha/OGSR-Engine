@@ -1,10 +1,10 @@
-#include "stdafx.h"
-#include "physicobject.h"
+#include "StdAfx.h"
+#include "PhysicObject.h"
 #include "PhysicsShell.h"
 #include "Physics.h"
-#include "xrserver_objects_alife.h"
-#include "..\Include/xrRender/Kinematics.h"
-#include "..\Include/xrRender/KinematicsAnimated.h"
+#include "xrServer_Objects_ALife.h"
+#include "../Include/xrRender/Kinematics.h"
+#include "../Include/xrRender/KinematicsAnimated.h"
 #include "../xr_3da/xr_collide_form.h"
 #include "game_object_space.h"
 
@@ -88,8 +88,34 @@ void CPhysicObject::RunStartupAnim(CSE_Abstract* D)
         {
             CSE_Visual* visual = smart_cast<CSE_Visual*>(D);
             R_ASSERT(visual);
-            R_ASSERT2(*visual->startup_animation, "no startup animation");
-            PKinematicsAnimated->PlayCycle(*visual->startup_animation);
+
+            // ⚠⚠A missing startup animation must not be fatal, and the reason is
+            // about WHOSE process dies. The name is authored per instance in the
+            // SDK, so anything spawned at runtime -- sv_prop_spawn wearing a model
+            // this code has never seen, a foreign spawn file, a scripted
+            // placement -- arrives with it empty or wrong. The old pair of asserts
+            // (R_ASSERT2 on empty, then PlayCycle's own FATAL on a name it cannot
+            // find) turned that into a crash on EVERY CLIENT IN THE WORLD,
+            // because a spawn packet goes to all of them: one administrator's typo
+            // would end everyone's session.
+            //
+            // ⭐ID_Cycle_Safe is the same answer ZoneVisual.cpp already needed for
+            // the same reason. A prop that stands still is a picture; a prop that
+            // takes the server down is an outage.
+            const MotionID motion = PKinematicsAnimated->ID_Cycle_Safe(visual->startup_animation);
+            if (motion.valid())
+                PKinematicsAnimated->PlayCycle(motion);
+            else if (visual->startup_animation.size() && 0 != xr_strcmp(visual->startup_animation.c_str(), "$editor"))
+            {
+                // ⚠"$editor" is not a name anybody chose: CSE_Visual's
+                // constructor assigns it to every visual entity ever built, so
+                // it is what "the SDK never set one" looks like, and every
+                // runtime spawn carries it. Warning about it would put a line in
+                // the log for every crate on the map and say nothing. A name
+                // that somebody DID author and that does not resolve is a real
+                // mismatch and still worth hearing about.
+                Msg("! [prop] '%s': no cycle '%s' on this model -- it will stand still", *cName(), visual->startup_animation.c_str());
+            }
         }
         smart_cast<IKinematics*>(Visual())->CalculateBones_Invalidate();
         smart_cast<IKinematics*>(Visual())->CalculateBones();

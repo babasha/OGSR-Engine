@@ -138,11 +138,6 @@ public:
     shared_str sky_texture_env_name;
     shared_str clouds_texture_name;
 
-    /*
-    ref_texture			sky_texture		;
-    ref_texture			sky_texture_env	;
-    ref_texture			clouds_texture	;
-    */
     FactoryPtr<IEnvDescriptorRender> m_pDescriptor;
 
     Fvector4 clouds_color;
@@ -150,6 +145,13 @@ public:
     float sky_rotation;
 
     float far_plane;
+    // RENDER-ONLY far plane = far_plane * rs_vis_distance. It is a separate field on
+    // purpose: `far_plane` above is read by GAMEPLAY as well — the actor's visibility
+    // frustum (actor_memory.cpp), the crosshair ray (HUDTarget.cpp), lightning placement
+    // and lens-flare distance. Scaling that one to see further would also hand the AI a
+    // 3 km view cone and make every crosshair ray 3 km long, which is not what a
+    // graphics setting should do. Only the projection matrices read this.
+    float far_plane_render;
 
     Fvector3 fog_color;
     float fog_density;
@@ -213,11 +215,6 @@ public:
 class ENGINE_API CEnvDescriptorMixer : public CEnvDescriptor
 {
 public:
-    /*
-    STextureList		sky_r_textures;
-    STextureList		sky_r_textures_env;
-    STextureList		clouds_r_textures;
-    */
     FactoryPtr<IEnvDescriptorMixerRender> m_pDescriptorMixer;
     float weight;
 
@@ -231,9 +228,20 @@ public:
     void destroy();
 };
 
+// The weather values a shared world has to agree on (see the authoritative-weather
+// block in CEnvironment). File scope rather than class scope because the network
+// layer iterates over them to export/import the set.
+enum EWeatherChannel
+{
+    eWeatherRain = 0, // 0..1, as the cycle's rain_density
+    eWeatherFog,      // 0..1, as the cycle's fog_density (fog_near/fog_far follow it)
+    eWeatherWind,     // cycle units (wind_velocity), not m/s
+    eWeatherThunder,  // seconds between lightning strikes; 0 = no lightning at all
+    eWeatherChannelCount
+};
+
 class ENGINE_API CEnvironment
 {
-    friend class dxEnvironmentRender;
 
 
 public:
@@ -274,6 +282,24 @@ private:
 
     shared_str CurrentWeatherName;
     shared_str PrevWeatherName;
+
+    // Authoritative-weather lock (see SetWeatherAuthoritative). The pass through the
+    // gate is scoped to a NAME, not to "we are inside our own call": applying a cycle
+    // runs SelectEnvs, which notifies the level, which calls the Lua forecast, which
+    // answers with its OWN set_weather — synchronously, from inside our call. A boolean
+    // "let the holder's write through" therefore held the door open for the exact
+    // request the lock exists to refuse. Name-scoped, the engine's internal re-asserts
+    // (SelectEnvs' re-arm, the WFX restore) still pass, and only they do.
+    bool       m_weather_locked{};
+    shared_str m_weather_lock_name;
+
+    // Authoritative weather overrides (see SetWeatherOverride).
+    struct SAuthWeatherChannel
+    {
+        bool held{};
+        float value{};
+    };
+    SAuthWeatherChannel m_auth_weather[eWeatherChannelCount];
 
     u32 m_last_weather_shift;
 
@@ -333,14 +359,11 @@ public:
     void unload();
 
     void mods_load();
-    void mods_unload();
 
     void OnFrame();
 
     void RenderSky(CBackend& cmd_list);
     void RenderClouds(CBackend& cmd_list);
-    void RenderFlares(CBackend& cmd_list);
-    void RenderLast(CBackend& cmd_list);
 
     bool SetWeatherFX(shared_str name);
     bool SetWeatherFXFromTime(shared_str name, float time);
@@ -349,8 +372,8 @@ public:
     // sun_dir — shadow cascades must freeze their sun while this is set).
     bool IsThunderboltActive() const;
     // Flash colour a bolt is adding this frame (0 when idle). The bolt ALSO swings
-    // CurrentEnv->sun_dir at the strike, which puts a duplicate sun -- with god rays
-    // -- wherever the renderer draws "the sun". A renderer that holds the real sun
+    // CurrentEnv->sun_dir at the strike, which puts a duplicate sun — with god rays
+    // — wherever the renderer draws "the sun". A renderer that holds the real sun
     // direction can spend this as sky light instead and get the flash without the
     // second sun. See CEffect_Thunderbolt::Flash.
     const Fvector& ThunderboltFlash() const;
@@ -360,8 +383,92 @@ public:
     shared_str& GetWeather() { return CurrentWeatherName; }
     shared_str& GetPrevWeather() { return PrevWeatherName; }
     void SetWeatherNext(shared_str name);
-    void ChangeGameTime(float game_time);
+
+    // ---- AUTHORITATIVE WEATHER ------------------------------------------------
+    // Weather is normally owned by a Lua forecast (dsh_cop_weather), which re-asserts
+    // itself on every engine weather change — so a plain SetWeather from outside is
+    // undone within a second, and a broken forecast silently freezes the sky (that is
+    // how rain went missing here for good). A shared world cannot live with that:
+    // every client has to see the SAME sky, decided in one place.
+    // Lock = the engine holds the cycle and ignores script traffic. The holder writes
+    // through SetWeatherAuthoritative, which is the seam a server later drives.
+    void SetWeatherAuthoritative(shared_str name);   // apply + take the lock
+    void LockWeather(bool on);                       // hold whatever is current
+    bool IsWeatherLocked() const { return m_weather_locked; }
+
+    // ---- AUTHORITATIVE WEATHER CHANNELS ---------------------------------------
+    // Rain, fog, wind and lightning are facts about the shared world, not local
+    // preferences: they decide how far a player sees, how loud the world is and
+    // whether cover works. The running cycle already describes all four per
+    // time-of-day, which -- with the shared clock -- is enough for every client to
+    // MIX the same weather without any of it being streamed. These overrides are
+    // for the other case: the host saying "rain now, this hard", "fog in, thick",
+    // independently of what hour the cycle happens to be in, and for pinning a
+    // client to the server's values outright (see the streaming mode in xrServer).
+    //
+    // Applied INSIDE the descriptor mix (CEnvDescriptorMixer::lerp), never after
+    // it: several consumed values are DERIVED from these (fog_near/fog_far from
+    // fog_density, the wetness/puddle accumulator from rain_density), so an
+    // override written after the mix would give rain that falls on dry ground and
+    // fog whose near plane belongs to the old density.
+    void SetWeatherOverride(EWeatherChannel ch, float value);
+    void ClearWeatherOverride(EWeatherChannel ch);
+    bool HasWeatherOverride(EWeatherChannel ch) const { return m_auth_weather[ch].held; }
+    float GetWeatherOverride(EWeatherChannel ch) const { return m_auth_weather[ch].value; }
+    // What the world is ACTUALLY doing this frame: the override where one is held,
+    // the mixed cycle value otherwise. This is what a host reports and a server
+    // ships, so it reads from the same place the renderer does.
+    float GetWeatherLive(EWeatherChannel ch) const;
+    static LPCSTR WeatherChannelName(EWeatherChannel ch);
+
+    // Weather cycles are addressed over the wire by the CRC of their name: the
+    // update header is sent 20 times a second to every client, and a 64-byte name
+    // in it would be pure waste, while a 4-byte digest makes the cycle part of the
+    // STATE (self-correcting on a dropped packet or a reconnect) rather than an
+    // event that can be missed. Both sides run verified-identical content, so the
+    // digest resolves back to a name every client has.
+    static u32 WeatherNameCrc(LPCSTR name);
+    u32 GetWeatherCrc() const;                  // digest of the CYCLE now running
+    shared_str FindWeatherByCrc(u32 crc) const; // empty if this level has no such cycle
+
+    // Weather effects (the scripted kind: a storm rolling through, an emission) are a
+    // separate table from the cycles and they REPLACE the running weather while they
+    // play -- which is why the cycle digest above is taken from the cycle name and
+    // not from whatever is currently playing. Synchronising the effect as well as its
+    // values is what makes a server-side storm look like a storm on the client: the
+    // four streamed channels give it rain, wind and lightning, but the sky, cloud and
+    // light colours come from the effect's own descriptors.
+    u32 GetWeatherFXCrc() const;                  // 0 when no effect is playing
+    shared_str FindWeatherFXByCrc(u32 crc) const; // empty if this level has no such effect
+    const EnvsMap& GetWeatherFXs() const { return WeatherFXs; }
+    float GetWeatherFXTimeLeft() const { return b_wfx ? wfx_time : 0.f; }
+    // Hand the effect's remaining time back to the server's answer.
+    // ⚠️Why this exists: the local countdown is wfx_time -= TimeDiff(prev, now), and
+    // TimeDiff treats prev > now as "the clock wrapped past midnight" -- it returns
+    // nearly a whole DAY_LENGTH. A network client's time of day is pulled straight
+    // from the update header, so the tiniest step backwards (ordinary sync jitter)
+    // subtracted a day from the countdown, the mixer then ended the effect for being
+    // over, and the next header restarted it: a storm that strobed twice a second.
+    // A client must not run its own clock for something the server is already timing.
+    void SetWeatherFXTimeLeft(float seconds)
+    {
+        if (b_wfx && seconds > 0.f)
+            wfx_time = seconds;
+    }
+    // Start an effect already in progress, the way a client joining mid-storm has to:
+    // plays it from the beginning and then moves its end to match the server's.
+    bool StartWeatherFXAuthoritative(shared_str name, float time_left);
+    // The cycle last REQUESTED vs the one actually running. They diverge whenever a
+    // write is refused or lands only halfway (which is precisely how the re-entrant
+    // forecast bug hid: the descriptors were ours, the cycle pointer was the script's),
+    // so weather_status prints both.
+    const shared_str& GetWeatherRequested() const { return CurrentName; }
+    const shared_str& GetWeatherLockName() const { return m_weather_lock_name; }
+    const EnvsMap& GetWeatherCycles() const { return WeatherCycles; }
     void SetGameTime(float game_time, float time_factor);
+    // Seconds into the day the sky/sun/weather blend is currently drawn from --
+    // one link past whatever set it, which is what makes it worth reading back.
+    float GetGameTime() const { return fGameTime; }
 
     u32 GetWeatherLastShift() const { return m_last_weather_shift; }
 
@@ -382,11 +489,6 @@ public:
 
     bool m_dynamic_sun_movement{};
     bool m_static_sun_movement{};
-
-    void StartCalculateAsync();
-
-    std::future<void> awaiter;
-    bool async_started{};
 
 private:
     CEnvDescriptor* create_descriptor(shared_str const& identifier, CInifile* config);

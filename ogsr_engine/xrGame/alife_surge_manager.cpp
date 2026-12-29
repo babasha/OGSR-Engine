@@ -6,7 +6,7 @@
 //	Description : ALife Simulator surge manager
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "alife_surge_manager.h"
 #include "alife_object_registry.h"
 #include "alife_spawn_registry.h"
@@ -18,7 +18,7 @@
 #include "ef_storage.h"
 #include "ef_pattern.h"
 #include "graph_engine.h"
-#include "xrserver.h"
+#include "xrServer.h"
 #include "alife_human_brain.h"
 
 using namespace ALife;
@@ -34,16 +34,7 @@ void CALifeSurgeManager::spawn_new_spawns()
         CSE_ALifeDynamicObject *object, *spawn = smart_cast<CSE_ALifeDynamicObject*>(&spawns().spawns().vertex(*I)->data()->object());
         VERIFY3(spawn, spawns().spawns().vertex(*I)->data()->object().name(), spawns().spawns().vertex(*I)->data()->object().name_replace());
 
-#ifdef DEBUG
-        CTimer timer;
-        timer.Start();
-#endif
         create(object, spawn, *I);
-#ifdef DEBUG
-        if (psAI_Flags.test(aiALife))
-            Msg("LSS : SURGE : SPAWN : [%s],[%s], level %s, time %f ms", *spawn->s_name, spawn->name_replace(),
-                *ai().game_graph().header().level(ai().game_graph().vertex(spawn->m_tGraphID)->level_id()).name(), timer.GetElapsed_sec() * 1000.f);
-#endif
     }
 }
 

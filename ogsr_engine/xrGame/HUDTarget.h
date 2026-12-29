@@ -1,10 +1,10 @@
 #pragma once
 
 #include "HUDCrosshair.h"
-#include "..\xrcdb\xr_collide_defs.h"
+#include "../xrCDB/xr_collide_defs.h"
 
-constexpr u32 C_ON_ENEMY = D3DCOLOR_XRGB(0xff, 0, 0), C_ON_NEUTRAL = D3DCOLOR_XRGB(0xff, 0xff, 0x80), C_ON_FRIEND = D3DCOLOR_XRGB(0, 0xff, 0),
-              C_DEFAULT = D3DCOLOR_XRGB(0xff, 0xff, 0xff);
+constexpr u32 C_ON_ENEMY = color_xrgb(0xff, 0, 0), C_ON_NEUTRAL = color_xrgb(0xff, 0xff, 0x80), C_ON_FRIEND = color_xrgb(0, 0xff, 0),
+              C_DEFAULT = color_xrgb(0xff, 0xff, 0xff);
 
 class CHUDManager;
 

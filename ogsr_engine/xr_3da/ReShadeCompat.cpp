@@ -1,5 +1,7 @@
 #include "stdafx.h"
 
+#ifdef _MSC_VER
+
 #define IMGUI_DISABLE_INCLUDE_IMCONFIG_H
 #define ImTextureID ImU64
 
@@ -73,3 +75,18 @@ void capture_screenshot(uint8_t* pixels)
     if (m_runtime)
         m_runtime->capture_screenshot(pixels);
 }
+
+#else
+
+// ReShade is a Windows/DirectX-hooking overlay (DLL injection into the host
+// process, see reshade.hpp's addon API) -- fundamentally not portable, not
+// just unported (there's no Linux ReShade to compat-shim against). Also
+// flagged risky even on Windows (see reshade-layer-hangs-first-world-frame
+// memory). Stubs cover exactly the 3 functions called from outside this
+// file (Device_destroy.cpp/x_ray.cpp/Level.cpp) -- init_reshade() reporting
+// "unavailable" short-circuits every other call in practice.
+bool init_reshade() { return false; }
+void unregister_reshade() {}
+void render_reshade_effects() {}
+
+#endif // _MSC_VER

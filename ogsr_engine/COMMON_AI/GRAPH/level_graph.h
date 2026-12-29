@@ -8,7 +8,7 @@
 
 #pragma once
 
-#include "..\xr_3da\xrLevel.h"
+#include "../xr_3da/xrLevel.h"
 
 #include "alife_space.h"
 #include "level_graph_space.h"
@@ -60,7 +60,13 @@ private:
     u32 m_max_z;
 
 public:
+    // Exact nearest walkable vertex to an arbitrary point. Widening search over
+    // the sorted cell key -- same answer as the linear scan below, without the
+    // full-level walk that used to freeze the server tick for most of a second.
     u32 nearest_vertex_id(const Fvector& position) const;
+    // The original full scan, retained ONLY as the oracle the fast one is
+    // verified against (sv_navmesh_check). Not called by the game.
+    u32 nearest_vertex_id_linear(const Fvector& position) const;
 
 public:
     typedef u32 const_iterator;
@@ -211,40 +217,9 @@ private:
 public:
     void render();
 
-#ifndef DEBUG
-
 private:
     void draw_nodes();
     void draw_restrictions();
-
-#else
-
-private:
-    int m_current_level_id;
-    bool m_current_actual;
-    Fvector m_current_center;
-    Fvector m_current_radius;
-
-public:
-    void setup_current_level(const int& level_id);
-
-private:
-    Fvector convert_position(const Fvector& position);
-    void draw_edge(const int& vertex_id0, const int& vertex_id1);
-    void draw_vertex(const int& vertex_id);
-    void draw_stalkers(const int& vertex_id);
-    void draw_objects(const int& vertex_id);
-    void update_current_info();
-
-private:
-    void draw_nodes();
-    void draw_restrictions();
-    void draw_covers();
-    void draw_game_graph();
-    void draw_objects();
-    void draw_debug_node();
-
-#endif
 
     DECLARE_SCRIPT_REGISTER_FUNCTION
 };
@@ -255,12 +230,6 @@ IC bool operator==(const CLevelGraph::CVertex& vertex, const u32& vertex_xz);
 IC bool operator<(const u32& vertex_xz, const CLevelGraph::CVertex& vertex);
 IC bool operator>(const u32& vertex_xz, const CLevelGraph::CVertex& vertex);
 IC bool operator==(const u32& vertex_xz, const CLevelGraph::CVertex& vertex);
-
-#ifdef DEBUG
-extern BOOL g_bDebugNode;
-extern u32 g_dwDebugNodeSource;
-extern u32 g_dwDebugNodeDest;
-#endif
 
 add_to_type_list(CLevelGraph)
 #undef script_type_list

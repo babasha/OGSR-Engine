@@ -1,9 +1,9 @@
 #include "stdafx.h"
 
 #include "../Include/xrRender/DrawUtils.h"
-#include "render.h"
+#include "Render.h"
 #include "IGame_Persistent.h"
-#include "xr_IOConsole.h"
+#include "XR_IOConsole.h"
 #include "xr_input.h"
 
 void CRenderDevice::_Destroy(BOOL bKeepTextures)
@@ -21,6 +21,7 @@ void CRenderDevice::_Destroy(BOOL bKeepTextures)
 
 void CRenderDevice::Destroy(void)
 {
+    RT_Shutdown();
     if (!b_is_Ready)
         return;
 
@@ -59,6 +60,7 @@ extern void unregister_reshade();
 
 void CRenderDevice::Reset(bool precache)
 {
+    RT_WaitIdle();
     ZoneScoped;
 
     if (use_reshade) // отключим решейд если он был

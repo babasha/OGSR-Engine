@@ -1,9 +1,9 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "pseudodog.h"
 #include "pseudodog_state_manager.h"
 #include "../../../../Include/xrRender/KinematicsAnimated.h"
 #include "../../../sound_player.h"
-#include "../../../level.h"
+#include "../../../Level.h"
 #include "../../../ai_monster_space.h"
 #include "../monster_velocity_space.h"
 #include "../control_animation_base.h"
@@ -115,10 +115,6 @@ void CAI_PseudoDog::Load(LPCSTR section)
     anim().LinkAction(ACT_STEAL, eAnimWalkFwd);
     anim().LinkAction(ACT_LOOK_AROUND, eAnimSniff);
 
-#ifdef DEBUG
-    anim().accel_chain_test();
-#endif
-
     PostLoad(section);
 }
 
@@ -156,13 +152,5 @@ void CAI_PseudoDog::HitEntityInJump(const CEntity* pEntity)
     SAAParam& params = anim().AA_GetParams("run_jamp_1");
     HitEntity(pEntity, params.hit_power, params.impulse, params.impulse_dir);
 }
-
-/*
-#ifdef DEBUG
-void CAI_PseudoDog::debug_on_key(int key)
-{
-}
-#endif
-*/
 
 IStateManagerBase* CAI_PseudoDog::create_state_manager() { return xr_new<CStateManagerPseudodog>(this); }

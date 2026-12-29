@@ -1,10 +1,10 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "helicopter.h"
-#include "level.h"
+#include "Level.h"
 #include "script_game_object.h"
 #include "game_object_space.h"
-#include "..\Include/xrRender/KinematicsAnimated.h"
-#include "..\Include/xrRender/Kinematics.h"
+#include "../Include/xrRender/KinematicsAnimated.h"
+#include "../Include/xrRender/Kinematics.h"
 #include "../xr_3da/LightAnimLibrary.h"
 #include "PhysicsShell.h"
 #include "clsid_game.h"
@@ -113,8 +113,6 @@ void CHelicopter::ExplodeHelicopter()
 void CHelicopter::SetDestPosition(Fvector* pos)
 {
     m_movement.SetDestPosition(pos);
-    if (bDebug)
-        Msg("---SetDestPosition %f %f %f", pos->x, pos->y, pos->z);
 }
 
 float CHelicopter::GetDistanceToDestPosition() { return m_movement.GetDistanceToDestPosition(); }
@@ -147,16 +145,12 @@ void CHelicopter::SetLinearAcc(float LAcc_fw, float LAcc_bw)
 void CHelicopter::SetSpeedInDestPoint(float sp)
 {
     m_movement.SetSpeedInDestPoint(sp);
-    if (bDebug)
-        Msg("---SetSpeedInDestPoint %f", sp);
 }
 
 float CHelicopter::GetSpeedInDestPoint(float sp) { return m_movement.GetSpeedInDestPoint(); }
 void CHelicopter::SetOnPointRangeDist(float d)
 {
     m_movement.onPointRangeDist = d;
-    if (bDebug)
-        Msg("---SetOnPointRangeDist %f", d);
 }
 
 float CHelicopter::GetOnPointRangeDist() { return m_movement.onPointRangeDist; }
@@ -198,10 +192,6 @@ void CHelicopter::Hit(SHit* pHDS)
         curHealth -= pHDS->damage() * It->second * 1000.0f;
 
         SetfHealth(curHealth);
-#ifdef DEBUG
-        if (bDebug)
-            Log("----Helicopter::PilotHit(). health=", curHealth);
-#endif
     }
     else
     {
@@ -212,10 +202,6 @@ void CHelicopter::Hit(SHit* pHDS)
         {
             SetfHealth(GetfHealth() - hit_power);
         }
-#ifdef DEBUG
-        if (bDebug)
-            Log("----Helicopter::Hit(). health=", GetfHealth());
-#endif
     }
 
 #pragma todo("KRodin: а почему только хиты от актора, сталкеров и аномалий передаются в каллбек? Почему бы не передавать хиты от любвх объектов? Надо подумать над этим.")
@@ -238,7 +224,7 @@ void CHelicopter::PHHit(SHit& H)
 #include "team_hierarchy_holder.h"
 #include "squad_hierarchy_holder.h"
 
-#include "extendedgeom.h"
+#include "ExtendedGeom.h"
 void CollisionCallbackDead(bool& do_colide, bool bo1, dContact& c, SGameMtl* material_1, SGameMtl* material_2)
 {
     do_colide = true;

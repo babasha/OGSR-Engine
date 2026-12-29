@@ -6,7 +6,7 @@
 //	Description : Server objects for ALife simulator, script export
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "xrServer_Objects_ALife.h"
 #include "xrServer_script_macroses.h"
 #include "xrServer_Objects_ALife_Monsters.h"

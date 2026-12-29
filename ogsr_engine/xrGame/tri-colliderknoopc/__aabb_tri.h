@@ -16,15 +16,6 @@ public:
     //! Destructor
     ~Point() = default;
 
-    //! Returns MIN(x, y, z);
-    // IC	float		Min()								const		{ return MIN(x, MIN(y, z));												}
-    //! Returns MAX(x, y, z);
-    // IC	float		Max()								const		{ return MAX(x, MAX(y, z));												}
-    //! TO BE DOCUMENTED
-    // IC	Point&		Min(const Point& p)								{ x = MIN(x, p.x); y = MIN(y, p.y); z = MIN(z, p.z);	return *this;	}
-    //! TO BE DOCUMENTED
-    // IC	Point&		Max(const Point& p)								{ x = MAX(x, p.x); y = MAX(y, p.y); z = MAX(z, p.z);	return *this;	}
-
     //! Computes square magnitude
     IC float SquareMagnitude() const { return x * x + y * y + z * z; }
     //! Computes magnitude
@@ -117,16 +108,6 @@ public:
         return *this;
     }
 
-    // Arithmetic operators
-    //! Operator for Point Mul = Point * Matrix3x3.
-    //					Point		operator*(const Matrix3x3& mat)		const;
-    //! Operator for Point Mul = Point * Matrix4x4.
-    //					Point		operator*(const Matrix4x4& mat)		const;
-    //! Operator for Point *= Matrix3x3.
-    ///					Point&		operator*=(const Matrix3x3& mat);
-    //! Operator for Point *= Matrix4x4.
-    //					Point&		operator*=(const Matrix4x4& mat);
-
     //! Access as array
     ICF operator const float*() const { return &x; }
     //! Access as array
@@ -158,47 +139,6 @@ using namespace Opcode;
         return false; \
     if (x0 > max && x1 > max && x2 > max) \
         return false;
-
-//! TO BE DOCUMENTED
-ICF bool planeBoxOverlap_slow(const Point& normal, const float d, const Point& maxbox)
-{
-    Point vmin, vmax;
-    if (normal[0] > 0.0f)
-    {
-        vmin[0] = -maxbox[0];
-        vmax[0] = maxbox[0];
-    }
-    else
-    {
-        vmin[0] = maxbox[0];
-        vmax[0] = -maxbox[0];
-    }
-    if (normal[1] > 0.0f)
-    {
-        vmin[1] = -maxbox[1];
-        vmax[1] = maxbox[1];
-    }
-    else
-    {
-        vmin[1] = maxbox[1];
-        vmax[1] = -maxbox[1];
-    }
-    if (normal[2] > 0.0f)
-    {
-        vmin[2] = -maxbox[2];
-        vmax[2] = maxbox[2];
-    }
-    else
-    {
-        vmin[2] = maxbox[2];
-        vmax[2] = -maxbox[2];
-    }
-    if ((normal | vmin) + d >= 0.0f)
-        return false;
-    if ((normal | vmax) + d > 0.0f)
-        return true;
-    return false;
-}
 
 ICF bool planeBoxOverlap(const Point& normal, const float d, const Point& maxbox)
 {
@@ -302,10 +242,6 @@ IC bool aabb_tri_aabb(Point center, Point extents, const Point* mLeafVerts)
     v2.x = mLeafVerts[2].x - center.x;
 
     // First, test overlap in the {x,y,z}-directions
-    // float min,max;
-    // Find min, max of the triangle in x-direction, and test for overlap in X
-    // FINDMINMAX(v0.x, v1.x, v2.x, min, max);
-    // if(min>extents.x || max<-extents.x) return false;
     EXITMINMAX(v0.x, v1.x, v2.x, -extents.x, extents.x)
     // Same for Y
     v0.y = mLeafVerts[0].y - center.y;
@@ -332,15 +268,6 @@ IC bool aabb_tri_aabb(Point center, Point extents, const Point* mLeafVerts)
     const float d = -normal | v0;
     bool r0 = planeBoxOverlap(normal, d, extents);
 
-#ifdef DEBUG
-    if (r0 != planeBoxOverlap_slow(normal, d, extents))
-    {
-        Msg("planeBoxOverlap != planeBoxOverlap_slow");
-        Msg("normal %f,%f,%f", normal.x, normal.y, normal.z);
-        Msg("dist %f", d);
-        Msg("extents %f,%f,%f", extents.x, extents.y, extents.z);
-    }
-#endif
     if (!r0)
         return false;
     return true;
@@ -387,15 +314,6 @@ IC bool __aabb_tri(Point center, Point extents, const Point* mLeafVerts)
     const Point normal = e0 ^ e1;
     const float d = -normal | v0;
     bool r0 = planeBoxOverlap(normal, d, extents);
-#ifdef DEBUG
-    if (r0 != planeBoxOverlap_slow(normal, d, extents))
-    {
-        Msg("planeBoxOverlap != planeBoxOverlap_slow");
-        Msg("normal %f,%f,%f", normal.x, normal.y, normal.z);
-        Msg("dist %f", d);
-        Msg("extents %f,%f,%f", extents.x, extents.y, extents.z);
-    }
-#endif
     if (!r0)
         return false;
 

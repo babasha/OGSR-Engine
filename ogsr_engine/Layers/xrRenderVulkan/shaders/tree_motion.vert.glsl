@@ -8,7 +8,12 @@
 // tree.vert so depth LEQUAL passes over the tree depth the forward pass wrote.
 
 layout(location = 0) in vec3 aPos;   // local-space position
-layout(location = 1) in vec2 aUV;    // SHORT2 SSCALED raw int16 → float
+layout(location = 1) in vec2 aUV_raw;    // SHORT2 SSCALED raw int16 → float
+#ifndef XR_SHORT_ATTR_DECLARED
+#define XR_SHORT_ATTR_DECLARED
+layout(constant_id = 200) const float XR_SHORT_ATTR = 1.0; // 32767 where SSCALED is missing and SHORT2 comes as SNORM (vk_gfx_pipeline.cpp)
+#endif
+#define aUV (aUV_raw * XR_SHORT_ATTR)
 
 #include "tree_instance.glsl"   // TreeInstance + XformBuf (set 0 b0) — matches VK::GpuTreeInstance
 
@@ -36,11 +41,14 @@ layout(location = 2) out vec2 vUV;
 // windDisp -> ssfxTreeWindWorld in ssfx_tree_wind.glsl (shared with every tree pass;
 // the motion pass calls it TWICE, once per frame's wind params, for the velocity).
 
+#include "foliage_raster.glsl"
+
 void main()
 {
     TreeInstance t = inst[gl_InstanceIndex];
 
-    vec3  base  = (t.xform * vec4(aPos, 1.0)).xyz;   // world pos BEFORE wind
+    vec4 world = t.xform * vec4(aPos, 1.0);
+    vec3 base = world.xyz;   // world pos BEFORE wind
     float baseY = t.xform[3].y;                       // per-tree phase
     float H     = base.y - baseY;
     float tc_y  = aUV.y * pc.uvScale;
@@ -55,8 +63,6 @@ void main()
 
     vCurClip    = pc.curVP  * vec4(curWorld,  1.0);   // unjittered → clean MV
     vPrevClip   = pc.prevVP * vec4(prevWorld, 1.0);
-    // Rasterize jittered (depth bit-match with the forward tree pass); MV stays jitter-free.
-    gl_Position = vCurClip;
-    gl_Position.xy += vec2(pc.jitterX, pc.jitterY) * gl_Position.w;
+    gl_Position = foliageRasterVP(pc.curVP, vec2(pc.jitterX, pc.jitterY)) * vec4(curWorld, world.w);
     vUV         = aUV * pc.uvScale;
 }

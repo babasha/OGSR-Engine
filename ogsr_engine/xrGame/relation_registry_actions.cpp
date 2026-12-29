@@ -1,8 +1,8 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "relation_registry.h"
 #include "alife_registry_wrappers.h"
 
-#include "actor.h"
+#include "Actor.h"
 #include "ai/stalker/ai_stalker.h"
 
 #include "seniority_hierarchy_holder.h"
@@ -217,7 +217,18 @@ void RELATION_REGISTRY::Action(CEntityAlive* from, CEntityAlive* to, ERelationAc
             //(считается, что такое нападение всегда случайно)
             bool stalker_kills_team_mate = stalker_from && (stalker_from->Community() == stalker->Community());
 
-            if (delta_goodwill && !stalker_kills_team_mate)
+            // OGSR-ONLINE: with the witnesses script installed (loose
+            // gamedata\scripts\ogsr_witness.script) a murder by the player costs
+            // standing only once somebody learns of it, and the script charges
+            // that. The stock blanket penalty -- every man of the victim's group
+            // and his whole community, whether anybody saw or not -- would turn
+            // a camp hostile over kills nobody knows about (05-10: two silent
+            // kills in one group took everyone in it past -300).
+            // The player's reputation and rank below still change.
+            static const bool witnesses = FS.exist("$game_scripts$", "ogsr_witness.script") != nullptr;
+            const bool known_only = witnesses && smart_cast<CActor*>(from);
+
+            if (delta_goodwill && !stalker_kills_team_mate && !known_only)
             {
                 //изменить отношение ко всем членам группы (если такая есть)
                 //убитого, кроме него самого

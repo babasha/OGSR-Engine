@@ -1,6 +1,6 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "GameTask.h"
-#include "gametaskmanager.h"
+#include "GametaskManager.h"
 #include "Actor.h"
 
 

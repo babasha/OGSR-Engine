@@ -376,6 +376,23 @@ void emit_lib(BuildCtx *ctx)
     regfunc = REGFUNC_OK;
     while (fgets(buf, sizeof(buf), fp) != NULL) {
       char *p;
+      {
+	/* This tree is checked out with CRLF line endings (it's a Windows-developed
+	** codebase); fopen()/fgets() on Linux don't translate that away like Windows
+	** text mode would, so every buf here ends "...\r\n", not "...\n". Left as-is,
+	** every exact strcmp() below against an "...\n"-terminated literal silently
+	** fails and its #if is treated as always-true (ok defaults to 1), which is
+	** how LJ_52-gated functions like rawlen ended up compiled into lj_recdef.h's
+	** table even though LJ_52 is 0 -- undefined reference at compile time in
+	** lj_ffrecord.c, whose own #if LJ_52 (correctly, since it's evaluated by the
+	** real C preprocessor on the real file bytes) drops recff_rawlen entirely.
+	*/
+	size_t bn = strlen(buf);
+	if (bn >= 2 && buf[bn-2] == '\r' && buf[bn-1] == '\n') {
+	  buf[bn-2] = '\n';
+	  buf[bn-1] = '\0';
+	}
+      }
       /* Simplistic pre-processor. Only handles top-level #if/#endif. */
       if (buf[0] == '#' && buf[1] == 'i' && buf[2] == 'f') {
 	int ok = 1;

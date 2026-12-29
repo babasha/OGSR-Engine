@@ -1,27 +1,22 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "ParticlesObject.h"
 #include "Physics.h"
 
-#ifdef DEBUG
-#include "../xr_3da/StatGraph.h"
-#include "PHDebug.h"
-#endif // DEBUG
-
-#include "hit.h"
+#include "Hit.h"
 #include "PHDestroyable.h"
-#include "car.h"
-#include "hudmanager.h"
+#include "Car.h"
+#include "HUDManager.h"
 #include "cameralook.h"
-#include "camerafirsteye.h"
+#include "CameraFirstEye.h"
 #include "Actor.h"
 #include "ActorEffector.h"
 #include "math.h"
 #include "script_entity_action.h"
-#include "inventory.h"
-#include "xrserver_objects_alife_items.h"
-#include "..\Include/xrRender/Kinematics.h"
-#include "..\Include/xrRender/KinematicsAnimated.h"
-#include "level.h"
+#include "Inventory.h"
+#include "xrServer_Objects_ALife_Items.h"
+#include "../Include/xrRender/Kinematics.h"
+#include "../Include/xrRender/KinematicsAnimated.h"
+#include "Level.h"
 #include "ui/UIMainIngameWnd.h"
 #include "CarWeapon.h"
 #include "game_object_space.h"
@@ -95,10 +90,6 @@ CCar::CCar()
     m_steer_angle = 0.f;
     m_current_rpm = 0.f;
     m_current_engine_power = 0.f;
-
-#ifdef DEBUG
-    InitDebug();
-#endif
 }
 
 CCar::~CCar(void)
@@ -138,13 +129,6 @@ void CCar::cb_Steer(CBoneInstance* B)
     m.rotateZ(C->m_steer_angle);
 
     B->mTransform.mulB_43(m);
-#ifdef DEBUG
-    if (!fsimilar(DET(B->mTransform), 1.f, DET_CHECK_EPS))
-    {
-        Log("RotatingZ angle=", C->m_steer_angle);
-        VERIFY2(0, "Bones callback returns BAD!!! matrix");
-    }
-#endif
 }
 
 // Core events
@@ -159,9 +143,6 @@ void CCar::Load(LPCSTR section)
 
 BOOL CCar::net_Spawn(CSE_Abstract* DC)
 {
-#ifdef DEBUG
-    InitDebug();
-#endif
     CSE_Abstract* e = (CSE_Abstract*)(DC);
     CSE_ALifeCar* co = smart_cast<CSE_ALifeCar*>(e);
     BOOL R = inherited::net_Spawn(DC);
@@ -175,6 +156,13 @@ BOOL CCar::net_Spawn(CSE_Abstract* DC)
     PKinematics(Visual())->CalculateBones_Invalidate();
     PKinematics(Visual())->CalculateBones();
     m_fSaveMaxRPM = m_max_rpm;
+    // ⚠Switch (01-10): three Kordon wrecks die with hp=-nan on every load of a console save. A NaN health is "not alive" to
+    // g_Alive(), so the first collision tick kills and explodes the car next to the player. Say so and load it healthy.
+    if (!_valid(co->health))
+    {
+        Msg("!! [car] '%s' (id %u) loaded with a non-finite health (%f) from the save -- using 1.0", cName().c_str(), ID(), co->health);
+        co->health = 1.f;
+    }
     SetfHealth(co->health);
 
     if (!g_Alive())
@@ -234,9 +222,6 @@ void CCar::SpawnInitPhysics(CSE_Abstract* D)
 
 void CCar::net_Destroy()
 {
-#ifdef DEBUG
-    DBgClearPlots();
-#endif
     IKinematics* pKinematics = smart_cast<IKinematics*>(Visual());
     if (m_bone_steer != BI_NONE)
     {
@@ -285,33 +270,7 @@ void CCar::SaveNetState(NET_Packet& P)
 {
     CPHSkeleton::SaveNetState(P);
     SyncNetState();
-
-    /* Все перенесено в SyncNetState(), который синхронизирует напрямую в
-       серверный объект.
-
-        P.w_vec3(Position());
-        Fvector Angle;
-        XFORM().getXYZ(Angle);
-        P.w_vec3(Angle);
-        {
-            xr_map<u16,SDoor>::iterator i,e;
-            i=m_doors.begin();
-            e=m_doors.end();
-            P.w_u16(u16(m_doors.size()));
-            for(;i!=e;++i)
-                i->second.SaveNetState(P);
-        }
-
-        {
-            xr_map<u16,SWheel>::iterator i,e;
-            i=m_wheels_map.begin();
-            e=m_wheels_map.end();
-            P.w_u16(u16(m_wheels_map.size()));
-            for(;i!=e;++i)
-                i->second.SaveNetState(P);
-        }
-        P.w_float(GetfHealth());
-    */
+    // Всё перенесено в SyncNetState(), который синхронизирует напрямую в серверный объект.
 }
 
 bool CCar::IsLightsOn() { return m_lights.IsOn(); }
@@ -344,15 +303,7 @@ void CCar::RestoreNetState(CSE_PHSkeleton* /*po*/)
     ASSERT_FMT(co, "[%s]: %s is not CSE_ALifeCar", __FUNCTION__, obj->Name_script());
     if (co->door_states.size() == m_doors.size())
     {
-        /* восстановление состояния дверей отключено, пусть в дефолтном состоянии
-           всегда будут
-
-            int i = 0;
-            for ( auto& it : m_doors ) {
-              const auto& ds = co->door_states.at( i++ );
-              it.second.RestoreNetState( ds );
-            }
-        */
+        // Восстановление состояния дверей отключено: пусть всегда будут в дефолтном состоянии.
     }
     else
         Msg("~ [%s]: [%s] has different state in m_doors[%u] door_states[%u] Visual[%s]", __FUNCTION__, obj->Name_script(), m_doors.size(), co->door_states.size(),
@@ -361,15 +312,7 @@ void CCar::RestoreNetState(CSE_PHSkeleton* /*po*/)
 
     if (co->wheel_states.size() == m_wheels_map.size())
     {
-        /* восстановление состояния колес отключено, пусть в дефолтном состоянии
-           всегда будут
-
-            int i = 0;
-            for ( auto& it : m_wheels_map ) {
-              const auto& ws = co->wheel_states.at( i++ );
-              it.second.RestoreNetState( ws );
-            }
-        */
+        // Восстановление состояния колёс отключено: пусть всегда будут в дефолтном состоянии.
     }
     else
         Msg("~ [%s]: [%s] has different state in m_wheels_map[%u] wheel_states[%u] Visual[%s]", __FUNCTION__, obj->Name_script(), m_wheels_map.size(), co->wheel_states.size(),
@@ -450,17 +393,10 @@ void CCar::shedule_Update(u32 dt)
     }
     if (b_exploded && !m_explosion_flags.test(flExploding) && !getEnabled()) //! m_bExploding
         setEnabled(TRUE);
-#ifdef DEBUG
-    DbgSheduleUpdate();
-#endif
 }
 
 void CCar::UpdateEx(float fov)
 {
-#ifdef DEBUG
-    DbgUbdateCl();
-#endif
-
     //	Log("UpdateCL",Device.dwFrame);
     // XFORM().set(m_pPhysicsShell->mXFORM);
     VisualUpdate(fov);
@@ -476,9 +412,8 @@ BOOL CCar::AlwaysTheCrow() { return (m_car_weapon && m_car_weapon->IsActive()); 
 
 void CCar::UpdateCL()
 {
-    // [VK stub] inert car (skinned-mesh stub) skipped ParseDefinitions/Init —
-    // PhysicsShell etc. are uninitialised. VisualUpdate would deref null.
-    if (auto* K = smart_cast<IKinematics*>(Visual()); !K || K->LL_BoneCount() == 0)
+    // Inert car: wheels/engine/doors were never parsed. See CCar::m_inert.
+    if (m_inert)
         return;
 
     inherited::UpdateCL();
@@ -541,15 +476,6 @@ void CCar::net_Export(CSE_Abstract* E) { inherited::net_Export(E); }
 
 void CCar::OnHUDDraw(CCustomHUD* hud, u32 context_id, IRenderable* root)
 {
-#ifdef DEBUG
-    Fvector velocity;
-    m_pPhysicsShell->get_LinearVel(velocity);
-    HUD().Font().pFontStat->SetColor(0xffffffff);
-    HUD().Font().pFontStat->OutSet(120, 530);
-    HUD().Font().pFontStat->OutNext("Position:      [%3.2f, %3.2f, %3.2f]", VPUSH(Position()));
-    HUD().Font().pFontStat->OutNext("Velocity:      [%3.2f]", velocity.magnitude());
-
-#endif
 }
 
 // void CCar::Hit(float P,Fvector &dir,CObject * who,s16 element,Fvector p_in_object_space, float impulse, ALife::EHitType hit_type)
@@ -656,9 +582,6 @@ void CCar::detach_Actor()
     // H_SetParent(NULL);
     HandBreak();
     processing_deactivate();
-#ifdef DEBUG
-    DBgClearPlots();
-#endif
 }
 
 bool CCar::attach_Actor(CGameObject* actor)
@@ -759,11 +682,13 @@ void CCar::ParseDefinitions()
     CInifile* ini = pKinematics->LL_UserData();
     if (!ini)
     {
-        // Bone-less stub visual → no UserData. Car remains inert (no wheels,
-        // engine, doors mapping); spawn proceeds.
-        Msg("![CCar::ParseDefinitions] no UserData (renderer stub) — car inert");
+        // No UserData → no wheels, no engine, no doors. Everything below stays
+        // empty, so the car must not be asked to drive. See CCar::m_inert.
+        m_inert = true;
+        Msg("![CCar::ParseDefinitions] no UserData — car inert (no wheels/engine/doors)");
         return;
     }
+    m_inert = false;
     CExplosive::Load(ini, "explosion");
     // CExplosive::SetInitiator(ID());
     m_camera_position = ini->r_fvector3("car_definition", "camera_pos");
@@ -893,7 +818,8 @@ void CCar::Init()
     CInifile* ini = pKinematics ? pKinematics->LL_UserData() : nullptr;
     if (!ini)
     {
-        Msg("![CCar::Init] no UserData (renderer stub) — car remains inert");
+        m_inert = true;
+        Msg("![CCar::Init] no UserData — car remains inert");
         return;
     }
     /// SWheel& ref_wheel=m_wheels_map.find(pKinematics->LL_BoneID(ini->r_string("car_definition","reference_wheel")))->second;
@@ -1348,9 +1274,6 @@ void CCar::Transmission(size_t num)
             Drive();
         }
     }
-#ifdef DEBUG
-    // Log("Transmission switch %d",(u32)num);
-#endif
 }
 void CCar::CircleSwitchTransmission()
 {
@@ -1423,11 +1346,6 @@ void CCar::UpdateBack()
             DriveBack();
         }
     }
-    // else
-    //{
-    //	UpdatePower();
-    //	if(b_engine_on&&!b_starting && m_current_rpm<m_min_rpm)Stall();
-    // }
 }
 
 void CCar::PlayExhausts()
@@ -1561,13 +1479,6 @@ bool CCar::DoorOpen(u16 id)
 }
 void CCar::InitParabola()
 {
-    // float t1=(m_power_rpm-m_torque_rpm);
-    // float t2=m_max_power/m_power_rpm;
-    // m_c = t2* (3.f*m_power_rpm - 4.f*m_torque_rpm)/t1/2.f;
-    // t2/=m_power_rpm;
-    // m_a = -t2/t1/2.f;
-    // m_b = t2*m_torque_rpm/t1;
-
     // m_c = m_max_power* (3.f*m_power_rpm - 4.f*m_torque_rpm)/(m_power_rpm-m_torque_rpm)/2.f/m_power_rpm;
     // m_a = -m_max_power/(m_power_rpm-m_torque_rpm)/m_power_rpm/m_power_rpm/2.f;
     // m_b = m_max_power*m_torque_rpm/(m_power_rpm-m_torque_rpm)/m_power_rpm/m_power_rpm;
@@ -1746,9 +1657,13 @@ void CCar::ResetScriptData(void* P) { CScriptEntity::ResetScriptData(P); }
 
 void CCar::PhDataUpdate(dReal step)
 {
-    // [VK stub] inert car — Init/ParseDefinitions skipped, m_pPhysicsShell null,
-    // wheels/engine state uninitialised. UpdatePower etc. would AV.
-    if (auto* K = smart_cast<IKinematics*>(Visual()); !K || K->LL_BoneCount() == 0)
+    // ⚠Inert car: every line below reads a container ParseDefinitions never
+    // filled, and the last one dereferences m_steering_wheels.begin() without
+    // asking whether there is a wheel. Measured 28-07: one such car on the level
+    // faulted ~100 times a second for a whole run, and the frame registrar's
+    // catch(...) swallowed each one -- so the physics world was skipped on most
+    // frames while nothing in the log said so. See CCar::m_inert.
+    if (m_inert)
         return;
 
     if (m_repairing)
@@ -1825,52 +1740,6 @@ void CCar::CarExplode()
     if (CPHDestroyable::CanDestroy())
         CPHDestroyable::Destroy(ID(), "physic_destroyable_object");
 }
-// void CCar::object_contactCallbackFun(bool& do_colide,dContact& c,SGameMtl * /*material_1*/,SGameMtl * /*material_2*/)
-//{
-//
-//	dxGeomUserData *l_pUD1 = NULL;
-//	dxGeomUserData *l_pUD2 = NULL;
-//	l_pUD1 = retrieveGeomUserData(c.geom.g1);
-//	l_pUD2 = retrieveGeomUserData(c.geom.g2);
-//
-//	if(! l_pUD1) return;
-//	if(!l_pUD2) return;
-//
-//	CEntityAlive* capturer=smart_cast<CEntityAlive*>(l_pUD1->ph_ref_object);
-//	if(capturer)
-//	{
-//		CPHCapture* capture=capturer->m_PhysicMovementControl->PHCapture();
-//		if(capture)
-//		{
-//			if(capture->m_taget_element->PhysicsRefObject()==l_pUD2->ph_ref_object)
-//			{
-//				do_colide = false;
-//				capture->m_taget_element->Enable();
-//				if(capture->e_state==CPHCapture::cstReleased) capture->ReleaseInCallBack();
-//			}
-//
-//		}
-//
-//
-//	}
-//
-//	capturer=smart_cast<CEntityAlive*>(l_pUD2->ph_ref_object);
-//	if(capturer)
-//	{
-//		CPHCapture* capture=capturer->m_PhysicMovementControl->PHCapture();
-//		if(capture)
-//		{
-//			if(capture->m_taget_element->PhysicsRefObject()==l_pUD1->ph_ref_object)
-//			{
-//				do_colide = false;
-//				capture->m_taget_element->Enable();
-//				if(capture->e_state==CPHCapture::cstReleased) capture->ReleaseInCallBack();
-//			}
-//
-//		}
-//
-//	}
-// }
 
 template <class T>
 IC void CCar::fill_wheel_vector(LPCSTR S, xr_vector<T>& type_wheels)

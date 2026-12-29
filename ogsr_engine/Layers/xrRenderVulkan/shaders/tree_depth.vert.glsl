@@ -6,7 +6,12 @@
 // a black "untextured" self-shadow band.
 
 layout(location = 0) in vec3 aPos;
-layout(location = 1) in vec2 aUV;    // SHORT2 SSCALED
+layout(location = 1) in vec2 aUV_raw;    // SHORT2 SSCALED
+#ifndef XR_SHORT_ATTR_DECLARED
+#define XR_SHORT_ATTR_DECLARED
+layout(constant_id = 200) const float XR_SHORT_ATTR = 1.0; // 32767 where SSCALED is missing and SHORT2 comes as SNORM (vk_gfx_pipeline.cpp)
+#endif
+#define aUV (aUV_raw * XR_SHORT_ATTR)
 
 #include "tree_instance.glsl"   // TreeInstance + XformBuf (set 0 b0) — matches VK::GpuTreeInstance
 

@@ -1,19 +1,13 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "zombie.h"
 #include "zombie_state_manager.h"
 
 #include "../../../../Include/xrRender/KinematicsAnimated.h"
-#include "../../../entitycondition.h"
+#include "../../../EntityCondition.h"
 #include "../monster_velocity_space.h"
 
 #include "../control_animation_base.h"
 #include "../control_movement_base.h"
-
-/*
-#ifdef DEBUG
-#include <dinput.h>
-#endif
-*/
 
 CZombie::CZombie()
 {
@@ -65,10 +59,6 @@ void CZombie::Load(LPCSTR section)
     anim().LinkAction(ACT_STEAL, eAnimWalkFwd);
     anim().LinkAction(ACT_LOOK_AROUND, eAnimStandIdle);
 
-#ifdef DEBUG
-    anim().accel_chain_test();
-#endif
-
     PostLoad(section);
 }
 
@@ -110,11 +100,6 @@ void CZombie::vfAssignBones()
     // Установка callback на кости
     bone_spine = &smart_cast<IKinematics*>(Visual())->LL_GetBoneInstance(smart_cast<IKinematics*>(Visual())->LL_BoneID("bip01_spine"));
     bone_head = &smart_cast<IKinematics*>(Visual())->LL_GetBoneInstance(smart_cast<IKinematics*>(Visual())->LL_BoneID("bip01_head"));
-    // if(!PPhysicsShell())//нельзя ставить колбеки, если создан физ шел - у него стоят свои колбеки!!!
-    //{
-    // bone_spine->set_callback(BoneCallback,this);
-    // bone_head->set_callback(BoneCallback,this);
-    //}
 
     // Bones settings
     Bones.Reset();
@@ -214,22 +199,3 @@ void CZombie::fake_death_stand_up()
     com_man().ta_pointbreak();
 }
 
-/*
-#ifdef DEBUG
-void CZombie::debug_on_key(int key)
-{
-    switch (key){
-    case DIK_MINUS:
-        {
-            fake_death_fall_down();
-        }
-        break;
-    case DIK_EQUALS:
-        {
-            fake_death_stand_up();
-        }
-        break;
-    }
-}
-#endif
-*/

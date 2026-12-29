@@ -39,6 +39,9 @@ namespace luabind { namespace detail
 		static class_registry* get_registry(lua_State* L);
 
 		int cpp_instance() const { return m_cpp_instance_metatable; }
+		// OGSR: the same table without __gc, for instances whose finalizer
+		// would do nothing (see class_registry.cpp).
+		int cpp_instance_nogc() const { return m_cpp_instance_nogc_metatable; }
 		int cpp_class() const { return m_cpp_class_metatable; }
 
 		int lua_instance() const { return m_lua_instance_metatable; }
@@ -49,7 +52,7 @@ namespace luabind { namespace detail
 
 		struct cmp
 		{
-			bool operator()(const type_info* a, const type_info* b) const
+			bool operator()(const std::type_info* a, const std::type_info* b) const
 			{
 				return a->before(*b) != 0;
 			}
@@ -101,6 +104,9 @@ namespace luabind { namespace detail
 		// this metatable only contains a destructor
 		// for luabind::Detail::free_functions::function_rep
 		int m_lua_function_metatable;
+
+		// OGSR: m_cpp_instance_metatable minus __gc.
+		int m_cpp_instance_nogc_metatable;
 	};
 
 }}

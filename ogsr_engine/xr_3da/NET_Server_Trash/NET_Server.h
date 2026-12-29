@@ -1,6 +1,6 @@
 #pragma once
 
-#include "net_shared.h"
+#include "NET_Shared.h"
 
 struct SClientConnectData
 {
@@ -8,11 +8,17 @@ struct SClientConnectData
     string64 name;
     string64 pass;
     u32 process_id;
+    // Default true to keep create_direct_client()'s existing behavior
+    // (the only caller before M2) byte-for-byte unchanged; the GNS
+    // connect path (xrServer::OnNetClientConnected) explicitly sets this
+    // false for real network clients.
+    bool bLocal;
 
     SClientConnectData()
     {
         name[0] = pass[0] = 0;
         process_id = 0;
+        bLocal = true;
     }
 };
 

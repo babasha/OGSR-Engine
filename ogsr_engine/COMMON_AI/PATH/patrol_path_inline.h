@@ -41,11 +41,3 @@ IC const CPatrolPath::CVertex* CPatrolPath::point(const Fvector& position, const
 
 IC const CPatrolPath::CVertex* CPatrolPath::point(const Fvector& position) const { return (point(position, CAlwaysTrueEvaluator())); }
 
-#ifdef DEBUG
-IC void CPatrolPath::name(const shared_str& name)
-{
-    VERIFY(!m_name.size());
-    VERIFY(name.size());
-    m_name = name;
-}
-#endif

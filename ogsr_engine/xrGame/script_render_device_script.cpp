@@ -6,7 +6,7 @@
 //	Description : Script render device script export
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "script_render_device.h"
 
 using namespace luabind;
@@ -25,6 +25,7 @@ u32 time_global(const CRenderDevice* self)
 }
 
 
+template <>
 void CScriptRenderDevice::script_register(lua_State* L)
 {
     module(L)[class_<CRenderDevice>("render_device")

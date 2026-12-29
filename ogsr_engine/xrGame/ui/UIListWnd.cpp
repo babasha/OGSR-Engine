@@ -1,6 +1,6 @@
-#include "stdafx.h"
-#include "uilistwnd.h"
-//.#include "uiscrollbar.h"
+#include "StdAfx.h"
+#include "UIListWnd.h"
+//.#include "UIScrollBar.h"
 #include "UIFrameLineWnd.h"
 
 //. #define				ACTIVE_BACKGROUND			"ui\\ui_pop_up_active_back"
@@ -443,17 +443,6 @@ int CUIListWnd::FindItem(void* pData)
     for (LIST_ITEM_LIST_it it = m_ItemList.begin(); m_ItemList.end() != it; ++it, ++i)
     {
         if ((*it)->GetData() == pData)
-            return i;
-    }
-    return -1;
-}
-
-int CUIListWnd::FindItemWithValue(int iValue)
-{
-    int i = 0;
-    for (LIST_ITEM_LIST_it it = m_ItemList.begin(); m_ItemList.end() != it; ++it, ++i)
-    {
-        if ((*it)->GetValue() == iValue)
             return i;
     }
     return -1;

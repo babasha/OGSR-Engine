@@ -86,28 +86,13 @@ void Cleanup_R_occlusion() {}
 void LogRenderDebugMessages() {}
 
 // ---------------------------------------------------------------------------
-// ImGui backend hooks called unconditionally from xr_3da/device.cpp.
-// Forward-declared signature only — we don't pull in imgui.h here.
-// These get replaced with imgui_impl_vulkan once the Vulkan backend is wired;
-// meanwhile the editor overlay is drawn by VK::ImGuiVK::DrawOverlay.
+// ImGui backend hooks for the embedded game editor (Shift+F10), called from xr_3da/device.cpp while it is open.
+// They were empty here, so the editor had no ImGui context on Vulkan and crashed on its first window. The
+// backend is vk_imgui's (VK::ImGuiVK::Game*), see vk_imgui.h.
 // ---------------------------------------------------------------------------
-struct ImDrawData;
-void ImGui_Backend_NewFrame() {}
-void ImGui_Backend_RenderDrawData(ImDrawData* /*draw_data*/) {}
-
-// ---------------------------------------------------------------------------
-// ⭐The same three hooks under their ORIGINAL names.
-//
-// This tree still ships the Direct3D renderer, and device.cpp / xrDebugNew.cpp
-// there call the hooks by their D3D11 names — those names are satisfied by
-// xrRenderDX10 in a DX build, and by nobody at all in a Vulkan build, which is
-// a link error rather than a missing feature. Defining both spellings costs
-// three empty functions and keeps this file identical to the one the renderer
-// is developed against, so the next sync is a copy rather than a merge.
-// ---------------------------------------------------------------------------
-void LogD3D11DebugMessages() { LogRenderDebugMessages(); }
-void ImGui_ImplDX11_NewFrame() { ImGui_Backend_NewFrame(); }
-void ImGui_ImplDX11_RenderDrawData(ImDrawData* draw_data) { ImGui_Backend_RenderDrawData(draw_data); }
+#include "vk_imgui.h"
+void ImGui_Backend_NewFrame() { VK::ImGuiVK::GameNewFrame(); }
+void ImGui_Backend_RenderDrawData(ImDrawData* draw_data) { VK::ImGuiVK::GameSubmit(draw_data); }
 
 // ---------------------------------------------------------------------------
 // Material / lighting subsystems — stubs until vk_material.cpp / vk_lighting.cpp

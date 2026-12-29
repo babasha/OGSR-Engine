@@ -12,6 +12,14 @@ private:
         shared_str scheduled_name;
         ISheduled* Object;
     };
+    // Порядок очереди: min-куча по dwTimeForExecute. Живёт здесь, а не в .cpp,
+    // потому что Item приватный. Обоснование и замер -- в xrSheduler.cpp.
+    struct HeapCmp
+    {
+        // std::*_heap строят МАКСИ-кучу, поэтому "больше" тут значит "позже":
+        // вершиной оказывается самый ранний дедлайн.
+        bool operator()(const Item& a, const Item& b) const { return a.dwTimeForExecute > b.dwTimeForExecute; }
+    };
     struct ItemReg
     {
         BOOL OP;
@@ -36,9 +44,6 @@ public:
     void ProcessStep();
     void Update();
 
-#ifdef DEBUG
-    bool Registered(ISheduled* object) const;
-#endif // DEBUG
     void Register(ISheduled* A, BOOL RT = FALSE);
     void Unregister(ISheduled* A, bool force = false);
 

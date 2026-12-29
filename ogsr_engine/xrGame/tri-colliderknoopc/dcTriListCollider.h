@@ -49,11 +49,7 @@ private:
     }
     int dTriSphere(const dReal* v0, const dReal* v1, const dReal* v2, Triangle* T, dxGeom* Sphere, dxGeom* Geometry, int Flags, dContactGeom* Contacts, int /**skip/**/);
     IC float dBoxProj(dxGeom* box, const dReal* normal);
-    IC void CrossProjLine(const dReal* pt1, const dReal* vc1, const dReal* pt2, const dReal* vc2, dReal* proj);
-    IC void CrossProjLine1(const dReal* pt1, const dReal* vc1, const dReal* pt2, const dReal* vc2, dReal* proj);
     IC bool CrossProjLine14(const dReal* pt1, const dReal* vc1, const dReal* pt2, const dReal* vc2, dReal hside, dReal* proj);
-    IC bool IsPtInBx(const dReal* Pt, const dReal* BxP, const dReal* BxEx, const dReal* BxR);
-    IC dReal FragmentonBoxTest(const dReal* Pt1, const dReal* Pt2, const dReal* BxP, const dReal* BxEx, const dReal* R, dReal* norm, dReal* pos);
     int dSortedTriBox(const dReal* triSideAx0, const dReal* triSideAx1, const dReal* triAx,
                       // const dReal* v0,
                       // const dReal* v1,

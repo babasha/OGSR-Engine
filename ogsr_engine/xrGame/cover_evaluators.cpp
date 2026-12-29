@@ -6,13 +6,16 @@
 //	Description : Cover evaluators
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "cover_evaluators.h"
 #include "cover_point.h"
 #include "ai_space.h"
 #include "level_graph.h"
 #include "game_graph.h"
 #include "game_level_cross_table.h"
+#include "restricted_object.h"
+#include "CustomMonster.h"
+#include "ai_debug_draw.h"
 
 //////////////////////////////////////////////////////////////////////////
 // CCoverEvaluatorCloseToEnemy
@@ -80,13 +83,46 @@ void CCoverEvaluatorBest::evaluate(const CCoverPoint* cover_point, float weight)
     if (fis_zero(weight))
         return;
 
+    // ai_dbg_draw 8: every point this choice looked at, and what it got
+    const bool dbg = AIDebugDraw::on(AIDebugDraw::eCandidates) && m_object && !m_fake_call;
+    const auto candidate = [&](float value, char verdict) {
+        if (dbg)
+            AIDebugDraw::Candidate(u16(m_object->object().ID()), AIDebugDraw::eChannelCover, m_last_update, cover_point->position(), value, verdict);
+    };
+
     float enemy_distance = m_enemy_position.distance_to(cover_point->position());
 
     if ((enemy_distance <= m_min_distance) && (m_current_distance > enemy_distance))
+    {
+        candidate(0.f, 'd');
         return;
+    }
 
     if ((enemy_distance >= m_max_distance) && (m_current_distance < enemy_distance))
+    {
+        candidate(0.f, 'd');
         return;
+    }
+
+    // ⭐Not past the enemy on the way. The value below knows only how well the
+    // point hides from him, so a bandit 8 m from the player chose a point 5 m on
+    // the player's other side, walked by him at arm's length and got into a
+    // fist fight (rx_facer). Reject a point whose straight way there comes
+    // within 4 m of the enemy and nearer than we already are.
+    {
+        constexpr float run_past_distance = 4.f;
+        Fvector way, to_enemy;
+        way.sub(cover_point->position(), m_start_position);
+        to_enemy.sub(m_enemy_position, m_start_position);
+        const float length_sqr = way.square_magnitude();
+        const float t = length_sqr > EPS_L ? std::clamp(to_enemy.dotproduct(way) / length_sqr, 0.f, 1.f) : 0.f;
+        const float closest = m_enemy_position.distance_to(Fvector().mad(m_start_position, way, t));
+        if (closest < run_past_distance && closest < m_current_distance - 1.f)
+        {
+            candidate(0.f, 'p');
+            return;
+        }
+    }
 
     Fvector direction;
     float y, p;
@@ -103,11 +139,18 @@ void CCoverEvaluatorBest::evaluate(const CCoverPoint* cover_point, float weight)
     value /= weight;
 
     if ((value > m_best_value) || ((value == m_best_value) && (cover_point > m_selected)))
+    {
+        candidate(value, ' ');
         return;
+    }
 
     if (m_callback && !m_callback(cover_point))
+    {
+        candidate(value, 'c');
         return;
+    }
 
+    candidate(value, ' ');
     m_selected = cover_point;
     m_best_value = value;
 }

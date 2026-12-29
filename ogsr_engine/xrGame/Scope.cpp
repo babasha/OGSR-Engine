@@ -1,5 +1,5 @@
-#include "stdafx.h"
-#include "scope.h"
+#include "StdAfx.h"
+#include "Scope.h"
 
 CScope::CScope() {}
 

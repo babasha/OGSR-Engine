@@ -31,7 +31,6 @@ public:
     virtual void SetTextAlignment(ETextAlignment al) { m_eTextAlign = al; }
     virtual ETextAlignment GetTextAlignment() { return m_eTextAlign; }
     void SetVTextAlignment(EVTextAlignment al) { m_eVTextAlign = al; }
-    EVTextAlignment GetVTextAlignment() { return m_eVTextAlign; }
 
     // additional
     void SetCursorColor(u32 color) { m_dwCursorColor = color; }
@@ -51,7 +50,6 @@ public:
     virtual void Draw();
     virtual void Draw(float x, float y);
     virtual void Update();
-    IC void SetWndSize_inline(const Fvector2& wnd_size);
 
     // CDeviceResetNotifier methods
     virtual void OnDeviceReset();

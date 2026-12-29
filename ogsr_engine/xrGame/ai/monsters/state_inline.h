@@ -48,23 +48,6 @@ void CStateAbstract::execute()
     if (current_substate == u32(-1))
     {
         reselect_state();
-
-        /*
-                #ifdef DEBUG
-                // Lain: added
-                    if ( current_substate == u32(-1) )
-                    {
-                        debug::text_tree tree;
-                        if ( CBaseMonster* p_monster = smart_cast<CBaseMonster*>(object) )
-                        {
-                            p_monster->add_debug_info(tree);
-                        }
-
-                        debug::log_text_tree(tree);
-                        VERIFY(current_substate != u32(-1));
-                    }
-                #endif
-        */
     }
 
     // выполнить текущее состояние
@@ -150,41 +133,6 @@ void CStateAbstract::fill_data_with(void* ptr_src, u32 size)
 
     std::memcpy(_data, ptr_src, size);
 }
-
-/*
-#ifdef DEBUG
-
-TEMPLATE_SPECIALIZATION
-void   CStateAbstract::add_debug_info (debug::text_tree& root_s)
-{
-    typedef debug::text_tree TextTree;
-    if ( !substates.size() )
-    {
-        root_s.add_line("Current");
-    }
-    else
-    {
-        for ( SubStates::const_iterator i=substates.begin(), e=substates.end();
-              i!=e; ++i )
-        {
-            TextTree& current_state_s = root_s.add_line(EMonsterState((*i).first));
-            if ( current_substate == (*i).first )
-            {
-                if ( (*i).second )
-                {
-                    (*i).second->add_debug_info(current_state_s);
-                }
-                else
-                {
-                    current_state_s.add_line("Current");
-                }
-            }
-        }
-    }
-}
-
-#endif
-*/
 
 TEMPLATE_SPECIALIZATION
 CStateAbstract* CStateAbstract::get_state_current()

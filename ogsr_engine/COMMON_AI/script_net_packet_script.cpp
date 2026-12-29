@@ -6,9 +6,9 @@
 //	Description : XRay Script net packet class script export
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "script_net_packet.h"
-#include "../xr_3da/NET_Server_Trash/net_utils.h"
+#include "../xr_3da/NET_Server_Trash/NET_utils.h"
 
 using namespace luabind;
 
@@ -35,6 +35,7 @@ ClientID r_clientID(NET_Packet* self)
 extern u16 script_server_object_version();
 
 
+template <>
 void CScriptNetPacket::script_register(lua_State* L)
 {
     module(L)[def("script_server_object_version", &script_server_object_version),

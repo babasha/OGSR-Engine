@@ -1,10 +1,12 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "cpuid.h"
 #include "ISpatial.h"
+#ifdef _MSC_VER
 #pragma warning(push)
 #pragma warning(disable : 4995)
 #include <xmmintrin.h>
 #pragma warning(pop)
+#endif
 
 struct alignas(16) vec_t : public Fvector3
 {
@@ -22,6 +24,7 @@ struct alignas(16) ray_t
     vec_t fwd_dir;
 };
 
+#ifdef _MSC_VER
 // turn those verbose intrinsics into something readable.
 #define loadps(mem) _mm_load_ps((const float* const)(mem))
 #define storess(ss, mem) _mm_store_ss((float* const)(mem), (ss))
@@ -81,6 +84,43 @@ ICF BOOL isect_sse(const aabb_t& box, const ray_t& ray, float& dist)
 
     return ret;
 }
+#else
+// Портируемая скалярная версия того же slab-теста по осям x,y,z (без SIMD).
+// ⚠fminf/fmaxf выбраны не случайно: при NaN они по стандарту C99 возвращают
+// ДРУГОЙ (не-NaN) аргумент -- то же самое, что делает здесь _mm_min_ps/
+// _mm_max_ps (единственный NaN-опасный операнд в каждом вызове -- l1/l2 от
+// inf*0, второй операнд -- всегда настоящая ±inf-константа, так что асимметрия
+// SSE между «a=NaN» и «b=NaN» тут не проявляется, оба соглашения совпадают).
+// Порядок редукции по осям неважен: min/max ассоциативны и коммутативны,
+// FP-round-off здесь не накапливается (в отличие от суммы/произведения).
+ICF BOOL isect_sse(const aabb_t& box, const ray_t& ray, float& dist)
+{
+    const float* bmin = &box.min.x;
+    const float* bmax = &box.max.x;
+    const float* pos  = &ray.pos.x;
+    const float* invd = &ray.inv_dir.x;
+
+    float lmax = std::numeric_limits<float>::infinity();
+    float lmin = -std::numeric_limits<float>::infinity();
+    for (int axis = 0; axis < 3; ++axis)
+    {
+        const float l1 = (bmin[axis] - pos[axis]) * invd[axis];
+        const float l2 = (bmax[axis] - pos[axis]) * invd[axis];
+
+        const float filtered_l1a = fminf(l1, std::numeric_limits<float>::infinity());
+        const float filtered_l2a = fminf(l2, std::numeric_limits<float>::infinity());
+        const float filtered_l1b = fmaxf(l1, -std::numeric_limits<float>::infinity());
+        const float filtered_l2b = fmaxf(l2, -std::numeric_limits<float>::infinity());
+
+        lmax = fminf(lmax, fmaxf(filtered_l1a, filtered_l2a));
+        lmin = fmaxf(lmin, fminf(filtered_l1b, filtered_l2b));
+    }
+
+    const BOOL ret = (lmax >= 0.f) && (lmax >= lmin);
+    dist = lmin;
+    return ret;
+}
+#endif
 
 template <bool b_first, bool b_nearest>
 class alignas(16) walker
@@ -107,6 +147,7 @@ public:
     ICF BOOL _box_sse(const Fvector& n_C, const float n_R, float& dist)
     {
         aabb_t box;
+#ifdef _MSC_VER
         /*
             float		n_vR	=		2*n_R;
             box.min.set	(n_C.x-n_vR, n_C.y-n_vR, n_C.z-n_vR);	box.min.pad = 0;
@@ -120,7 +161,14 @@ public:
 
         _mm_store_ps((float*)&box.min, _mm_sub_ps(NC, NR));
         _mm_store_ps((float*)&box.max, _mm_add_ps(NC, NR));
-
+#else
+        // Портируемая ветка -- ровно тот же расчёт, что закомментированный
+        // скалярный код выше (это его прямой источник, SIMD -- ручная
+        // оптимизация именно ЭТИХ строк).
+        const float n_vR = 2.f * n_R;
+        box.min.set(n_C.x - n_vR, n_C.y - n_vR, n_C.z - n_vR); box.min.pad = 0;
+        box.max.set(n_C.x + n_vR, n_C.y + n_vR, n_C.z + n_vR); box.max.pad = 0;
+#endif
         return isect_sse(box, ray, dist);
     }
     void walk(xr_vector<ISpatial*>& R, ISpatial_NODE* N, Fvector& n_C, float n_R)

@@ -1,10 +1,10 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "chimera.h"
 #include "chimera_state_manager.h"
 #include "../../../../Include/xrRender/KinematicsAnimated.h"
 #include "../../../detail_path_manager.h"
 #include "../monster_velocity_space.h"
-#include "../../../level.h"
+#include "../../../Level.h"
 //#include "../../../PhysicsShell.h"
 #include "../../../sound_player.h"
 #include "../control_animation_base.h"
@@ -125,9 +125,6 @@ void CChimera::Load(LPCSTR section)
     m_attack_params.force_attack_distance = READ_IF_EXISTS(pSettings, r_float, section, "force_attack_distance", 8);
     m_attack_params.num_attack_jumps = READ_IF_EXISTS(pSettings, r_u32, section, "num_attack_jumps", 4);
     m_attack_params.num_prepare_jumps = READ_IF_EXISTS(pSettings, r_u32, section, "num_prepare_jumps", 2);
-#ifdef DEBUG
-    anim().accel_chain_test();
-#endif
 
     PostLoad(section);
 }
@@ -158,14 +155,6 @@ void CChimera::reinit()
 
 void CChimera::CheckSpecParams(u32 spec_params)
 {
-    // 	if ( (spec_params & ASP_THREATEN) == ASP_THREATEN )
-    // 	{
-    // 		anim().SetCurAnim(eAnimThreaten);
-    // 	}
-    // 	if ( (spec_params & ASP_ATTACK_RUN) == ASP_ATTACK_RUN )
-    // 	{
-    // 		anim().SetCurAnim(eAnimAttackRun);
-    // 	}
 }
 
 void CChimera::HitEntityInJump(const CEntity* pEntity)

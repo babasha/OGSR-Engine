@@ -6,12 +6,13 @@
 //	Description : Script float vector script export
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "script_fcolor.h"
 
 using namespace luabind;
 
 
+template <>
 void CScriptFcolor::script_register(lua_State* L)
 {
     module(L)[class_<Fcolor>("fcolor")

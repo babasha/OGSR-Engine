@@ -1,4 +1,4 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 
 #include "UIEditKeyBind.h"
 #include "UIColorAnimatorWrapper.h"
@@ -170,7 +170,7 @@ void CUIEditKeyBind::SaveValue()
     m_bChanged = false;
 }
 
-#include "..\..\xr_3da\xr_ioconsole.h"
+#include "../../xr_3da/XR_IOConsole.h"
 void CUIEditKeyBind::BindAction2Key()
 {
     xr_string comm_unbind = (m_bPrimary) ? "unbind " : "unbind_sec ";

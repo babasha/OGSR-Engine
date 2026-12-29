@@ -1,4 +1,4 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "PHFracture.h"
 #include "Physics.h"
 #include "PHElement.h"
@@ -52,6 +52,34 @@ element_fracture CPHFracturesHolder::SplitFromEnd(CPHElement* element, u16 fract
     shift_pivot.set(new_bi.mTransform);
     shift_pivot.invert();
     shift_pivot.mulB_43(old_bi.mTransform);
+    // ⚠⚠⚠Switch (01-10, v87 log): for the breakable 'ph_skeleton_object' ragdolls loaded from a save this pivot came out
+    // NaN -- the inverse of a degenerate bone matrix -- and moved the split-off element's geometry, mass centre, inertia
+    // and body to NaN. Those NaN pieces overlapped everything: one island of ~240 bodies / ~1200 contacts (the 4 fps
+    // after loading), props thrown about, the player pushed through the ground. Recompute the bones once (they may not
+    // have been calculated yet at this point of the load); if the pivot is still bad, do not shift at all.
+    if (!_valid(shift_pivot))
+    {
+        static u32 s_n = 0;
+        const bool say = s_n++ < 16;
+        if (say)
+            Msg("!! [PHFracture] split pivot NaN: bone %u '%s' -> %u '%s' | new.c=(%f,%f,%f) new.i=(%f,%f,%f) old.c=(%f,%f,%f) -- recomputing the bones",
+                element->m_SelfID, pKinematics->LL_BoneName(element->m_SelfID), new_element->m_SelfID, pKinematics->LL_BoneName(new_element->m_SelfID),
+                new_bi.mTransform.c.x, new_bi.mTransform.c.y, new_bi.mTransform.c.z, new_bi.mTransform.i.x, new_bi.mTransform.i.y, new_bi.mTransform.i.z,
+                old_bi.mTransform.c.x, old_bi.mTransform.c.y, old_bi.mTransform.c.z);
+        pKinematics->CalculateBones_Invalidate();
+        pKinematics->CalculateBones(TRUE);
+        shift_pivot.set(new_bi.mTransform);
+        shift_pivot.invert();
+        shift_pivot.mulB_43(old_bi.mTransform);
+        if (!_valid(shift_pivot))
+        {
+            if (say)
+                Msg("!! [PHFracture]   still NaN after recomputing the bones (new.c=(%f,%f,%f)) -- no shift", new_bi.mTransform.c.x, new_bi.mTransform.c.y, new_bi.mTransform.c.z);
+            shift_pivot.identity();
+        }
+        else if (say)
+            Msg("!! [PHFracture]   recomputing the bones fixed it");
+    }
     /////////////////////////////////////////////
     float density = element->getDensity();
     new_element->SetShell(element->PHShell());
@@ -187,11 +215,6 @@ void CPHFracturesHolder::PhTune(dBodyID body)
             CPHJoint* ph_joint = (CPHJoint*)dJointGetData(joint);
             if (!(ph_joint && ph_joint->JointDestroyInfo()))
                 dJointSetFeedback(joint, ContactFeedBacks.add());
-            // if(!dJointGetFeedback(joint))
-            //{
-            //	m_feedbacks.push_back(dJointFeedback());
-            //	dJointSetFeedback(joint,&m_feedbacks.back());
-            // }
         }
     }
 }
@@ -272,17 +295,11 @@ void CPHFracturesHolder::SubFractureMass(u16 fracture_num)
 
 CPHFracture::CPHFracture()
 {
-    // m_bone_id=bone_id;
-    // m_position.set(position);
-    // m_direction.set(direction);
-    // m_break_force=break_force;
-    // m_break_torque=break_torque;
     m_start_geom_num = u16(-1);
     m_end_geom_num = u16(-1);
     m_breaked = false;
 }
 
-//#define DBG_BREAK
 bool CPHFracture::Update(CPHElement* element)
 {
     ////itterate through impacts & calculate
@@ -480,9 +497,6 @@ bool CPHFracture::Update(CPHElement* element)
     // break_torque.add(vtemp);
     // vtemp.crossproduct(first_in_bone,first_part_force);
     // break_torque.sub(vtemp);
-#ifdef DBG_BREAK
-    float btm_dbg = break_torque.magnitude() * phBreakCommonFactor / torque_factor;
-#endif
     if (break_torque.magnitude() * phBreakCommonFactor > m_break_torque * torque_factor)
     {
         // m_break_torque.set(second_part_torque);
@@ -491,9 +505,7 @@ bool CPHFracture::Update(CPHElement* element)
         m_break_torque = second_part_torque.y;
         m_add_torque_z = second_part_torque.z;
         m_breaked = true;
-#ifndef DBG_BREAK
         return m_breaked;
-#endif
     }
 
     Fvector break_force; //=1/(m1+m2)*(F1*m2-F2*m1)+r2xT2/(r2^2)-r1xT1/(r1^2)
@@ -521,13 +533,8 @@ bool CPHFracture::Update(CPHElement* element)
         m_break_torque = second_part_torque.y;
         m_add_torque_z = second_part_torque.z;
         m_breaked = true;
-#ifndef DBG_BREAK
         return m_breaked;
-#endif
     }
-#ifdef DBG_BREAK
-    Msg("bone_id %d break_torque - %f(max %f) break_force %f (max %f) breaked %d", m_bone_id, btm_dbg, m_break_torque, bfm, m_break_force, m_breaked);
-#endif
     return m_breaked;
 }
 

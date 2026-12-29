@@ -82,11 +82,12 @@ struct UITextureSlot
     u32                 videoPadW  = 0, videoPadH  = 0;
     u32                 videoSyncTime        = 0xFFFFFFFF;  // last VideoSync
     u32                 videoLastUploadFrame = 0;           // dwFrame de-dup
-
-    bool hasVideo() const { return pTheora != nullptr; }
+    bool                nxFreezeVideo = false;              // Switch: the MAIN-MENU backdrop only (decoded twice, then a still)
+    u32                 nxDecodes     = 0;
 };
 
 static std::unordered_map<std::string, UITextureSlot*> g_UITextureCache;
+static std::mutex g_UITextureCacheMx;   // RENDER_THREAD_PLAN step 9: guards g_UITextureCache (loadTexture / VK_ClearUITextureCache)
 
 // Teardown: free every cached UI-texture slot's GPU resources before the VMA
 // allocator + device are destroyed. Each slot's VkImage / video staging buffer
@@ -99,6 +100,7 @@ static std::unordered_map<std::string, UITextureSlot*> g_UITextureCache;
 // device + allocator are still valid.
 void VK_ClearUITextureCache()
 {
+    std::lock_guard<std::mutex> uiTexLock(g_UITextureCacheMx);
     for (auto& kv : g_UITextureCache)
     {
         UITextureSlot* slot = kv.second;
@@ -112,6 +114,7 @@ void VK_ClearUITextureCache()
 struct vkUIShader_Real final : IVkUIShader
 {
     xr_string      m_TexName;
+    xr_string      m_ShName;                 // blend shader the UI asked for (not honoured yet -- diagnostics)
     bool           m_inited = false;
     UITextureSlot* m_Slot   = nullptr;       // non-owning, lives in g_UITextureCache
 
@@ -119,12 +122,14 @@ struct vkUIShader_Real final : IVkUIShader
     {
         auto* o = static_cast<vkUIShader_Real*>(&other);
         m_TexName = o->m_TexName;
+        m_ShName  = o->m_ShName;
         m_inited  = o->m_inited;
         if (!m_TexName.empty()) loadTexture();
     }
 
-    void create(LPCSTR /*sh*/, LPCSTR tex, bool /*no_cache*/) override
+    void create(LPCSTR sh, LPCSTR tex, bool /*no_cache*/) override
     {
+        m_ShName  = sh ? sh : "";
         m_TexName = tex ? tex : "";
         m_inited  = true;
         if (!m_TexName.empty()) loadTexture();
@@ -142,6 +147,8 @@ struct vkUIShader_Real final : IVkUIShader
     }
     u32 GetTextureWidth()  const override { return (m_Slot && m_Slot->hasTex) ? m_Slot->texture.GetWidth()  : 1; }
     u32 GetTextureHeight() const override { return (m_Slot && m_Slot->hasTex) ? m_Slot->texture.GetHeight() : 1; }
+    LPCSTR GetTextureName() const override { return m_TexName.c_str(); }
+    LPCSTR GetShaderName() const override  { return m_ShName.c_str(); }
 
     // ---- Video API forwarded by vkUISequenceVideoItem ------------------------
     bool HasVideo() const override { return m_Slot && m_Slot->pTheora; }
@@ -205,7 +212,7 @@ private:
         string_path framePath;
         if (!FS.exist(framePath, "$game_textures$", line, ".dds")) return false;
         Msg("[VK-UIShader] %s missing .dds — using .seq frame %s", texName.c_str(), line);
-        return slot.texture.LoadDDS(framePath);
+        return slot.texture.LoadDDS(framePath, /*applyBCSwizzle*/ false); // see loadTexture
     }
 
     // .ogm initialiser — same flow as R4's SH_Texture.cpp:181 (Load Theora,
@@ -229,6 +236,11 @@ private:
         BOOL stop_at_end = (strstr(texName.c_str(), "intro\\") ||
                             strstr(texName.c_str(), "outro\\")) ? TRUE : FALSE;
         slot.pTheora->Play(!stop_at_end, Device.dwTimeContinual);
+#ifdef __SWITCH__
+        // Only the main-menu backdrop (ui_mm_*) is frozen after two frames. The game-start intro (intro_stalker...) and the
+        // tutorial videos MUST play: CUISequencer waits for their end, and with them frozen the game stayed paused forever.
+        slot.nxFreezeVideo = (strstr(texName.c_str(), "ui_mm_") != nullptr);
+#endif
 
         const VkDeviceSize stagingBytes = VkDeviceSize(slot.videoPadW) * slot.videoRealH * 4;
         slot.videoStaging.Create(stagingBytes,
@@ -253,7 +265,15 @@ private:
 
         const u32 t = (slot.videoSyncTime != 0xFFFFFFFF) ? slot.videoSyncTime
                                                          : Device.dwTimeContinual;
+#ifdef __SWITCH__
+        // Decode + YUV->RGB of the 1024x1024 menu video is ~80 ms of Cortex-A57 time per frame, on the main
+        // thread: the menu cursor ran at ~5 fps (measured 30-09). Show the first frames as a still picture.
+        if (slot.nxFreezeVideo && slot.nxDecodes >= 2) return;
+#endif
         if (!slot.pTheora->Update(t)) return;
+#ifdef __SWITCH__
+        ++slot.nxDecodes;
+#endif
         // First few decodes — confirm we got a fresh YUV frame (not just bind).
         static u32 decodes = 0;
         if (++decodes <= 3 || (decodes % 100) == 0)
@@ -291,7 +311,7 @@ private:
         if (cmd == VK_NULL_HANDLE) return;
 
         slot.texture.TransitionLayout(cmd,
-                                      VK_IMAGE_LAYOUT_UNDEFINED,
+                                      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                                       VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
 
         VkBufferImageCopy region{};
@@ -315,7 +335,9 @@ private:
 
     void loadTexture()
     {
+        if (!m_inited) return; // name-only wallmark copied by FactoryPtr
         if (!VulkanUI::s_DescriptorPool || !VulkanUI::s_DescriptorSetLayout) return;
+        std::lock_guard<std::mutex> uiTexLock(g_UITextureCacheMx);
 
         // Cache hit: reuse the slot. No texture reload, no descriptor realloc.
         const std::string key{m_TexName.c_str()};
@@ -337,8 +359,12 @@ private:
             // .dds, then loads fine through the .seq fallback right below.
             string_path full;
             bool loaded = false;
+            // ⚠NO R<->B swap (06-10). BC blocks are byte-for-byte the same in D3D and
+            // Vulkan; the old default swapped every DXT UI texture "because yellow
+            // indicators came out blue", and so painted red blue instead: the claw
+            // marks of a hit, the face in the inventory portrait. R1-R4 never swapped.
             if (FS.exist(full, "$game_textures$", m_TexName.c_str(), ".dds"))
-                loaded = slot->texture.LoadDDS(full);
+                loaded = slot->texture.LoadDDS(full, /*applyBCSwizzle*/ false);
             if (!loaded) loaded = loadFirstSeqFrame(m_TexName, *slot);
             if (loaded) {
                 slot->hasTex = true;
@@ -423,7 +449,7 @@ struct vkFontRender_Real final : IFontRender
                 else break;
             }
 
-            UIRender->StartPrimitive(length * 4, IUIRender::ptTriList, IUIRender::pttTL);
+            UIRender->StartPrimitive(length * 6, IUIRender::ptTriList, IUIRender::pttTL);
 
             const u32 last = i + count;
             for (; i < last; ++i)
@@ -522,8 +548,9 @@ struct vkWallMarkArray_Real final : IWallMarkArray
         // wm_shader = FactoryPtr<IUIShader>; the texture name travels inside
         // the vkUIShader_Real (read back via VK_UIShaderTexName).
         wm_shader S;
-        if (!m_names.empty())
-            S->create("effects\\wallmark", m_names[::Random.randI((u32)m_names.size())].c_str());
+        // Physics only passes the name to AddStatic. The wallmark pass owns its descriptor.
+        if (const char* texture = PickName())
+            static_cast<vkUIShader_Real&>(*S).m_TexName = texture;
         return S;
     }
 

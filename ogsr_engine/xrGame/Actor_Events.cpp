@@ -1,28 +1,24 @@
-#include "stdafx.h"
-#include "actor.h"
-#include "customdetector.h"
-#include "uigamesp.h"
-#include "hudmanager.h"
-#include "weapon.h"
-#include "artifact.h"
-#include "scope.h"
-#include "silencer.h"
-#include "grenadelauncher.h"
-#include "inventory.h"
-#include "level.h"
+#include "StdAfx.h"
+#include "Actor.h"
+#include "CustomDetector.h"
+#include "UIGameSP.h"
+#include "HUDManager.h"
+#include "Weapon.h"
+#include "Artifact.h"
+#include "Scope.h"
+#include "Silencer.h"
+#include "GrenadeLauncher.h"
+#include "Inventory.h"
+#include "Level.h"
 #include "xr_level_controller.h"
 #include "FoodItem.h"
 #include "ActorCondition.h"
 #include "Grenade.h"
 
-#include "CameraLook.h"
+#include "cameralook.h"
 #include "CameraFirstEye.h"
 #include "holder_custom.h"
-#include "ui/uiinventoryWnd.h"
 #include "game_base_space.h"
-#ifdef DEBUG
-#include "PHDebug.h"
-#endif
 
 #pragma todo("KRodin: заменить на прямые вызовы вместо этих всратых ивентов!")
 
@@ -57,23 +53,10 @@ void CActor::OnEvent(NET_Packet& P, u16 type)
 
             inventory().Take(_GO, false, true);
 
-            CUIGameSP* pGameSP = NULL;
+            // The open screen rebuilds from the inventory (a detached addon included).
             CUI* ui = HUD().GetUI();
-            if (ui && ui->UIGame())
-            {
-                pGameSP = smart_cast<CUIGameSP*>(HUD().GetUI()->UIGame());
-                if (Level().CurrentViewEntity() == this)
-                    HUD().GetUI()->UIGame()->ReInitShownUI();
-            };
-
-            //добавить отсоединенный аддон в инвентарь
-            if (pGameSP)
-            {
-                if (pGameSP->MainInputReceiver() == pGameSP->InventoryMenu)
-                {
-                    pGameSP->InventoryMenu->AddItemToBag(smart_cast<CInventoryItem*>(O));
-                }
-            }
+            if (ui && ui->UIGame() && Level().CurrentViewEntity() == this)
+                ui->UIGame()->ReInitShownUI();
         }
         else
         {
@@ -122,9 +105,6 @@ void CActor::OnEvent(NET_Packet& P, u16 type)
             break;
         if (O->getDestroy())
         {
-#ifdef DEBUG
-            Msg("! something to destroyed object - %s[%d]0x%X", *O->cName(), id, smart_cast<CInventoryItem*>(O));
-#endif
             break;
         }
         switch (type)
@@ -166,9 +146,6 @@ void CActor::OnEvent(NET_Packet& P, u16 type)
     case GEG_PLAYER_DETACH_HOLDER: {
         if (!m_holder)
             break;
-#ifdef DEBUG
-        u32 id =
-#endif
             P.r_u32();
         VERIFY(id == smart_cast<CGameObject*>(m_holder)->ID());
         use_Holder(NULL);
@@ -177,7 +154,7 @@ void CActor::OnEvent(NET_Packet& P, u16 type)
     }
 }
 
-void CActor::MoveActor(Fvector NewPos, Fvector NewDir)
+void CActor::MoveActor(Fvector NewPos, Fvector NewDir, bool correct)
 {
     Fmatrix M = XFORM();
     M.translate(NewPos);
@@ -190,5 +167,8 @@ void CActor::MoveActor(Fvector NewPos, Fvector NewDir)
 
     r_torso_tgt_roll = 0;
     cam_Active()->Set(-unaffected_r_torso.yaw, unaffected_r_torso.pitch, unaffected_r_torso.roll);
-    ForceTransform(M);
+    if (correct)
+        ForceTransform(M);
+    else
+        net_MoveTo(M);
 }

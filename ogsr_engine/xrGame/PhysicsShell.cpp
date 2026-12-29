@@ -1,6 +1,6 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 
-#include "physicsshell.h"
+#include "PhysicsShell.h"
 #include "PHDynamicData.h"
 #include "Physics.h"
 #include "PHJoint.h"
@@ -8,8 +8,8 @@
 #include "PHJoint.h"
 #include "PHJointDestroyInfo.h"
 #include "PHSplitedShell.h"
-#include "gameobject.h"
-#include "physicsshellholder.h"
+#include "GameObject.h"
+#include "PhysicsShellHolder.h"
 #include "../Include/xrRender/Kinematics.h"
 
 extern CPHWorld* ph_world;
@@ -48,9 +48,6 @@ CPhysicsShell* P_build_Shell(CGameObject* obj, bool not_active_state, BONE_P_MAP
     IKinematics* pKinematics = smart_cast<IKinematics*>(obj->Visual());
 
     CPhysicsShell* pPhysicsShell = P_create_Shell();
-#ifdef DEBUG
-    pPhysicsShell->dbg_obj = smart_cast<CPhysicsShellHolder*>(obj);
-#endif
     pPhysicsShell->build_FromKinematics(pKinematics, bone_map);
 
     pPhysicsShell->set_PhysicsRefObject(smart_cast<CPhysicsShellHolder*>(obj));
@@ -164,9 +161,6 @@ CPhysicsShell* P_build_Shell(CGameObject* obj, bool not_active_state, U16Vec& fi
 CPhysicsShell* P_build_SimpleShell(CGameObject* obj, float mass, bool not_active_state)
 {
     CPhysicsShell* pPhysicsShell = P_create_Shell();
-#ifdef DEBUG
-    pPhysicsShell->dbg_obj = smart_cast<CPhysicsShellHolder*>(obj);
-#endif
     Fobb obb;
     obj->Visual()->getVisData().box.get_CD(obb.m_translate, obb.m_halfsize);
     obb.m_rotate.identity();

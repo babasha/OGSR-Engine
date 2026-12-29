@@ -6,11 +6,12 @@
 //	Description : XRay Script Engine
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "script_engine.h"
 #include "ai_space.h"
 #include "MainMenu.h"
 #include "object_factory.h"
+#include "lua_vm_watch.h"
 #include <format>
 #include <tracy/TracyLua.hpp>
 
@@ -35,6 +36,12 @@ static const char* get_lua_traceback(lua_State* L)
 
 CScriptEngine::~CScriptEngine()
 {
+    // Leave the verdict in the log without anyone having to ask for it. A run
+    // that ends cleanly should still say who had been inside the VM and whether
+    // anything ever came in alongside the second-thread task -- otherwise the
+    // only evidence is a console command nobody thought to type.
+    lua_vm_watch::dump();
+
     close();
 
     Debug.set_crashhandler(nullptr);
@@ -60,7 +67,7 @@ void CScriptEngine::unload()
 // The extra Msg is gated on print_output's "printed" return — a repeat-suppressed
 // error must not keep writing its own line either (see the throttle in print_output).
 #define DEF_LUA_ERROR_TEMPLATE(L) \
-    if (print_output(L, "[" __FUNCTION__ "]", LUA_ERRRUN)) \
+    if (print_output(L, make_string("[%s]", __FUNCTION__).c_str(), LUA_ERRRUN)) \
         Msg("![%s]: %s", __FUNCTION__, lua_isstring(L, -1) ? lua_tostring(L, -1) : "");
 
 int CScriptEngine::lua_panic(lua_State* L)
@@ -69,7 +76,6 @@ int CScriptEngine::lua_panic(lua_State* L)
     return 0;
 }
 
-#ifdef LUABIND_NO_EXCEPTIONS
 void CScriptEngine::lua_error(lua_State* L)
 {
     DEF_LUA_ERROR_TEMPLATE(L)
@@ -78,29 +84,26 @@ void CScriptEngine::lua_error(lua_State* L)
     // ловят и продолжают; неохраняемые заканчиваются terminate ровно как раньше.
     throw std::runtime_error("lua error (see log above)");
 }
-#endif
 
 int CScriptEngine::lua_pcall_failed(lua_State* L)
 {
     // [VK-PROBE] downgrade FATAL to Msg so script asserts (e.g. door init failures from inert objects) don't kill the run while we verify rendering. Revert when guards are in place.
-    if (print_output(L, "[" __FUNCTION__ "]", LUA_ERRRUN))
+    if (print_output(L, make_string("[%s]", __FUNCTION__).c_str(), LUA_ERRRUN))
         Msg("![lua_pcall_failed] %s", lua_isstring(L, -1) ? lua_tostring(L, -1) : "");
     if (lua_isstring(L, -1))
         lua_pop(L, 1);
     return LUA_ERRRUN;
 }
 
-#ifdef LUABIND_NO_EXCEPTIONS
 static void lua_cast_failed(lua_State* L, LUABIND_TYPE_INFO info)
 {
-    CScriptEngine::print_output(L, "[" __FUNCTION__ "]", LUA_ERRRUN);
+    CScriptEngine::print_output(L, make_string("[%s]", __FUNCTION__).c_str(), LUA_ERRRUN);
 
     const char* info_name = info->name();
 
     Msg("!![%s] LUA error: cannot cast lua value to [%s]", __FUNCTION__, info_name);
     // FATAL("[%s] LUA error: cannot cast lua value to [%s]", __FUNCTION__, info_name); //KRodin: Тут наверное вылетать не надо.
 }
-#endif
 
 static int auto_load(lua_State* L)
 {
@@ -140,16 +143,28 @@ void CScriptEngine::init()
     tracy::LuaRegister(LSVM);
 
     //--------------Установка калбеков------------------//
-#ifdef LUABIND_NO_EXCEPTIONS
     luabind::set_error_callback(lua_error);
     luabind::set_cast_failed_callback(lua_cast_failed);
-#endif
     luabind::set_pcall_callback(lua_pcall_failed); // KRodin: НЕ ЗАКОММЕНТИРОВАТЬ НИ В КОЕМ СЛУЧАЕ!!!
     lua_atpanic(LSVM, lua_panic);
     //-----------------------------------------------------//
     extern void export_classes(lua_State * L);
     export_classes(LSVM); //Тут регистрируются все движковые функции, импортированные в скрипты
     luaL_openlibs(LSVM); //Инициализация функций LuaJIT
+#ifdef __SWITCH__
+    // LuaJIT is built without FFI here (interpreter only, see LuaJIT/src/CMakeLists.txt), but the stock
+    // _g.script does FFI = require('ffi'). Give it a module whose every member raises a normal Lua error,
+    // so the one script that actually uses it (ogse_signals' pcall-guarded timer) falls back cleanly.
+    luaL_dostring(LSVM, "package.preload.ffi = function() return setmetatable({}, {__index = function(_, k) error('ffi.' .. tostring(k) .. ' is not available on this platform', 2) end}) end");
+#endif
+    // world_property(id, bool) is a value: every add_precondition/add_effect COPIES it, and it has only const methods.
+    // 📏08-10-2026 Switch: ~450 of them per NPC coming online (state_mgr's GOAP graph + the schemes), 2.2 us and a dead
+    // userdata each. One shared instance per (id, value); anything that is not (number, boolean) takes the stock path.
+    luaL_dostring(LSVM, "do local ctor, cache = world_property, {} "
+                        "world_property = function(id, v) "
+                        "if type(id) ~= 'number' or (v ~= true and v ~= false) then return ctor(id, v) end "
+                        "local k = v and id * 2 + 1 or id * 2 local p = cache[k] "
+                        "if not p then p = ctor(id, v) cache[k] = p end return p end end");
     setup_auto_load(); //Построение метатаблицы
     bool save = m_reload_modules;
     m_reload_modules = true;
@@ -169,7 +184,7 @@ void CScriptEngine::init()
 
 void CScriptEngine::parse_script_namespace(const char* name, char* ns, u32 nsSize, char* func, u32 funcSize)
 {
-    auto p = strrchr(name, '.');
+    const char* p = strrchr(name, '.'); // not `auto`: newlib's strrchr returns char* even for a const input
     if (!p)
     {
         xr_strcpy(ns, nsSize, GlobalNamespace);
@@ -252,6 +267,8 @@ bool CScriptEngine::LookupScript(string_path& fname, const char* base)
 bool CScriptEngine::process_file_if_exists(const char* file_name, bool warn_if_not_exist) // KRodin: Функция проверяет существует ли скрипт на диске. Если существует - отправляет
                                                                                           // его в do_file. Вызывается из process_file, auto_load и не только.
 {
+    LUA_VM_WATCH_SCOPE("engine::process_file");
+
     if (!warn_if_not_exist && no_file_exists(file_name)) //Это для оптимизации, чтоб постоянно не проверять, отсутствует ли этот файл.
         return false;
     if (m_reload_modules || (*file_name && !namespace_loaded(file_name)))
@@ -271,9 +288,6 @@ bool CScriptEngine::process_file_if_exists(const char* file_name, bool warn_if_n
             }
             return false;
         }
-#ifdef DEBUG
-        MsgDbg("[CScriptEngine::process_file_if_exists] loading script: [%s]", file_name);
-#endif
         m_reload_modules = false;
         return do_file(S, file_name);
     }
@@ -300,6 +314,8 @@ void CScriptEngine::register_script_classes()
 
 bool CScriptEngine::function_object(const char* function_to_call, luabind::object& object, int type)
 {
+    LUA_VM_WATCH_SCOPE("engine::function_object");
+
     if (!strlen(function_to_call))
         return false;
     string256 name_space, function;
@@ -326,6 +342,8 @@ bool CScriptEngine::function_object(const char* function_to_call, luabind::objec
 
 void CScriptEngine::collect_all_garbage()
 {
+    LUA_VM_WATCH_SCOPE("engine::collect_all_garbage");
+
     lua_gc(lua(), LUA_GCCOLLECT, 0);
     lua_gc(lua(), LUA_GCCOLLECT, 0);
     lua_gc(lua(), LUA_GCCOLLECT, 0);
@@ -335,6 +353,8 @@ void CScriptEngine::collect_all_garbage()
 //*********************************************************************************************
 void CScriptEngine::dump_state()
 {
+    LUA_VM_WATCH_SCOPE("engine::dump_state");
+
     static bool reentrantGuard = false;
     if (reentrantGuard)
         return;
@@ -490,6 +510,8 @@ static void ScriptCrashHandler(bool dump_lua_locals)
 
 void CScriptEngine::close()
 {
+    LUA_VM_WATCH_SCOPE("engine::close");
+
     if (m_virtual_machine)
     {
         // Msg("[CScriptStorage] Closing LuaJIT - start");
@@ -508,39 +530,16 @@ void CScriptEngine::reinit(lua_State* LSVM)
     Debug.set_crashhandler(ScriptCrashHandler);
 }
 
-void CScriptEngine::print_stack() { Log(get_lua_traceback(lua())); }
+void CScriptEngine::print_stack()
+{
+    LUA_VM_WATCH_SCOPE("engine::print_stack");
+
+    Log(get_lua_traceback(lua()));
+}
 
 void CScriptEngine::script_log(ScriptStorage::ELuaMessageType tLuaMessageType, const char* caFormat,
                                              ...) // Используется в очень многих местах //Очень много пишет в лог.
 {
-#ifdef DEBUG
-    va_list marker;
-    va_start(marker, caFormat);
-    //
-    LPCSTR S = "";
-    LPSTR S1;
-    string4096 S2;
-    switch (tLuaMessageType)
-    {
-    case ScriptStorage::eLuaMessageTypeInfo: S = "[LUA INFO]"; break;
-    case ScriptStorage::eLuaMessageTypeError: S = "[LUA ERROR]"; break;
-    case ScriptStorage::eLuaMessageTypeMessage: S = "[LUA MESSAGE]"; break;
-    case ScriptStorage::eLuaMessageTypeHookCall: S = "[LUA HOOK_CALL]"; break;
-    case ScriptStorage::eLuaMessageTypeHookReturn: S = "[LUA HOOK_RETURN]"; break;
-    case ScriptStorage::eLuaMessageTypeHookLine: S = "[LUA HOOK_LINE]"; break;
-    case ScriptStorage::eLuaMessageTypeHookCount: S = "[LUA HOOK_COUNT]"; break;
-    case ScriptStorage::eLuaMessageTypeHookTailReturn: S = "[LUA HOOK_TAIL_RETURN]"; break;
-    default: NODEFAULT;
-    }
-    xr_strcpy(S2, S);
-    S1 = S2 + xr_strlen(S);
-    vsprintf(S1, caFormat, marker);
-    Msg("-----------------------------------------");
-    Msg("[script_log] %s", S2);
-    print_stack();
-    Msg("-----------------------------------------");
-    va_end(marker);
-#endif
 }
 
 bool CScriptEngine::load_buffer(lua_State* L, const char* caBuffer, size_t tSize, const char* caScriptName,
@@ -611,9 +610,8 @@ bool CScriptEngine::do_file(
 
 bool CScriptEngine::namespace_loaded(const char* name, bool remove_from_stack) // KRodin: видимо, функция проверяет, загружен ли скрипт.
 {
-#ifdef DEBUG
-    int start = lua_gettop(lua());
-#endif
+    LUA_VM_WATCH_SCOPE("engine::namespace_loaded");
+
     lua_pushstring(lua(), GlobalNamespace);
     lua_rawget(lua(), LUA_GLOBALSINDEX);
     string256 S2;
@@ -669,9 +667,8 @@ bool CScriptEngine::namespace_loaded(const char* name, bool remove_from_stack) /
 
 bool CScriptEngine::object(const char* identifier, int type)
 {
-#ifdef DEBUG
-    int start = lua_gettop(lua());
-#endif
+    LUA_VM_WATCH_SCOPE("engine::object");
+
     lua_pushnil(lua());
     while (lua_next(lua(), -2))
     {
@@ -692,9 +689,6 @@ bool CScriptEngine::object(const char* identifier, int type)
 
 bool CScriptEngine::object(const char* namespace_name, const char* identifier, int type)
 {
-#ifdef DEBUG
-    int start = lua_gettop(lua());
-#endif
     if (xr_strlen(namespace_name) && !namespace_loaded(namespace_name, false))
     {
         VERIFY(lua_gettop(lua()) == start);
@@ -707,6 +701,8 @@ bool CScriptEngine::object(const char* namespace_name, const char* identifier, i
 
 luabind::object CScriptEngine::name_space(const char* namespace_name)
 {
+    LUA_VM_WATCH_SCOPE("engine::name_space");
+
     string256 S1;
     xr_strcpy(S1, namespace_name);
     auto S = S1;
@@ -729,6 +725,8 @@ luabind::object CScriptEngine::name_space(const char* namespace_name)
 bool CScriptEngine::print_output(lua_State* L, const char* caScriptFileName,
                                   int errorCode) // KRodin: вызывается из нескольких мест, в т.ч. из калбеков lua_error, lua_pcall_failed, lua_cast_failed, lua_panic
 {
+    LUA_VM_WATCH_SCOPE("engine::print_output");
+
     auto Prefix = "";
     if (errorCode)
     {
@@ -750,9 +748,21 @@ bool CScriptEngine::print_output(lua_State* L, const char* caScriptFileName,
     // logging. Same error => full print for the first 3 occurrences, then one
     // reminder per 500. Returns whether anything was printed so callers can gate
     // their own per-error Msg lines on it.
+    // ⚠⚠This throttle is touched from MORE THAN ONE THREAD: script errors arrive
+    // both from the main frame and from TTAPI workers (ALife switch predicates,
+    // the net processor). An unsynchronised std::map::operator[] rebalances a
+    // red-black tree from two threads at once -- undefined behaviour whose two
+    // usual outcomes are a traversal that never terminates (a silent freeze) and
+    // a garbage dereference (an access violation that arrives as an anonymous
+    // "threw [non-std]"). Both of those are exactly what this session kept
+    // seeing, so the map gets a lock; it is only ever held for the counter.
     static xr_map<u32, u32> s_seen;
-    if (s_seen.size() > 256)
-        s_seen.clear();
+    static std::mutex s_seenLock;
+    {
+        std::lock_guard<std::mutex> lk(s_seenLock);
+        if (s_seen.size() > 256)
+            s_seen.clear();
+    }
 
     if (!lua_isstring(L, -1)) // НЕ УДАЛЯТЬ! Иначе будут вылeты без лога!
     {
@@ -771,8 +781,11 @@ bool CScriptEngine::print_output(lua_State* L, const char* caScriptFileName,
                 break;
             }
         }
-        u32& n = s_seen[crc32(key, (u32)xr_strlen(key))];
-        ++n;
+        u32 n;
+        {
+            std::lock_guard<std::mutex> lk(s_seenLock);
+            n = ++s_seen[crc32(key, (u32)xr_strlen(key))];
+        }
         if (n > 3 && (n % 500) != 0)
             return false;
 
@@ -788,8 +801,11 @@ bool CScriptEngine::print_output(lua_State* L, const char* caScriptFileName,
 
     auto S = lua_tostring(L, -1);
 
-    u32& n = s_seen[crc32(S, (u32)xr_strlen(S))];
-    ++n;
+    u32 n;
+    {
+        std::lock_guard<std::mutex> lk(s_seenLock);
+        n = ++s_seen[crc32(S, (u32)xr_strlen(S))];
+    }
     if (n > 3 && (n % 500) != 0)
         return false;
 
@@ -801,4 +817,52 @@ bool CScriptEngine::print_output(lua_State* L, const char* caScriptFileName,
         Msg("[print_output(%s)] %s:\n%s\n%s", caScriptFileName, Prefix, S, traceback);
     Msg("*********************************************************************************");
     return true;
+}
+
+// ⭐What catch(...) could never tell you.
+//
+// luabind is built with LUABIND_NO_EXCEPTIONS (Luabind/luabind/config.hpp), so a
+// script error unwinds as an opaque throw and the MESSAGE STAYS ON THE LUA STACK.
+// The wrapper's catch(...) sees a type it cannot inspect, which is why a session
+// died to 109 log lines naming `can_switch_online`/`used_ai_locations`/
+// `keep_saved_data_anyway` and not one of them said what was wrong. Reading the
+// stack here recovers it.
+//
+// Throttled BY MESSAGE, not by count: CSafeMapIterator runs the ALife switch
+// predicates over every object, so ONE broken script yields ~110 traps in a
+// millisecond -- but a genuinely different error still prints immediately
+// instead of scrolling away behind the storm.
+//
+// ⚠The counters are plain statics on purpose. A lost increment costs at worst a
+// duplicated or skipped log line, and this runs while something is already
+// failing -- it must not become one more lock on the fault path.
+void OgsrLuaWrapperTrap(const char* func_name)
+{
+    LUA_VM_WATCH_SCOPE("engine::wrapper_trap");
+
+    const char* err = "<no lua error on stack>";
+    try
+    {
+        lua_State* L = ai().script_engine().lua();
+        if (L && lua_gettop(L) > 0 && lua_isstring(L, -1))
+            err = lua_tostring(L, -1);
+    }
+    catch (...)
+    {
+        err = "<lua peek failed>";
+    }
+
+    const u32 h = crc32(err, (u32)xr_strlen(err));
+    static u32 s_hash = 0;
+    static u32 s_n = 0;
+    if (h != s_hash)
+    {
+        s_hash = h;
+        s_n = 0;
+    }
+    const u32 n = ++s_n;
+    if ((n & (n - 1)) != 0) // print at 1, 2, 4, 8, ... of the SAME message
+        return;
+
+    Msg("! [lua wrapper] '%s' threw a Lua error (x%u): %s", func_name, n, err);
 }

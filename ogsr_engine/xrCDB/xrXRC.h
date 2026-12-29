@@ -36,11 +36,7 @@ public:
         cdb_clRAY->Begin();
         // [mod-compat diag] multi-second ray storms on foreign maps: name the slow ones
         // (degenerate dir/range makes OPCODE walk the whole 60M-tri tree per ray)
-        static const u64 s_qpf = [] {
-            u64 f{};
-            QueryPerformanceFrequency(PLARGE_INTEGER(&f));
-            return f;
-        }();
+        static const u64 s_qpf = CPU::QPCFreq();
         const u64 t0 = CPU::QPC();
         collider()->ray_query(options, m_def, r_start, r_dir, r_range);
         const u64 dt = CPU::QPC() - t0;

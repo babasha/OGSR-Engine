@@ -14,9 +14,18 @@
 namespace VK {
 void Pass_SunShadow(FrameContext& ctx);
 void SunShadow_Destroy();   // grass-spot caster pipeline teardown (device shutdown)
+void SunShadow_WaitWorker(); // level unload: the far map's caster collect (r_shadow_far_async) reads the level's visuals
 // Spot shadow POOL: atlas tile owned by this light this frame (-1 = none).
 // Valid after Pass_SunShadow; pass the vkLight* from FrameLights::src.
 int  SpotShadow_TileOfLight(const void* light);
 // Point shadow POOL: cube-array index owned by this light this frame (-1 = none).
 int  PointShadow_CubeOfLight(const void* light);
+// nfs46 (r_sun_mask): half-res screen-space sun mask for the R1 receivers (EnvLight binding 14, puddle_geo.w = -1).
+namespace SunMask {
+bool        Active();                       // this frame: r_sun_mask + r_world_flat, sun maps on, VSM off, pipeline ok
+bool        Ensure(VkExtent2D screen);      // (re)create the half-res RGBA16F target for this render size
+VkImageView View();
+VkSampler   Sampler();
+void        Resolve(VkCommandBuffer cmd, VkImageView sceneDepth, VkExtent2D screen, const Fmatrix& viewProj);
+}
 }

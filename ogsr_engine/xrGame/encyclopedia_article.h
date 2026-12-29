@@ -9,7 +9,7 @@
 #include "xml_str_id_loader.h"
 #include "shared_data.h"
 
-#include "ui\uistatic.h"
+#include "ui/UIStatic.h"
 
 //////////////////////////////////////////////////////////////////////////
 // SInfoPortionData: данные для InfoProtion
@@ -21,6 +21,12 @@ struct SArticleData : CSharedResource
 
     //картинка
     CUIStatic image;
+    // The same picture by name, for the RmlUi PDA (ui_rml_pda.cpp): an item section
+    // (<ltx>, drawn as that item's icon) or a texture -- a sprite name or a file, with
+    // the rectangle of <texture x y width height> (zero = the sprite's / whole file).
+    shared_str image_ltx;
+    shared_str image_texture;
+    Frect image_rect{};
 
     //текст статьи
     xr_string text;

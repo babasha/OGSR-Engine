@@ -51,11 +51,6 @@ public:
 
 private:
     float get_velocity(CObject* obj);
-
-#ifdef DEBUG
-public:
-    float get_scan_value() { return scan_value; }
-#endif
 };
 
 #include "scanning_ability_inline.h"

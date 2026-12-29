@@ -1,7 +1,9 @@
 #pragma once
 
 #include <bitset>
+#ifdef _MSC_VER
 #include <winternl.h>
+#endif
 
 struct XRCORE_API _processor_info final
 {
@@ -43,8 +45,17 @@ private:
     std::bitset<32> m_f81_ECX;
     std::bitset<32> m_f81_EDX;
 
+#ifdef _MSC_VER
     DWORD m_dwCount = 0;
     FILETIME prevSysIdle{}, prevSysKernel{}, prevSysUser{};
     std::unique_ptr<LARGE_INTEGER[]> m_idleTime;
     std::unique_ptr<SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION[]> perfomanceInfo;
+#else
+    // ⭐/proc/stat даёт то же понятие (idle-время против общего) без Windows'овых
+    // FILETIME/SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION -- реальный порт, не
+    // заглушка, см. cpuid.cpp.
+    unsigned long long m_prevGlobalIdle = 0, m_prevGlobalTotal = 0;
+    std::unique_ptr<unsigned long long[]> m_prevCoreIdle;
+    std::unique_ptr<unsigned long long[]> m_prevCoreTotal;
+#endif
 };

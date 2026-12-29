@@ -1,5 +1,5 @@
 #pragma once
-#include "../BaseMonster/base_monster.h"
+#include "../basemonster/base_monster.h"
 #include "../telekinesis.h"
 #include "../anim_triple.h"
 #include "Actor.h"
@@ -136,7 +136,6 @@ public:
     virtual void UpdateCL();
     virtual void Hit(SHit* pHDS);
     virtual void Die(CObject* who);
-    void ProcessTurn();
     virtual void CheckSpecParams(u32 spec_params);
 
     void UpdateGraviObject();
@@ -153,12 +152,6 @@ public:
     bool need_shotmark() const { return !m_shield_active; }
 
     virtual bool ability_distant_feel() { return true; }
-
-    /*
-    #ifdef DEBUG
-        virtual CBaseMonster::SDebugInfo show_debug_info();
-    #endif
-    */
 
     void set_force_gravi_attack(bool force_gravi) { m_force_gravi_attack = force_gravi; }
     bool get_force_gravi_attack() const { return m_force_gravi_attack; }

@@ -1,11 +1,11 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "alife_space.h"
-#include "hit.h"
+#include "Hit.h"
 #include "PHDestroyable.h"
-#include "mincer.h"
-#include "hudmanager.h"
-#include "xrmessages.h"
-#include "level.h"
+#include "Mincer.h"
+#include "HUDManager.h"
+#include "xrMessages.h"
+#include "Level.h"
 #include "CustomZone.h"
 #include "clsid_game.h"
 #include "entity_alive.h"
@@ -85,14 +85,6 @@ void CMincer::AffectThrow(SZoneObjectInfo* O, CPhysicsShellHolder* GO, const Fve
 bool CMincer::BlowoutState()
 {
     bool ret = inherited::BlowoutState();
-
-    // xr_set<CObject*>::iterator it=m_inZone.begin(),e=m_inZone.end();
-    // for(;e!=it;++it)
-    //{
-    //	CEntityAlive * EA = smart_cast<CEntityAlive *>(*it);
-    //	if(!EA)continue;
-    //	CPhysicsShellHolder * GO = smart_cast<CPhysicsShellHolder *>(*it);
-    //	Telekinesis().activate(GO,m_fThrowInImpulse, m_fTeleHeight, 100000);
 
     //}
 

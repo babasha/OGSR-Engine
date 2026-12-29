@@ -4,7 +4,7 @@
 #include "UIFrameLineWnd.h"
 #include "UI3tButton.h"
 #include "UITextureMaster.h"
-#include "..\..\xr_3da\xr_input.h"
+#include "../../xr_3da/xr_input.h"
 
 #define DEF_CONTROL_HEIGHT 21
 #define FRAME_LINE_TEXTURE "ui_slider_e"
@@ -90,7 +90,7 @@ void CUITrackBar::SetCurrentValue()
     UpdatePos();
 }
 
-//. #include "../HUDmanager.h"
+//. #include "../HUDManager.h"
 void CUITrackBar::Draw() { CUIWindow::Draw(); }
 
 void CUITrackBar::SaveValue()
@@ -245,15 +245,6 @@ void CUITrackBar::UpdatePosRelativeToMouse()
 
 void CUITrackBar::UpdatePos()
 {
-#ifdef DEBUG
-
-    if (m_b_is_float)
-        R_ASSERT2(m_f_val >= m_f_min && m_f_val <= m_f_max, "CUITrackBar::UpdatePos() - m_val >= m_min && m_val <= m_max");
-    else
-        R_ASSERT2(m_i_val >= m_i_min && m_i_val <= m_i_max, "CUITrackBar::UpdatePos() - m_val >= m_min && m_val <= m_max");
-
-#endif
-
     float btn_width = m_pSlider->GetWidth();
     float window_width = GetWidth();
     float free_space = window_width - btn_width;

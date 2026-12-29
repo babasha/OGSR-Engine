@@ -2,13 +2,6 @@
 
 #include "chimera_attack_state.h"
 
-/*
-#ifdef DEBUG
-#include "../../../debug_renderer.h"
-#define	DEBUG_STATE
-#endif
-*/
-
 float const num_scan_points = 10;
 float const scan_angle = deg2rad(360.f) / num_scan_points;
 
@@ -299,13 +292,6 @@ void ChimeraAttackState<Object>::set_turn_animation()
 template <class Object>
 void ChimeraAttackState<Object>::execute()
 {
-    /*
-    #ifdef DEBUG_STATE
-        DBG().get_text_tree().clear					();
-        debug::text_tree& text_tree				=	DBG().get_text_tree().find_or_add("ActorView");
-    #endif // DEBUG_STATE
-    */
-
     CEntityAlive* enemy = const_cast<CEntityAlive*>(object->EnemyMan.get_enemy());
     Fvector const enemy_pos = enemy->Position();
     Fvector const self_pos = object->Position();
@@ -484,13 +470,6 @@ void ChimeraAttackState<Object>::execute()
             m_target = ai().level_graph().vertex_position(m_target_vertex);
         }
     }
-
-    /*
-        #ifdef DEBUG_STATE
-        text_tree.add_line						("num_prepare_jumps", m_num_prepare_jumps);
-        text_tree.add_line						("num_attack_jumps", m_num_attack_jumps);
-        #endif // #ifdef DEBUG_STATE
-    */
 
     object->set_action(ACT_RUN);
     object->path().set_use_dest_orient(false);

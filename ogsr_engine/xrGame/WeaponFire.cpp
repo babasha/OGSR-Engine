@@ -2,18 +2,21 @@
 // function responsible for firing with CWeapon
 //////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "Weapon.h"
 #include "ParticlesObject.h"
 #include "HUDManager.h"
-#include "entity.h"
-#include "actor.h"
+#include "Entity.h"
+#include "Actor.h"
 
-#include "actoreffector.h"
-#include "effectorshot.h"
+#include "ActorEffector.h"
+#include "EffectorShot.h"
 
-#include "level_bullet_manager.h"
+#include "Level_Bullet_Manager.h"
 #include "../xr_3da/IGame_Persistent.h"
+#include "Level.h"
+#include "sv_npc.h"
+#include "CustomMonster.h" // net_note_fired -- the shot as a held wire flag
 
 float CWeapon::GetWeaponDeterioration() { return conditionDecreasePerShot; };
 
@@ -53,6 +56,26 @@ void CWeapon::FireTrace(const Fvector& P, const Fvector& D)
 
     if (m_bLightShotEnabled)
         Light_Start();
+
+    // ⭐Everyone else has to be told. This is the only place a firearm passes
+    // through once per shot with the fire point and direction the AI actually
+    // used -- state_Fire recomputes them through g_fireParams right before
+    // calling here, and every weapon class routes its shot through this method.
+    //
+    // ⚠Deliberately NOT get_LastFP(): on the headless server the weapon's
+    // transform comes off a null kinematics stub, so the muzzle it reports is
+    // not a place in the world. P and D are computed from the creature's
+    // position and head orientation and are honest on both builds.
+    if (Level().Server && H_Parent() && !smart_cast<CActor*>(H_Parent()))
+    {
+        SVNpc::PublishShot(u16(H_Parent()->ID()), u16(ID()), P, D);
+        // ...and again in the update stream, as a held flag. The event carries
+        // the flash; the flag carries the POSE, and a pose that is only true
+        // for the instant of the shot is a pose the client sees on one frame in
+        // four. See SNetCreatureIntent.
+        if (CCustomMonster* shooter = smart_cast<CCustomMonster*>(H_Parent()))
+            shooter->net_note_fired();
+    }
 
     const Fvector ShotPos = Fvector().mad(P, D, 1.5f);
     g_pGamePersistent->GrassBendersAddShot(cast_game_object()->ID(), ShotPos, D, 3.0f, 20.0f, ps_ssfx_int_grass_params_2.z, ps_ssfx_int_grass_params_2.w);

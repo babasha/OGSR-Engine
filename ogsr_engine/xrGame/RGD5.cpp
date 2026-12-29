@@ -1,5 +1,5 @@
-#include "stdafx.h"
-#include "rgd5.h"
+#include "StdAfx.h"
+#include "RGD5.h"
 
 CRGD5::CRGD5(void)
 {

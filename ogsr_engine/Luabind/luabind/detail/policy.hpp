@@ -25,6 +25,7 @@
 #include <luabind/config.hpp>
 
 #include <typeinfo>
+#include <type_traits>
 
 #include <luabind/detail/class_rep.hpp>
 #include <luabind/object.hpp>
@@ -421,12 +422,19 @@ namespace luabind { namespace detail
 			assert(crep && "you are trying to use an unregistered type");
 
 			// create the struct to hold the object
-			void* obj = lua_newuserdata(L, sizeof(object_rep));
+			void* obj = luaJIT_newuserdata_nofinalizer(L, sizeof(object_rep));
 			//new(obj) object_rep(ptr, crep, object_rep::owner, destructor_s<T>::apply);
 			new(obj) object_rep(ptr, crep, 0, nullptr);
 
-			// set the meta table
-			detail::getref(L, crep->metatable_ref());
+			// ⭐OGSR: a non-owning wrapper has nothing to finalize -- no
+			// ownership, and dependencies live in its own environment table
+			// (object_rep::add_dependency) -- so it is made by
+			// luaJIT_newuserdata_nofinalizer: off LuaJIT's finalizer-candidate
+			// list, never walked by the atomic phase, swept as plain garbage.
+			// Same for the const pointer and both reference converters below.
+			// 📏04-10-2026 Cordon, 60 fps: ~55k such userdata every ~3 s
+			// (game_object alone 33k) made the atomic phase 13-15 ms on the PC.
+			detail::getref(L, crep->metatable_ref_nogc());
 			lua_setmetatable(L, -2);
 
 //			make_instance(L, ptr, (pointer_holder<T, T*>*)0);
@@ -510,6 +518,27 @@ namespace luabind { namespace detail
 			// if you get caught in this assert you are
 			// trying to use an unregistered type
 			assert(crep && "you are trying to use an unregistered type");
+
+			// ⭐OGSR: a value whose destructor does nothing (Fvector, Fmatrix,
+			// ...) lives INSIDE its userdata, right after the object_rep: no
+			// new/delete, and nothing for a finalizer to do, so the userdata
+			// is made without one (luaJIT_newuserdata_nofinalizer).
+			// Its lifetime is unchanged -- the memory goes with the userdata,
+			// exactly when the heap copy used to be deleted. Not owned (there
+			// is no separate allocation to own), so adopt() refuses it.
+			if constexpr (std::is_trivially_destructible_v<T> && alignof(T) <= 8)
+			{
+				if (!crep->has_holder())
+				{
+					constexpr size_t offset = (sizeof(object_rep) + alignof(T) - 1) / alignof(T) * alignof(T);
+					char* mem = static_cast<char*>(luaJIT_newuserdata_nofinalizer(L, offset + sizeof(T)));
+					T* value = new (mem + offset) T(ref);
+					new (mem) object_rep(value, crep, 0, nullptr);
+					detail::getref(L, crep->metatable_ref_nogc());
+					lua_setmetatable(L, -2);
+					return;
+				}
+			}
 
 			void* obj_rep;
 			void* held;
@@ -651,13 +680,13 @@ namespace luabind { namespace detail
 			assert(crep && "you are trying to use an unregistered type");
 
 			// create the struct to hold the object
-			void* obj = lua_newuserdata(L, sizeof(object_rep));
+			void* obj = luaJIT_newuserdata_nofinalizer(L, sizeof(object_rep));
 			assert(obj && "internal error, please report");
 			// we send 0 as destructor since we know it will never be called
 			new(obj) object_rep(const_cast<T*>(ptr), crep, object_rep::constant, nullptr);
 
 			// set the meta table
-			detail::getref(L, crep->metatable_ref());
+			detail::getref(L, crep->metatable_ref_nogc());
 			lua_setmetatable(L, -2);
 		}
 	};
@@ -720,12 +749,12 @@ namespace luabind { namespace detail
 			T* ptr = &ref;
 
 			// create the struct to hold the object
-			void* obj = lua_newuserdata(L, sizeof(object_rep));
+			void* obj = luaJIT_newuserdata_nofinalizer(L, sizeof(object_rep));
 			assert(obj && "internal error, please report");
 			new(obj) object_rep(ptr, crep, 0, 0);
 
 			// set the meta table
-			detail::getref(L, crep->metatable_ref());
+			detail::getref(L, crep->metatable_ref_nogc());
 			lua_setmetatable(L, -2);
 		}
 	};
@@ -773,12 +802,12 @@ namespace luabind { namespace detail
 			T const* ptr = &ref;
 
 			// create the struct to hold the object
-			void* obj = lua_newuserdata(L, sizeof(object_rep));
+			void* obj = luaJIT_newuserdata_nofinalizer(L, sizeof(object_rep));
 			assert(obj && "internal error, please report");
 			new(obj) object_rep(const_cast<T*>(ptr), crep, object_rep::constant, nullptr);
 
 			// set the meta table
-			detail::getref(L, crep->metatable_ref());
+			detail::getref(L, crep->metatable_ref_nogc());
 			lua_setmetatable(L, -2);
 		}
 	};

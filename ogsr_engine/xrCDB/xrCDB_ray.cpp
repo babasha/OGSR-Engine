@@ -1,10 +1,12 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "cpuid.h"
 
+#ifdef _MSC_VER
 #pragma warning(push)
 #pragma warning(disable : 4995)
 #include <xmmintrin.h>
 #pragma warning(pop)
+#endif
 
 #include "xrCDB.h"
 #include "xrCDB_tiled.h"
@@ -30,6 +32,7 @@ struct alignas(16) ray_t
     vec_t fwd_dir;
 };
 
+#ifdef _MSC_VER
 // turn those verbose intrinsics into something readable.
 #define loadps(mem) _mm_load_ps((const float* const)(mem))
 #define storess(ss, mem) _mm_store_ss((float* const)(mem), (ss))
@@ -89,6 +92,38 @@ ICF BOOL isect_sse(const aabb_t& box, const ray_t& ray, float& dist)
 
     return ret;
 }
+#else
+// Портируемая скалярная версия -- см. идентичный дубликат и разбор семантики
+// в xrCDB/ISpatial_q_ray.cpp (тот же slab-тест, тот же код, отдельная копия
+// на отдельную структуру данных).
+ICF BOOL isect_sse(const aabb_t& box, const ray_t& ray, float& dist)
+{
+    const float* bmin = &box.min.x;
+    const float* bmax = &box.max.x;
+    const float* pos  = &ray.pos.x;
+    const float* invd = &ray.inv_dir.x;
+
+    float lmax = std::numeric_limits<float>::infinity();
+    float lmin = -std::numeric_limits<float>::infinity();
+    for (int axis = 0; axis < 3; ++axis)
+    {
+        const float l1 = (bmin[axis] - pos[axis]) * invd[axis];
+        const float l2 = (bmax[axis] - pos[axis]) * invd[axis];
+
+        const float filtered_l1a = fminf(l1, std::numeric_limits<float>::infinity());
+        const float filtered_l2a = fminf(l2, std::numeric_limits<float>::infinity());
+        const float filtered_l1b = fmaxf(l1, -std::numeric_limits<float>::infinity());
+        const float filtered_l2b = fmaxf(l2, -std::numeric_limits<float>::infinity());
+
+        lmax = fminf(lmax, fmaxf(filtered_l1a, filtered_l2a));
+        lmin = fmaxf(lmin, fminf(filtered_l1b, filtered_l2b));
+    }
+
+    const BOOL ret = (lmax >= 0.f) && (lmax >= lmin);
+    dist = lmin;
+    return ret;
+}
+#endif
 
 template <bool bCull, bool bFirst, bool bNearest>
 class alignas(16) ray_collider
@@ -118,6 +153,7 @@ public:
     ICF BOOL _box_sse(const Fvector& bCenter, const Fvector& bExtents, float& dist)
     {
         aabb_t box;
+#ifdef _MSC_VER
         /*
             box.min.sub (bCenter,bExtents);	box.min.pad = 0;
             box.max.add	(bCenter,bExtents); box.max.pad = 0;
@@ -129,7 +165,11 @@ public:
 
         _mm_store_ps((float*)&box.min, _mm_sub_ps(CN, EX));
         _mm_store_ps((float*)&box.max, _mm_add_ps(CN, EX));
-
+#else
+        // Портируемая ветка -- ровно закомментированный скалярный код выше.
+        box.min.sub(bCenter, bExtents); box.min.pad = 0;
+        box.max.add(bCenter, bExtents); box.max.pad = 0;
+#endif
         return isect_sse(box, ray, dist);
     }
 
@@ -242,7 +282,11 @@ public:
     void _stab(const AABBNoLeafNode* node)
     {
         // Should help
+#ifdef _MSC_VER
         _mm_prefetch((char*)node->GetNeg(), _MM_HINT_NTA);
+#elif defined(__GNUC__)
+        __builtin_prefetch(node->GetNeg());
+#endif
 
         // Actual ray/aabb test
         // use SSE

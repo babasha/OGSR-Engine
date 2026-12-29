@@ -26,54 +26,10 @@
 
 namespace luabind { namespace detail {
 
-#ifdef LUABIND_NOT_THREADSAFE
-    
-    class class_rep;
-    
-    template<class T>
-    struct class_cache_impl
-    {
-        static lua_State* state;
-        static class_rep* class_;
-    };
-
-    template<class T>
-    lua_State* class_cache_impl<T>::state = 0;
-
-    template<class T>
-    class_rep* class_cache_impl<T>::class_ = 0;
-
-    template<class T>
-    struct class_cache
-        : class_cache_impl<
-              std::add_lvalue_reference_t<std::add_const_t<T>>
-          >
-    {
-    };
-    
-    template<class T>
-    class_rep* get_class_rep(lua_State* L, void(*)(T) = 0)
-    {
-        if (class_cache<T>::state != L)
-        {
-            class_cache<T>::state = L;
-
-            class_registry* registry = class_registry::get_registry(L);
-			class_cache<T>::class_ = registry->find_class(LUABIND_TYPEID(T));
-        }
-
-        return class_cache<T>::class_;
-    }
-
-#else
-
     template<class T>
     class_rep* get_class_rep(lua_State* L)
     {
         class_registry* registry = class_registry::get_registry(L);
         return registry->find_class(LUABIND_TYPEID(T));
     }
-
-#endif
-
 }} // namespace luabind::detail

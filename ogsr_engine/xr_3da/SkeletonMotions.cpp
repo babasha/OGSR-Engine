@@ -3,11 +3,37 @@
 
 #include "SkeletonMotions.h"
 //#include 	"SkeletonAnimated.h"
-#include "Fmesh.h"
+#include "fmesh.h"
 #include "motion.h"
 #include "../Include/xrRender/Kinematics.h"
+#include "../xrCore/load_prof.h"   // per-spawn breakdown (anim.parse)
+#include <mutex>
 
 motions_container* g_pMotionsContainer = nullptr;
+
+// The .omf sets docked right now, lower-case, behind a lock of their own: the spawn prefetcher (Level_network_spawn.cpp)
+// asks from its worker thread whether a big set still has to be read, while the container itself is filled on the
+// spawning thread and has no lock.
+namespace
+{
+std::mutex s_docked_mx;
+xr_set<xr_string> s_docked;
+
+xr_string docked_key(LPCSTR name)
+{
+    xr_string s = name;
+    for (char& c : s)
+        c = char(tolower((unsigned char)c));
+    return s;
+}
+} // namespace
+
+bool motions_docked(LPCSTR name)
+{
+    const xr_string k = docked_key(name);
+    std::lock_guard<std::mutex> g(s_docked_mx);
+    return s_docked.count(k) != 0;
+}
 
 u16 CPartition::part_id(const shared_str& name) const
 {
@@ -61,6 +87,7 @@ u16 find_bone_id(vecBones* bones, shared_str nm)
 //-----------------------------------------------------------------------
 BOOL motions_value::load(LPCSTR N, IReader* data, vecBones* bones)
 {
+    LoadProf::Scope _lp("anim.parse");
     m_id = N;
 
     bool bRes = true;
@@ -255,7 +282,11 @@ motions_value* motions_container::dock(shared_str key, IReader* data, vecBones* 
         result->m_dwReference = 0;
         BOOL bres = result->load(key.c_str(), data, bones);
         if (bres)
+        {
             container.emplace(key, result);
+            std::lock_guard<std::mutex> g(s_docked_mx);
+            s_docked.insert(docked_key(key.c_str()));
+        }
         else
             xr_delete(result);
     }
@@ -273,6 +304,8 @@ void motions_container::clean(bool force_destroy)
             xr_delete(sv);
         }
         container.clear();
+        std::lock_guard<std::mutex> g(s_docked_mx);
+        s_docked.clear();
     }
     else
     {
@@ -283,6 +316,10 @@ void motions_container::clean(bool force_destroy)
             {
                 auto i_current = it;
                 auto i_next = ++it;
+                {
+                    std::lock_guard<std::mutex> g(s_docked_mx);
+                    s_docked.erase(docked_key(i_current->first.c_str()));
+                }
                 xr_delete(sv);
                 container.erase(i_current);
                 it = i_next;
@@ -322,15 +359,6 @@ void CMotionDef::Load(IReader* MP, u32 fl, u16 version)
     falloff = MP->r_float();
     flags = (u16)fl;
     constexpr float fQuantizerRangeExt = 1.5f; //Какое-то магическое число
-    /*//Dbg
-        Log("############################################################################");
-        constexpr auto Dequantize = [](u16 V) { return  float(V) / 655.35f; };
-        auto Quantize = [](float V) { s32 t = iFloor(V * 655.35f); clamp(t, 0, 65535); return u16(t); };
-        Msg("!![%s] speed: [%f], power: [%f], accrue: [%f], fallof: [%f]", __FUNCTION__, Dequantize(Quantize(speed)), Dequantize(Quantize(power)), fQuantizerRangeExt *
-       Dequantize(Quantize(accrue)), fQuantizerRangeExt * Dequantize(Quantize(falloff))); Msg("--[%s] speed: [%f], power: [%f], accrue: [%f], fallof: [%f]", __FUNCTION__, speed,
-       power, fQuantizerRangeExt * accrue, fQuantizerRangeExt * falloff); if (!(flags & esmFX) && (Quantize(falloff) >= Quantize(accrue))) Msg("!![%s] fallof set to [%f]",
-       __FUNCTION__, fQuantizerRangeExt * Dequantize(u16(Quantize(accrue) - 1)));
-    */
     if (!(flags & esmFX) && (falloff >= accrue))
     {
         falloff = accrue /* - 0.003f*/; // KRodin: 0.003f наиболее приближённо к тому что было до этого. Разница в результате буквально в тысячных долях. При Quantize/Dequantize
@@ -394,42 +422,6 @@ const motion_marks::interval* motion_marks::pick_mark(const float& t) const
             break;
     }
     return nullptr;
-}
-
-bool motion_marks::is_mark_between(float const& t0, float const& t1) const
-{
-    VERIFY(t0 <= t1);
-
-    C_ITERATOR i = intervals.begin();
-    C_ITERATOR e = intervals.end();
-    for (; i != e; ++i)
-    {
-        VERIFY((*i).first <= (*i).second);
-
-        if ((*i).first == t0)
-            return (true);
-
-        if ((*i).first > t0)
-        {
-            if ((*i).second <= t1)
-                return (true);
-
-            if ((*i).first <= t1)
-                return (true);
-
-            return (false);
-        }
-
-        if ((*i).second < t0)
-            continue;
-
-        if ((*i).second == t0)
-            return (true);
-
-        return (true);
-    }
-
-    return (false);
 }
 
 float motion_marks::time_to_next_mark(float time) const

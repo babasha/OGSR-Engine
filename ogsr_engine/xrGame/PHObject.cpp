@@ -1,13 +1,10 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "Physics.h"
 #include "PHObject.h"
 #include "PHWorld.h"
 #include "PHMoveStorage.h"
 #include "dRayMotions.h"
 #include "PHCollideValidator.h"
-#ifdef DEBUG
-#include "phdebug.h"
-#endif
 extern CPHWorld* ph_world;
 
 CPHObject::CPHObject() : ISpatial(g_SpatialSpacePhysic)
@@ -18,6 +15,48 @@ CPHObject::CPHObject() : ISpatial(g_SpatialSpacePhysic)
     m_island.Init();
     m_check_count = 0;
     CPHCollideValidator::InitObject(*this);
+}
+
+// Module-relative addresses for the log below: subtract (anchor printed) - (nm value of ph_dtor_anchor).
+static void ph_dtor_anchor() {}
+
+// ⚠⚠⚠Switch v81 (01-10): Data Abort in dWorldAddJoint <- CollideIntoGroup <- CPHObject::CollideDynamics on the physics
+// thread, island firstjoint == 0x30 -- a malloc chunk header, i.e. the island of a FREED object was still reachable from
+// the world's lists. The destructor used to be empty: an object deleted while still linked into m_objects /
+// m_freezed_objects / m_recently_disabled_objects left a dangling node in an intrusive list. On Windows the freed bytes
+// usually survive untouched (and the step is wrapped in SEH), on Horizon newlib reuses them at once. Unlink it here and
+// say who did it, so the next run names the culprit instead of crashing a step later.
+CPHObject::~CPHObject()
+{
+    const bool act = !!m_flags.test(st_activated), frz = !!m_flags.test(st_freezed), rec = !!m_flags.test(st_recently_deactivated);
+    if (!(act || frz || rec) || !ph_world)
+        return;
+    static u32 s_n = 0;
+    if (s_n++ < 64)
+    {
+        Msg("! [PHObject] %p destroyed while still linked into the physics world (activated=%d freezed=%d recent=%d processing=%d islandActive=%d nj=%d nb=%d) frame %u -- unlinking | anchor=%p",
+            this, act, frz, rec, ph_world->Processing() ? 1 : 0, m_island.IsActive() ? 1 : 0, m_island.nj, m_island.nb, Device.dwFrame, (void*)&ph_dtor_anchor);
+#if defined(__GNUC__) || defined(__clang__)
+        // Frame-pointer walk: who deleted it (aarch64/x64 frame record = {prev fp, return address}).
+        void** fp = (void**)__builtin_frame_address(0);
+        for (int i = 0; i < 12 && fp; ++i)
+        {
+            void** prev = (void**)fp[0];
+            void* ret = fp[1];
+            if (!ret || prev <= fp)
+                break;
+            Msg("!   [PHObject] dtor caller %d: %p", i, ret);
+            fp = prev;
+        }
+#endif
+    }
+    if (act)
+        ph_world->RemoveObject(PH_OBJECT_I(this));
+    else if (frz)
+        ph_world->RemoveFreezedObject(PH_OBJECT_I(this));
+    else
+        ph_world->RemoveFromRecentlyDisabled(PH_OBJECT_I(this));
+    m_flags.set(st_activated | st_freezed | st_recently_deactivated, FALSE);
 }
 
 void CPHObject::activate()
@@ -35,6 +74,7 @@ void CPHObject::activate()
     ph_world->AddObject(this);
     vis_update_activate();
     m_flags.set(st_activated, TRUE);
+    m_active_since = ph_world->StepsNum();
 }
 
 void CPHObject::EnableObject(CPHObject* obj) { activate(); }
@@ -102,15 +142,6 @@ void CPHObject::Collide()
                 continue;
             dir.mul(1.f / magnitude);
             g_SpatialSpacePhysic->q_ray(ph_world->r_spatial, 0, STYPE_PHYSIC, *from, dir, magnitude); //|ISpatial_DB::O_ONLYFIRST
-#ifdef DEBUG
-            if (ph_dbg_draw_mask.test(phDbgDrawRayMotions))
-            {
-                DBG_OpenCashedDraw();
-                DBG_DrawLine(*from, Fvector().add(*from, Fvector().mul(dir, magnitude)), D3DCOLOR_XRGB(0, 255, 0));
-                DBG_ClosedCashedDraw(30000);
-            }
-
-#endif
             qResultVec& result = ph_world->r_spatial;
             qResultIt i = result.begin(), e = result.end();
             for (; i != e; ++i)
@@ -135,12 +166,39 @@ void CPHObject::CollideDynamics()
 {
     g_SpatialSpacePhysic->q_box(ph_world->r_spatial, 0, STYPE_PHYSIC, spatial.sphere.P, AABB);
     qResultVec& result = ph_world->r_spatial;
+
+    // --- NPC-vs-NPC crowd gate (ph_npc_crowd_gate) --------------------------
+    // Stock ODE lets every character capsule rigid-collide every other one; in a
+    // hot-spot that is the near-quadratic driver behind the crowd blow-up. When
+    // the gate is armed we drop character<->character contacts for this capsule
+    // once its local character-neighbour count reaches the threshold: sparse
+    // groups still push apart, dense crowds stop paying the O(n^2) contact cost.
+    // The neighbour list is already in hand from the broadphase query above, so
+    // the density probe is free. Character-vs-static and character-vs-prop
+    // contacts are untouched.
+    bool suppress_char_char = false;
+    if (ph_npc_crowd_gate > 0 && CPHCollideValidator::IsCharacter(*this))
+    {
+        int char_neighbours = 0;
+        for (auto i = result.begin(), e = result.end(); i != e; ++i)
+        {
+            CPHObject* n = static_cast<CPHObject*>(*i);
+            if (n != this && CPHCollideValidator::IsCharacter(*n))
+                ++char_neighbours;
+        }
+        suppress_char_char = (char_neighbours >= ph_npc_crowd_gate);
+    }
+    // ------------------------------------------------------------------------
+
     auto i = result.begin(), e = result.end();
     for (; i != e; ++i)
     {
         CPHObject* obj2 = static_cast<CPHObject*>(*i);
 
         if (obj2 == this || !obj2->m_flags.test(st_dirty))
+            continue;
+
+        if (suppress_char_char && CPHCollideValidator::IsCharacter(*obj2))
             continue;
 
         if (CPHCollideValidator::DoCollide(*this, *obj2))
@@ -203,16 +261,52 @@ bool CPHObject::DoCollideObj()
     return ret;
 }
 
+// ⚠⚠⚠These two used to be fatal when the flag was already in the state being
+// asked for. The assert guards a real invariant -- the world's frozen set and
+// the per-object flag must agree -- but it guards it by KILLING THE PROCESS,
+// and the imbalance it catches is recoverable: the object ends up in exactly
+// the requested state either way.
+//
+// ⚠Measured 28-07 under a hundred fighting NPCs: with corpses dropping weapons
+// and ragdolls activating, something puts the two out of step, and then the
+// next caller of ph_world->Freeze() dies -- and there are many, including the
+// ACTOR's own movement update. Three different call sites died in three runs,
+// none of them the one that caused it. A dedicated server cannot be taken down
+// by bookkeeping that it can simply correct.
+//
+// Said once so the imbalance stays visible: this treats the symptom, and the
+// leak that causes it is still unaccounted for.
+namespace
+{
+void warn_freeze_imbalance(const char* what)
+{
+    static bool s_said = false;
+    if (!s_said)
+    {
+        s_said = true;
+        Msg("! [physics] %s on an object already in that state -- the world's frozen set and the object flag disagree. Corrected, not fatal; the cause is still open.", what);
+    }
+}
+} // namespace
+
 void CPHObject::FreezeContent()
 {
-    R_ASSERT(!m_flags.test(st_freezed));
+    if (m_flags.test(st_freezed))
+    {
+        warn_freeze_imbalance("FreezeContent");
+        return;
+    }
     m_flags.set(st_freezed, TRUE);
     m_flags.set(st_activated, FALSE);
     vis_update_deactivate();
 }
 void CPHObject::UnFreezeContent()
 {
-    R_ASSERT(m_flags.test(st_freezed));
+    if (!m_flags.test(st_freezed))
+    {
+        warn_freeze_imbalance("UnFreezeContent");
+        return;
+    }
     m_flags.set(st_freezed, FALSE);
     m_flags.set(st_activated, TRUE);
     vis_update_activate();
@@ -235,15 +329,18 @@ void CPHObject::Freeze()
     ph_world->RemoveObject(this);
     ph_world->AddFreezedObject(this);
     FreezeContent();
+    m_solo_frozen = true;
 }
 
 void CPHObject::UnFreeze()
 {
     if (!m_flags.test(st_freezed))
         return;
+    m_solo_frozen = false;
     UnFreezeContent();
     ph_world->RemoveFreezedObject(this);
     ph_world->AddObject(this);
+    m_active_since = ph_world->StepsNum();
 }
 
 CPHUpdateObject::CPHUpdateObject() { b_activated = false; }

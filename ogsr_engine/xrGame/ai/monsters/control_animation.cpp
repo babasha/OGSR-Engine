@@ -1,12 +1,7 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "control_animation.h"
-#include "BaseMonster/base_monster.h"
+#include "basemonster/base_monster.h"
 #include "control_manager.h"
-
-
-//#ifdef DEBUG
-//#include "control_animation_base.h"
-//#endif
 
 void SAnimationPart::set_motion(MotionID const& m)
 {
@@ -118,19 +113,8 @@ void CControlAnimation::play_part(SAnimationPart& part, PlayCallback callback)
     float pos = -1.f;
     if (part.blend && !part.blend->stop_at_end)
         pos = fmod(part.blend->timeCurrent, part.blend->timeTotal) / part.blend->timeTotal;
-#ifdef DEBUG
-        // IKinematicsAnimated * K = m_object->Visual()->dcast_PKinematicsAnimated();
-        // Msg				("%6d Playing animation : %s , %s , Object %s",Device.dwTimeGlobal, K->LL_MotionDefName_dbg(part.motion).first,K->LL_MotionDefName_dbg(part.motion).second,
-        // *(m_object->cName()));
-#endif
 
     part.blend = m_skeleton_animated->LL_PlayCycle(bone_or_part, part.get_motion(), TRUE, callback, this);
-
-    ///////////////////////////////////////////////////////////////////////////////
-    //#ifdef DEBUG
-    //	Msg("Monster[%s] Time[%u] Anim[%s]",*(m_object->cName()), Device.dwTimeGlobal,*(m_object->anim().GetAnimTranslation(part.motion)));
-    //#endif
-    ///////////////////////////////////////////////////////////////////////////////
 
     // synchronize prev and current animations
     if ((pos > 0) && part.blend && !part.blend->stop_at_end)

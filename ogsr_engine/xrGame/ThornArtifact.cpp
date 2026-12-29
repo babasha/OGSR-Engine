@@ -3,7 +3,7 @@
 // ThornArtefact - артефакт колючка
 ///////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "ThornArtifact.h"
 #include "PhysicsShell.h"
 

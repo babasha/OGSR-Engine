@@ -1,11 +1,11 @@
-#include "stdAfx.h"
+#include "StdAfx.h"
 
-#include <dinput.h>
+#include "xr_platform_keys.h"
 
 #include "imgui.h"
 
-#include "../../XR_3DA/xr_input.h"
-#include "../../XR_3DA/IGame_Persistent.h"
+#include "../../xr_3da/xr_input.h"
+#include "../../xr_3da/IGame_Persistent.h"
 #include "xr_level_controller.h"
 
 #include "embedded_editor_main.h"
@@ -17,22 +17,11 @@
 
 bool bShowWindow = true;
 
-#include "../Layers/xrRender/Debug/dxPixEvents.h"
-
 bool show_test_window = false;
 bool show_weather_window = false;
 bool show_hud_editor = false;
 bool show_position_informer = false;
 bool show_sound_env_window = false;
-
-/*
-bool show_info_window = false;
-bool show_prop_window = false;
-bool show_restr_window = false;
-bool show_shader_window = false;
-bool show_occ_window = false;
-bool show_node_editor = false;
-*/
 
 enum class EditorStage
 {
@@ -55,6 +44,14 @@ bool IsEditorShouldOpen()
 }
 
 bool IsEditor() { return curr_stage != EditorStage::None; }
+
+// `ui_test editor on|off` (unattended runs): what Shift+F10 does, without the key DirectInput would not take.
+void EditorSetOpenForTest(bool open)
+{
+    target_stage = open ? EditorStage::Full : EditorStage::None;
+    if (open)
+        show_weather_window = true;   // a real window, so the ImGui draw data is not empty
+}
 
 void ShowMain()
 {
@@ -107,24 +104,9 @@ void ShowMain()
 
     ImGui::PlotHistogram("", &frames[0], frames.size(), 0, nullptr, 0.0f, 300.0f, ImVec2(300, 100));
 
-#ifdef TRACY_ENABLE
-    ImGui::Separator();
-
-    static int stack_levels = 8;
-    ImGui::SliderInt("Depth", &stack_levels, 0, 8);
-
-    auto& perf = PIXEventsStatistics();
-    for (size_t i = 0; i < perf.count; i++)
-    {
-        auto& event = perf.events[i];
-        if (event.stack < static_cast<u64>(stack_levels))
-        {
-            u64 time_micros = (event.end - event.begin) / (event.freq / 1000000);
-            float time_milliseconds = (float)time_micros * 0.001f;
-            ImGui::Text("%*s%s: %.3fms", event.stack * 2, " ", event.name.c_str(), time_milliseconds);
-        }
-    }
-#endif
+    // A per-pass timing tree used to live here, fed by PIXEventsStatistics() from
+    // the D3D11 renderer's PIX event wrapper. It went out with that renderer;
+    // reinstating it means sourcing the timings from Vulkan timestamp queries.
 }
 
 void ShowEditor()
@@ -132,6 +114,8 @@ void ShowEditor()
     ::Sound->DbgCurrentEnvPaused(false);
 
     if (!IsEditor())
+        return;
+    if (!ImGui::GetCurrentContext())   // the renderer's backend could not build one: no editor, not a crash
         return;
 
     ImGuiIO& io = ImGui::GetIO();
@@ -144,15 +128,6 @@ void ShowEditor()
         ImGui::SetNextWindowPos(ImVec2(650, 20), ImGuiCond_FirstUseEver);
         ImGui::ShowDemoWindow(&show_test_window);
     }
-    // if (show_node_editor)
-    //{
-    //     ImGui::SetNextWindowSize(ImVec2(700, 600), ImGuiCond_FirstUseEver);
-    //     if (ImGui::Begin("Example: Custom Node Graph", &show_node_editor))
-    //     {
-    //         ImGui::TestNodeGraphEditor();
-    //     }
-    //     ImGui::End();
-    // }
     if (g_pGamePersistent->Environment().USED_COP_WEATHER && show_weather_window)
         ShowWeatherEditor(show_weather_window);
     if (show_position_informer)
@@ -161,12 +136,6 @@ void ShowEditor()
         ShowHudEditor(show_hud_editor);
     if (show_sound_env_window)
         ShowSoundEnvEditor(show_sound_env_window);
-    //if (show_prop_window)
-    //    ShowPropEditor(show_prop_window);
-    //if (show_lua_binder)
-    //    ShowLuaBinder(show_lua_binder);
-    //if (show_logic_editor)
-    //    ShowLogicEditor(show_logic_editor);
 }
 
 bool isRControl = false, isLControl = false, isRShift = false, isLShift = false;
@@ -185,6 +154,8 @@ bool Editor_KeyPress(int key)
 
     if (!IsEditorActive())
         return false;
+    if (!ImGui::GetCurrentContext())   // first frame after Shift+F10: the context comes with the next NewFrame
+        return true;
 
     ImGuiIO& io = ImGui::GetIO();
 
@@ -233,7 +204,10 @@ bool Editor_KeyPress(int key)
 
 bool Editor_KeyRelease(int key)
 {
-    if (!ImGui::GetCurrentContext()) return false;  // [VK stub] embedded editor not initialised on Vulkan renderer
+    // Closed editor: nothing to release into. (Also the one input path that ran while the editor was closed --
+    // with r_profiler 2 the overlay may have switched ImGui's current context on the render thread right now.)
+    if (!IsEditor() || !ImGui::GetCurrentContext())
+        return false;
     bool active = IsEditorActive();
     ImGuiIO& io = ImGui::GetIO();
 
@@ -277,11 +251,13 @@ bool Editor_MouseMove(int dx, int dy)
     if (!IsEditorActive())
         return false;
 
+    if (!ImGui::GetCurrentContext())
+        return true;
+    // Accumulated from the relative motion the input layer reports, not read from the OS cursor: in a level the game
+    // holds the mouse captured, so GetCursorPos stays put (and is in screen, not client, coordinates anyway).
     ImGuiIO& io = ImGui::GetIO();
-    POINT p;
-    GetCursorPos(&p);
-    io.MousePos.x = p.x;
-    io.MousePos.y = p.y;
+    io.MousePos.x = std::clamp(io.MousePos.x + float(dx), 0.f, std::max(io.DisplaySize.x - 1.f, 0.f));
+    io.MousePos.y = std::clamp(io.MousePos.y + float(dy), 0.f, std::max(io.DisplaySize.y - 1.f, 0.f));
     return true;
 }
 
@@ -301,7 +277,7 @@ bool Editor_MouseWheel(int direction)
 
 void Editor_OnFrame()
 {
-    if (s_direction != 0)
+    if (s_direction != 0 && ImGui::GetCurrentContext())
     {       
         ImGuiIO& io = ImGui::GetIO();
         io.MouseWheel += s_direction > 0 ? +1.0f : -1.0f;

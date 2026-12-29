@@ -31,6 +31,10 @@ public:
     IC void set_time_factor(float time_factor);
     IC ALife::_TIME_ID game_time() const;
     IC void advance_game_time(u32 time_ms);
+    // Absolute jump. advance_game_time() can only move the clock forward by a
+    // delta; a host that owns the world clock needs to place it at a given
+    // timestamp (restore a persisted time, jump to a requested hour).
+    IC void set_game_time(ALife::_TIME_ID game_time);
     IC float time_factor() const;
     IC float normal_time_factor() const;
 };

@@ -7,11 +7,10 @@
 #include "r_constants.h"
 #include "../../xrCore/xr_resource.h"
 
-#include "sh_atomic.h"
-#include "sh_texture.h"
-#include "sh_matrix.h"
-#include "sh_constant.h"
-#include "sh_rt.h"
+#include "SH_Atomic.h"
+#include "SH_Texture.h"
+#include "SH_Matrix.h"
+#include "SH_Constant.h"
 
 typedef xr_vector<shared_str> sh_list;
 
@@ -92,10 +91,6 @@ struct ECORE_API SPass : public xr_resource_flagged
     ref_state state; // Generic state, like Z-Buffering, samplers, etc
     ref_ps ps; // may be NULL = FFP, in that case "state" must contain TSS setup
     ref_vs vs; // may be NULL = FFP, in that case "state" must contain RS setup, *and* FVF-compatible declaration must be used
-    ref_gs gs; // may be NULL = don't use geometry shader at all
-    ref_hs hs; // may be NULL = don't use hull shader at all
-    ref_ds ds; // may be NULL = don't use domain shader at all
-    ref_cs cs; // may be NULL = don't use compute shader at all
     ref_ctable constants; // may be NULL
 
     ref_texture_list T;
@@ -156,15 +151,6 @@ struct ECORE_API resptrcode_shader : public resptr_base<Shader>
     void destroy() { _set(nullptr); }
 };
 typedef resptr_core<Shader, resptrcode_shader> ref_shader;
-
-enum SE_R1
-{
-    SE_R1_NORMAL_HQ = 0, // high quality/detail
-    SE_R1_NORMAL_LQ = 1, // normal or low quality
-    SE_R1_LPOINT = 2, // add: point light
-    SE_R1_LSPOT = 3, // add: spot light
-    SE_R1_LMODELS = 4, // lighting info for models or shadowing from models
-};
 
 #pragma pack(pop)
 

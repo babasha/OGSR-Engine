@@ -6,8 +6,13 @@
 // form must keep this notice and credit the author in-game (credits or splash).
 
 #include "stdafx.h"
+#include "../../xrCDB/cl_intersect.h"
 #include "vk_Visual.h"
+#include "vk_pass_lightcones.h"
+#include "vk_light.h"
+#include "vk_rt_dyn.h"
 #include "CRender_Vulkan.h"  // RImplementation (Shaders, model_*)
+#include "../../xr_3da/device.h"   // load_screen_renderer -- the r_skin_lod_bg worker waits out a level load
 #include "vk_buffer_pool.h"
 #include "vk_shader.h"
 #include "vk_material.h"
@@ -15,17 +20,19 @@
 #include "vk_UIPipeline.h"   // g_VkUI_FrameCmd
 #include "vk_render_queue.h" // RenderQueue / DrawItem (phase-3 submission)
 #include "vk_world_material.h"  // WorldMaterialCache (phase-5)
+#include "vk_name_traits.h"
+#include "../../xrCore/load_prof.h"   // per-spawn breakdown (geom/skin/model.material)
 #include "vk_clk.h"          // rdtsc counters — CTimer truncates at this sample count
-
-// r_vis_triage — see vk_console_min.cpp. Global scope on purpose: a namespace-scope
-// extern mangles differently and silently fails to bind (see the SSAO lesson).
-extern int ps_r_vis_triage;
+#include "../../../3rd_party/Src/meshoptimizer/src/meshoptimizer.h"  // ST skinned leaves: LOD windows at load
 
 #include <string>
-#include <atomic>            // g_visualDtors — destruction counter read by VK::VisualGuard
-#include <unordered_set>     // glass triage dedup (LoadTexture)
+#include <atomic>
 #include <unordered_map>     // fan clustering (vk_ComputeSynthBeams)
 #include <algorithm>         // std::clamp/min/max (vk_BeamFromPoints)
+#include <thread>            // boneFaces background builder
+#include <condition_variable>
+#include <functional>        // SkinWorker jobs
+#include <chrono>            // the r_skin_lod_bg worker waits out a level load
 
 // ============================================================================
 // Visual-load profiling (Stage 0, pairs with load_steps in rvk_loader.cpp)
@@ -44,23 +51,21 @@ namespace VK { namespace VisualProf {
 u64   s_headerClk = 0, s_textureClk = 0, s_geomClk = 0, s_fastClk = 0;
 u32   s_calls = 0;
 
-// Inside LoadTexture, which owns most of the phase. Three parts of it run for
+// Inside LoadTexture, which owns most of the phase. Two parts of it run for
 // every visual whether the visual has anything to say or not: the OGF texture
-// chunk probe, the glass/glow triage (a diagnostic for bugs long since fixed —
-// it lowercases names into a heap string per visual), and the cache call that
-// the real work hangs off.
-u64   s_texOgfClk = 0, s_texTriageClk = 0, s_texCacheClk = 0;
+// chunk probe and the cache call that the real work hangs off.
+u64   s_texOgfClk = 0, s_texCacheClk = 0;
 
 void Dump()
 {
     const float k = VK::ClkToMs();
     Msg("[load step]   visual Load split: header %.0f ms | texture %.0f ms | geometry %.0f ms | fastpath %.0f ms  (%u visuals)",
         k * float(s_headerClk), k * float(s_textureClk), k * float(s_geomClk), k * float(s_fastClk), s_calls);
-    Msg("[load step]     LoadTexture split: ogf chunk %.0f | triage %.0f | cache call %.0f | rest %.0f ms",
-        k * float(s_texOgfClk), k * float(s_texTriageClk), k * float(s_texCacheClk),
-        k * float(s_textureClk - s_texOgfClk - s_texTriageClk - s_texCacheClk));
+    Msg("[load step]     LoadTexture split: ogf chunk %.0f | cache call %.0f | rest %.0f ms",
+        k * float(s_texOgfClk), k * float(s_texCacheClk),
+        k * float(s_textureClk - s_texOgfClk - s_texCacheClk));
     s_headerClk = s_textureClk = s_geomClk = s_fastClk = 0;
-    s_texOgfClk = s_texTriageClk = s_texCacheClk = 0;
+    s_texOgfClk = s_texCacheClk = 0;
     s_calls = 0;
 }
 
@@ -114,22 +119,19 @@ vkRender_Visual::vkRender_Visual()
     skinning = -1;
 }
 
-// Destruction counter. A repeat level load intermittently finds a visual in
-// Visuals[] whose memory is gone, and the render side never deletes one outside
-// level_Unload — so the question "is somebody destroying these while the level is
-// still loading?" has to be answerable, and cheaply. Read by VK::VisualGuard.
-namespace VK { std::atomic<u32> g_visualDtors{0}; }
-
-vkRender_Visual::~vkRender_Visual()
+void vkRender_Visual::Depart()
 {
-    VK::g_visualDtors.fetch_add(1, std::memory_order_relaxed);
-    Type = 0xDEAD0000u;   // a freed visual that is still referenced now says so
+    if (Type == MT_PARTICLE_EFFECT || Type == MT_PARTICLE_GROUP) VK::Lights::RetireParticle(this);
+    if (emitters || m_SynthBeams.count) VK::SynthCones::Retire(this);
 }
+
+vkRender_Visual::~vkRender_Visual() { vkRender_Visual::Depart(); }
 
 
 void vkRender_Visual::Load(const char* name, IReader* data, u32 flags)
 {
     dbg_name = name;
+    m_nameTraits = name ? VK::NameTraits::OfModel(name) : 0;
 
     u64 _c = CPU::GetCLK();
 
@@ -154,6 +156,7 @@ void vkRender_Visual::Copy(vkRender_Visual* from)
     vis = from->vis;
     skinning = from->skinning;
     dbg_name = from->dbg_name;
+    m_nameTraits = from->m_nameTraits;
     m_pMaterial = from->m_pMaterial;
     m_fAlphaRef = from->m_fAlphaRef;
     m_bEmissiveAdd = from->m_bEmissiveAdd;
@@ -161,7 +164,11 @@ void vkRender_Visual::Copy(vkRender_Visual* from)
     // furniture/door panes with the OPAQUE variant while the flag lived only on
     // the pool base. THE "cabinet glass ignores everything" bug (2026-07-02).
     m_bModelGlass = from->m_bModelGlass;
+    m_bLens       = from->m_bLens;
     m_bLitBlend   = from->m_bLitBlend;
+    bulbCenter = from->bulbCenter;
+    bulbArea = from->bulbArea;
+    emitters = from->emitters;
     m_SynthBeams  = from->m_SynthBeams;   // pool clones must keep the synthesized beams
     // Pool instances are built via Copy(); without this the instance's diffuse
     // descriptor stays null and it renders white (the base had it from LoadTexture).
@@ -210,7 +217,7 @@ void vkRender_Visual::LoadTexture(IReader* data)
     // items). Level statics have no OGF_TEXTURE — they resolve via shader_id below.
     string256 ogf_diffuse;
     ogf_diffuse[0] = 0;
-    string256 ogf_shader;   // kept for the glass-triage log below
+    string256 ogf_shader;   // the terrain material keys off it when there is no level shader (below)
     ogf_shader[0] = 0;
 
     // Read texture chunk (optional - present in standalone OGF models)
@@ -225,19 +232,10 @@ void vkRender_Visual::LoadTexture(IReader* data)
         xr_strcpy(ogf_diffuse, texture_name);
         xr_strcpy(ogf_shader, shader_name);
 
-        // One-time map of every unique OGF (shader, texture) pair — glass triage:
-        // the wardrobe pane matched NO glass pattern (absent from [VK Glass?]),
-        // so log the full model-shader map once to identify what it actually uses.
-        {
-            static std::unordered_set<std::string> s_ogfPairs;
-            std::string k = std::string(shader_name) + "|" + texture_name;
-            if (s_ogfPairs.size() < 256 && s_ogfPairs.insert(k).second)
-                Msg("[VK OGF] shader='%s' tex='%s' (visual '%s')", shader_name, texture_name, dbg_name.c_str());
-        }
-
         // Create material from texture name (loads DDS, creates descriptor set)
         if (g_MaterialManager && texture_name[0])
         {
+            LoadProf::Scope _lp("model.material");
             m_pMaterial = g_MaterialManager->CreateMaterial(texture_name);
         }
 
@@ -277,6 +275,7 @@ void vkRender_Visual::LoadTexture(IReader* data)
                 tn_lower.find("glas\\") != xr_string::npos ||
                 tn_lower.rfind("glas", 0) == 0)
                 m_bModelGlass = true;
+            m_bLens = sn_lower.find("lens") != xr_string::npos || tn_lower.find("lens") != xr_string::npos;
             // Collimator / red-dot sight marks (R4 hud_reddotsight*.s: additive
             // blend(srcalpha, one), unlit). Through the regular lit skinned path
             // they rendered as a dark, barely visible smudge on the sight glass.
@@ -295,17 +294,8 @@ void vkRender_Visual::LoadTexture(IReader* data)
                 else if (tn_lower.find("green")  != xr_string::npos) bc.set(0.50f, 1.00f, 0.55f);
                 else                                                 bc.set(0.88f, 0.94f, 1.00f);   // cool white (flashlight-like)
             }
-            // `selflight_det*` is NOT one of these: despite the name its main pass is
-            // a plain `deffer_model_flat` with bump+detail (see the stock .s script), so
-            // it is an ordinary opaque material -- the first-person body uses it, and
-            // shading it additively turned the player's legs into a ghost. Only the bare
-            // `selflight`/`selflightl` lamp shaders want the additive treatment.
-            const bool selflight_add = sn_lower.find("selflight") != xr_string::npos && sn_lower.find("_det") == xr_string::npos;
-
-            if (sn_lower.find("reddot")      != xr_string::npos ||
-                sn_lower.find("collimator")  != xr_string::npos ||
-                sn_lower.find("holo")        != xr_string::npos ||
-                selflight_add)                                     // lamp/projector self-lit faces
+            // Sight marks and lamp/projector self-lit faces (vk_name_traits.h).
+            if (VK::NameTraits::IsEmissiveShader(shader_name))
             {
                 m_bEmissiveAdd = true;
                 static int s_diag = 0;
@@ -351,6 +341,7 @@ void vkRender_Visual::LoadTexture(IReader* data)
             if (!ogf_diffuse[0]) {
                 glass |= pShader->m_bGlass;      // level windows (def_trans + glas\/wnd)
                 emis  |= pShader->m_bEmissive;   // level glow billboards (effects\glow — lamp halos)
+                m_bSelfLit = VK::NameTraits::IsEmissiveShader(pShader->m_Name.c_str());
                 water |= pShader->m_bWater;      // level water bodies (effects\water)
             }
         }
@@ -380,51 +371,6 @@ void vkRender_Visual::LoadTexture(IReader* data)
     // bottom it is supposed to show through, nor shadow it); the actual draw is
     // Pass_Water's, with its own pipeline — see vk_pass_water.cpp.
     if (water) { wmark = true; m_fAlphaRef = -5.0f; }
-    const u64 _cTriage0 = CPU::GetCLK();
-    // The three probes below (glass / cabinet / glow) are DIAGNOSTICS for bugs that
-    // are long fixed, and they are not free: each one lowercases names into a heap
-    // string per visual, 450k times a load, to decide whether to print a line that
-    // is capped at 128 of them. r_vis_triage brings them back when a new routing
-    // question needs answering.
-    // Glass triage: log every glass-candidate visual (glassy texture OR flagged)
-    // with the exact shader/texture names + the routing decision — one in-game run
-    // then tells which shader the visible-but-wrong panes actually use.
-    if (ps_r_vis_triage && diffuse_name) {
-        xr_string dl = diffuse_name;
-        std::transform(dl.begin(), dl.end(), dl.begin(), ::tolower);
-        if (glass || dl.find("glas") != xr_string::npos || dl.find("wnd") != xr_string::npos ||
-            dl.find("stekl") != xr_string::npos) {
-            // One line per UNIQUE (shader, texture) pair — the per-visual cap
-            // flooded on the 40+ brkbl windows and hid the interesting entries.
-            static std::unordered_set<std::string> s_seen;
-            const char* lvl_shader = "";
-            if (!ogf_diffuse[0] && shader_id < (u16)RImplementation.Shaders.size() && RImplementation.Shaders[shader_id])
-                lvl_shader = RImplementation.Shaders[shader_id]->m_Name.c_str() ? RImplementation.Shaders[shader_id]->m_Name.c_str() : "";
-            std::string pairKey = std::string(ogf_shader) + "|" + lvl_shader + "|" + diffuse_name;
-            if (s_seen.size() < 128 && s_seen.insert(pairKey).second)
-                Msg("[VK Glass?] visual='%s' ogf_shader='%s' lvl_shader='%s' tex='%s' aref=%.2f -> %s",
-                    dbg_name.c_str(), ogf_shader, lvl_shader, diffuse_name, m_fAlphaRef,
-                    glass ? "GLASS(blend)" : "OPAQUE/aref");
-        }
-    }
-    // Targeted probe: EVERY leaf of the village cabinet (no dedup) — the pane
-    // ignored r_glass_opacity, so either it has no glass leaf (pane painted in
-    // the wood texture) or the leaf routes somewhere unexpected.
-    if (ps_r_vis_triage && strstr(dbg_name.c_str() ? dbg_name.c_str() : "", "cabinet"))
-        Msg("[VK Cabinet] leaf='%s' ogf_shader='%s' lvl_shader_id=%u tex='%s' aref=%.2f glass=%d",
-            dbg_name.c_str(), ogf_shader, (u32)shader_id, diffuse_name ? diffuse_name : "-", m_fAlphaRef, glass ? 1 : 0);
-    // Glow probe: every visual touching a glow texture/shader — the headlight's
-    // orange disc didn't route to the emissive path, find where it goes instead.
-    if (ps_r_vis_triage) {
-        const char* lvl_shader = "";
-        if (!ogf_diffuse[0] && shader_id < (u16)RImplementation.Shaders.size() && RImplementation.Shaders[shader_id])
-            lvl_shader = RImplementation.Shaders[shader_id]->m_Name.c_str() ? RImplementation.Shaders[shader_id]->m_Name.c_str() : "";
-        if ((diffuse_name && strstr(diffuse_name, "glow")) || strstr(lvl_shader, "glow") || strstr(ogf_shader, "glow") || emis)
-            Msg("[VK Glow?] visual='%s' ogf_shader='%s' lvl_shader='%s' tex='%s' Type=%u aref=%.2f emis=%d",
-                dbg_name.c_str() ? dbg_name.c_str() : "(null)", ogf_shader, lvl_shader,
-                diffuse_name ? diffuse_name : "-", (u32)Type, m_fAlphaRef, emis ? 1 : 0);
-    }
-    VK::VisualProf::s_texTriageClk += CPU::GetCLK() - _cTriage0;
 
     // Level-shader name rides along for terrain materials: mask-less maps
     // regionalize terrain by SHADER (pripyat_asfalt/earth/grass), and the cache
@@ -444,7 +390,11 @@ void vkRender_Visual::LoadTexture(IReader* data)
     if ((!lvl_shader_name || !lvl_shader_name[0]) && ogf_shader && ogf_shader[0])
         lvl_shader_name = ogf_shader;
     const u64 _cCache0 = CPU::GetCLK();
-    m_pWorldMaterial = VK::WorldMaterialCache::GetOrCreate(diffuse_name, lmap_name, m_fAlphaRef, wmark, lvl_shader_name);
+    // A pane of the level itself may be painted as one opaque picture: ask for its frame (-2.25).
+    // The luminous shells of lamps are glass too (vk_shader.cpp), but nobody painted a frame on them.
+    const bool levelGlass = glass && m_fAlphaRef == -2.0f && !ogf_diffuse[0]
+                         && !(lvl_shader_name && VK::NameTraits::IsEmissiveShader(lvl_shader_name));
+    m_pWorldMaterial = VK::WorldMaterialCache::GetOrCreate(diffuse_name, lmap_name, levelGlass ? -2.25f : m_fAlphaRef, wmark, lvl_shader_name);
     VK::VisualProf::s_texCacheClk += CPU::GetCLK() - _cCache0;
 }
 
@@ -469,11 +419,17 @@ void vkFVisual::Load(const char* name, IReader* data, u32 flags)
     u64 _c = CPU::GetCLK();
 
     // Load geometry (pass flags for VLOAD_NOVERTICES support)
-    LoadGeometry(data, flags);
+    {
+        LoadProf::Scope _lp("geom.buffers");
+        LoadGeometry(data, flags);
+    }
     { const u64 c = CPU::GetCLK(); VK::VisualProf::s_geomClk += c - _c; _c = c; }
 
     // Load fast-path (optional)
-    LoadFastPath(data);
+    {
+        LoadProf::Scope _lp("geom.fastpath");
+        LoadFastPath(data);
+    }
     VK::VisualProf::s_fastClk += CPU::GetCLK() - _c;
 }
 
@@ -498,9 +454,11 @@ void vkFVisual::Copy(vkRender_Visual* from)
     m_mesh.vCount = src->m_mesh.vCount;
     m_mesh.vStride = src->m_mesh.vStride;
     m_mesh.tcOffset = src->m_mesh.tcOffset;
+    m_mesh.surface = src->m_mesh.surface;
     m_mesh.vAddr = src->m_mesh.vAddr;   // same VkBuffer -> same device address
 
     m_mesh.p_rm_Indices = src->m_mesh.p_rm_Indices;
+    m_mesh.iAddr = src->m_mesh.iAddr;   // same VkBuffer -> same device address
     m_mesh.iBase = src->m_mesh.iBase;
     m_mesh.iCount = src->m_mesh.iCount;
 
@@ -703,12 +661,22 @@ static bool vk_BeamFromPoints(const Fvector* pts, u32 count, vkSynthBeam& sb)
     if (farAvg < nearAvg * 1.6f + 0.02f) return false;
 
     sb.apex.mad(c, a, tmin);
+    sb.aperture = sb.apex;
     sb.dir  = a;
     sb.len  = span;
     sb.tanH = std::clamp(rMax / span, 0.08f, 1.2f);
-    // Lamp-face radius: the fan's spread AT the lamp — the beam is a frustum
-    // ("the whole headlight glows"), not a cone from a single point.
-    sb.apexR = std::clamp(nearAvg * 1.2f, 0.05f, 0.6f);
+    // The fan's narrow cross-section only bounds the lamp face: it is the width of a
+    // glow sheet, a metre on a searchlight with a 5 cm bulb. Negative until
+    // FitAperture finds the glass. Without one the face stays a small point.
+    float narrow = FLT_MAX;
+    for (u32 i = 0; i < count; ++i) {
+        Fvector d; d.sub(pts[i], sb.apex);
+        const float t = d.dotproduct(a);
+        d.mad(a, -t);
+        const float radius = d.magnitude();
+        if (t < 0.3f * span && radius > EPS) narrow = std::min(narrow, radius);
+    }
+    sb.apexR = narrow < FLT_MAX ? -narrow : 0.f;
     return true;
 }
 
@@ -784,7 +752,7 @@ static void vk_ComputeSynthBeams(const xr_vector<Fvector>& pos, const u16* idx, 
                 A.dir.add(B.dir);   A.dir.normalize_safe();
                 A.len   = std::max(A.len, B.len);
                 A.tanH  = std::max(A.tanH, B.tanH);
-                A.apexR = std::max(A.apexR, B.apexR);
+                A.apexR = std::min(A.apexR, B.apexR);   // the wider bound
                 out.b[j] = out.b[--out.count];
             } else ++j;
         }
@@ -871,6 +839,7 @@ void vkFVisual::LoadGeometry(IReader* data, u32 flags)
     // Lightplanes leaf: keep the positions until the indices are read below —
     // the beam synthesis clusters fans via the triangle list (vkSynthBeams).
     xr_vector<Fvector> lpPos;
+    xr_vector<EmitterVertex> panel;
 
     // Try inline vertices (OGF_VERTICES + OGF_INDICES) - standalone models (weapons, etc.)
     if (!bNoVertices && data->find_chunk(OGF_VERTICES))
@@ -923,6 +892,18 @@ void vkFVisual::LoadGeometry(IReader* data, u32 flags)
                     lpPos.push_back(*(const Fvector*)(converted.data() + size_t(i) * level_stride));
             }
 
+            if (m_bEmissiveAdd && !m_bLitBlend && texCnt) {
+                panel.resize(vert_count);
+                for (u32 i = 0; i < vert_count; ++i) {
+                    const u8* src = converted.data() + size_t(i) * level_stride;
+                    s16 uv[2];
+                    memcpy(&panel[i].P, src, sizeof(Fvector));
+                    memcpy(uv, src + 24, sizeof(uv));
+                    panel[i].u = uv[0] / 1024.f;
+                    panel[i].v = uv[1] / 1024.f;
+                }
+            }
+
             // Create and upload converted vertex buffer
             u32 data_size = vert_count * level_stride;
             m_mesh.p_rm_Vertices = xr_new<VK::CVulkanBuffer>();
@@ -943,20 +924,27 @@ void vkFVisual::LoadGeometry(IReader* data, u32 flags)
         m_mesh.dwPrimitives = idx_count / 3;
         m_mesh.iType = VK_INDEX_TYPE_UINT16;
 
-        // Read index data
-        u32 data_size = idx_count * sizeof(u16);
+        // Read index data; a subclass may append LOD windows after the OGF's own range (vkSkeletonX_ST).
+        xr_vector<u16> idata(idx_count);
+        data->r(idata.data(), idx_count * sizeof(u16));
+        if (!panel.empty() && Type == MT_NORMAL) MeasureEmission(panel, idata);
+        AppendIndexLods(idata);
+        const u32 data_size = u32(idata.size() * sizeof(u16));
 
-        // Create index buffer
+        // Create index buffer. DEVICE_ADDRESS + AS_BUILD_INPUT: the dynamic BLAS
+        // (vk_rt_dyn) indexes the pre-skinned pool with THIS buffer, so a ray can
+        // hit NPCs, doors and props — the same indices the raster draws with.
         m_mesh.p_rm_Indices = xr_new<VK::CVulkanBuffer>();
         m_mesh.p_rm_Indices->Create(
-            data_size,
-            VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+            (data_size + 3u) & ~3u, // GI reads packed pairs of u16 indices
+            VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
+            VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
+            VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR,
             VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE, true
         );
+        VK::RTDyn::InvalidateIndexCache();
+        m_mesh.iAddr = m_mesh.p_rm_Indices->IsValid() ? m_mesh.p_rm_Indices->GetDeviceAddress() : 0;
 
-        // Read and upload index data
-        xr_vector<u16> idata(idx_count);
-        data->r(idata.data(), data_size);
         m_mesh.p_rm_Indices->Upload(idata.data(), data_size);
 
         if (!lpPos.empty())
@@ -993,6 +981,7 @@ void vkFProgressive::Load(const char* name, IReader* data, u32 flags)
     // Base loads OGF_HEADER, OGF_TEXTURE, OGF_GCONTAINER (VB/IB), then we
     // append the LOD slide-window table.
     vkFVisual::Load(name, data, flags);
+    LoadProf::Scope _lp("geom.swi");
     LoadSlidingWindow(data);
 }
 
@@ -1161,7 +1150,7 @@ void vkFHierrarhyVisual::Load(const char* name, IReader* data, u32 flags)
 
             chunk->close();
             bDontDelete = FALSE;
-
+            LocateApertures(children);
         }
     }
 }
@@ -1202,6 +1191,7 @@ void vkFHierrarhyVisual::Copy(vkRender_Visual* from)
         auto* src_child = src->children[i];
         IRenderVisual* child_copy = RImplementation.model_Duplicate(src_child);
         children.push_back(static_cast<vkRender_Visual*>(child_copy));
+        if (children.back()) children.back()->lightParent = this;
     }
 
     bDontDelete = FALSE;
@@ -1322,6 +1312,7 @@ void vkFTreeVisual_PM::Release()
 
 void vkFTreeVisual_PM::LoadSlidingWindow(IReader* data)
 {
+    hdWindows = false;
     // Trees store their sliding window POOLED via OGF_SWICONTAINER (an id into
     // CRender::SWIs), exactly like R4 FTreeVisual_PM — NOT the inline OGF_SWIDATA
     // that vkFProgressive uses. sw[0] is the max-quality LOD (R4 select_lod_id:
@@ -1349,11 +1340,16 @@ void vkFTreeVisual_PM::LoadSlidingWindow(IReader* data)
     // Fallback: inline OGF_SWIDATA (same layout as vkFProgressive).
     if (!data->find_chunk(OGF_SWIDATA)) return;
 
-    data->r_u32(); data->r_u32();
-    data->r_u32(); data->r_u32();
+    const bool hd = data->r_u32() == 0x31544448u; // "HDT1", first reserved word
+    data->r_u32(); data->r_u32(); data->r_u32();
 
     sw_count = data->r_u32();
     if (sw_count == 0) return;
+    if (hd && (sw_count != 4 || data->elapsed() < 32)) {
+        sw_count = 0;
+        return;
+    }
+    hdWindows = hd;
 
     sw_offsets = xr_alloc<u32>(sw_count);
     sw_counts  = xr_alloc<u32>(sw_count);
@@ -1362,6 +1358,13 @@ void vkFTreeVisual_PM::LoadSlidingWindow(IReader* data)
         sw_offsets[i] = data->r_u32();
         sw_counts[i]  = (u32)data->r_u16() * 3;  // num_tris * 3
         data->r_u16();                           // skip num_verts
+        if (hd && (!sw_counts[i] || sw_offsets[i] > m_mesh.iCount ||
+                   sw_counts[i] > m_mesh.iCount - sw_offsets[i])) {
+            hdWindows = false;
+            sw_count = i ? 1 : 0;
+            if (!i) m_mesh.dwPrimitives = 0;
+            return;
+        }
     }
 }
 
@@ -1431,11 +1434,9 @@ struct vertBoned4W { u16 m[4]; Fvector P; Fvector N; Fvector T; Fvector B; float
 // (vertBoned*W stores P in model space — mRenderTransform includes the bind
 // inverse) and run the same clustered fit as the FVF path. Skinned lightplanes
 // carriers: physics vehicles' headlights (veh_zaz), searchlights, halogen lamps.
-static void vk_ComputeSynthBeamsBoned(u32 dwVertType, const void* _verts_, u32 count,
-                                      const u16* idx, u32 idxCount,
-                                      vkSynthBeams& out, const char* dbgName)
+static void SkinPositions(u32 dwVertType, const void* _verts_, u32 count, xr_vector<Fvector>& pos)
 {
-    xr_vector<Fvector> pos;
+    pos.clear();
     pos.reserve(count);
     switch (dwVertType) {
     case OGF_VERTEXFORMAT_FVF_1L: case 1: { auto* v = (const vertBoned1W*)_verts_; for (u32 i = 0; i < count; ++i) pos.push_back(v[i].P); } break;
@@ -1444,7 +1445,109 @@ static void vk_ComputeSynthBeamsBoned(u32 dwVertType, const void* _verts_, u32 c
     case OGF_VERTEXFORMAT_FVF_4L: case 4: { auto* v = (const vertBoned4W*)_verts_; for (u32 i = 0; i < count; ++i) pos.push_back(v[i].P); } break;
     default: return;
     }
+}
+
+// A carrier can start inside the housing, off the optical centre.
+// Prefer a closed, nearly circular triangle fan facing along the beam.
+// The inscribed disc stays inside the rim. Keep the axis exit otherwise.
+static void FitAperture(vkSynthBeam& beam, const xr_vector<Fvector>& pos,
+                        const xr_vector<u16>& indices, bool additive)
+{
+    struct Ring { u32 count=0; float inner=FLT_MAX, outer=0.f, arc=0.f; };
+    xr_vector<Ring> rings(pos.size());
+    for (size_t i=0;i+2<indices.size();i+=3) {
+        for (u32 j=0;j<3;++j) {
+            const u16 c=indices[i+j], a=indices[i+(j+1)%3], b=indices[i+(j+2)%3];
+            if (c>=pos.size() || a>=pos.size() || b>=pos.size()) continue;
+            Fvector x,y,z;
+            x.sub(pos[a],pos[c]); y.sub(pos[b],pos[c]);
+            x.mad(beam.dir,-x.dotproduct(beam.dir));
+            y.mad(beam.dir,-y.dotproduct(beam.dir));
+            z.crossproduct(x,y);
+            const float cross = z.dotproduct(beam.dir);
+            const float edge = x.distance_to(y);
+            if (edge <= EPS || cross == 0.f) continue;
+            Ring& r = rings[c];
+            r.arc += atan2f(cross,x.dotproduct(y));
+            r.inner = std::min(r.inner,fabsf(cross)/edge);
+            r.outer = std::max(r.outer,x.magnitude());
+            ++r.count;
+        }
+    }
+    float bound = fabsf(beam.apexR), best = bound;
+    for (u32 i=0;i<pos.size();++i) {
+        const Ring& r = rings[i];
+        // Reject fans less circular than the coarsest accepted rim:
+        // a regular hexagon, with inradius R*cos(pi/6).
+        if (r.count<6 || fabsf(fabsf(r.arc)-2.f*PI)>EPS_L ||
+            r.inner < r.outer*cosf(PI/6.f) || r.outer>bound) continue;
+        Fvector offset; offset.sub(pos[i],beam.apex);
+        const float t = offset.dotproduct(beam.dir);
+        // Nothing ahead of the fan: the glass it starts from may lie just behind it.
+        if (t<(beam.exitDistance>0.f ? beam.exitDistance : -r.outer) || t>beam.len) continue;
+        offset.mad(beam.dir,-t);
+        const float miss = offset.magnitude();
+        if (miss+r.outer>bound || miss>=best) continue;
+        best=miss;
+        beam.aperture=pos[i];
+        beam.apexR=bound=r.inner;
+        beam.selfLit=additive;
+    }
+}
+
+// Inline siblings share the bind pose. Exclude the carrier itself and other
+// lightplanes. A crossing on an additive face already has its own emission.
+void LocateApertures(const xr_vector<vkRender_Visual*>& children)
+{
+    xr_vector<Fvector> pos;
+    for (auto* carrier : children) {
+        if (!carrier || !carrier->m_SynthBeams.count) continue;
+        for (auto* child : children) {
+            if (!child || child->m_bLitBlend) continue;
+            const vkSkinCPUData* mesh = nullptr;
+            if (auto* st = dynamic_cast<vkSkeletonX_ST*>(child)) mesh = st->wmCPU.get();
+            if (auto* pm = dynamic_cast<vkSkeletonX_PM*>(child)) mesh = pm->wmCPU.get();
+            if (!mesh) continue;
+            SkinPositions(mesh->links, mesh->verts.data(), mesh->vertCount, pos);
+            const auto& idx = mesh->indices;
+            for (u32 i = 0; i + 2 < idx.size(); i += 3) {
+                if (idx[i] >= pos.size() || idx[i+1] >= pos.size() || idx[i+2] >= pos.size()) continue;
+                Fvector tri[] = { pos[idx[i]], pos[idx[i+1]], pos[idx[i+2]] };
+                for (u32 j = 0; j < carrier->m_SynthBeams.count; ++j) {
+                    auto& beam = carrier->m_SynthBeams.b[j];
+                    float u, v, t;
+                    if (!CDB::TestRayTri(beam.apex, beam.dir, tri, u, v, t, false) || t <= 0.f ||
+                        t > beam.len || (beam.exitDistance > 0.f && t <= beam.exitDistance)) continue;
+                    beam.exitDistance = t;
+                    beam.aperture.mad(beam.apex,beam.dir,t);
+                    beam.selfLit = child->m_bEmissiveAdd;
+                }
+            }
+            for (u32 j=0;j<carrier->m_SynthBeams.count;++j)
+                FitAperture(carrier->m_SynthBeams.b[j],pos,idx,child->m_bEmissiveAdd);
+        }
+    }
+}
+
+static void vk_ComputeSynthBeamsBoned(u32 dwVertType, const void* _verts_, u32 count,
+                                      const u16* idx, u32 idxCount,
+                                      vkSynthBeams& out, const char* dbgName)
+{
+    xr_vector<Fvector> pos;
+    SkinPositions(dwVertType, _verts_, count, pos);
     vk_ComputeSynthBeams(pos, idx, idxCount, out, dbgName);
+}
+
+bool vk_SkinNrmOldOrder()
+{
+    static const bool old = [] {
+        const char* e = getenv("XROS_SKIN_NRM_OLD");
+        const bool on = e && e[0] == '1';
+        if (on)
+            Msg("! [VK Skinned] XROS_SKIN_NRM_OLD=1: skinned normals packed in the OLD (z,y,x) order");
+        return on;
+    }();
+    return old;
 }
 
 static void vkUploadConvertedVertices(VK_Render_Mesh& mesh, void* dst, u32 vStride, u32 vertCount)
@@ -1460,6 +1563,50 @@ static void vkUploadConvertedVertices(VK_Render_Mesh& mesh, void* dst, u32 vStri
     mesh.p_rm_Vertices->Upload(dst, vertCount * vStride);
     mesh.vStride = vStride;
     mesh.vAddr   = mesh.p_rm_Vertices->GetDeviceAddress();
+}
+
+// Optional immutable material library, keyed by the original 1W vertex stream.
+// The count is checked independently so stale entries cannot overrun the VB.
+namespace
+{
+    struct SurfaceRecord
+    {
+        SkinSurface surface;
+        u32 count;
+        xr_vector<u32> masks;
+    };
+
+    const SurfaceRecord* FindSkinSurface(const void* vertices, u32 count)
+    {
+        static const auto records = [] {
+            std::unordered_map<u32, SurfaceRecord> result;
+            IReader* f = FS.r_open("$game_meshes$", "skin_surfaces.bin");
+            if (!f) return result;
+            if (f->elapsed() >= 4 && f->r_u32() == 0x31534653u)
+            {
+                while (f->elapsed() >= 8 + sizeof(SkinSurface))
+                {
+                    const u32 key = f->r_u32();
+                    SurfaceRecord rec{};
+                    rec.count = f->r_u32();
+                    f->r(&rec.surface, sizeof(rec.surface));
+                    if (rec.surface.kind < 1 || rec.surface.kind > 3 || !rec.count) break;
+                    if (rec.surface.kind > 1)
+                    {
+                        if (rec.count > u32(f->elapsed()) / 8) break;
+                        rec.masks.resize(2 * rec.count);
+                        f->r(rec.masks.data(), rec.count * 8);
+                    }
+                    result.emplace(key, std::move(rec));
+                }
+            }
+            FS.r_close(f);
+            return result;
+        }();
+        if (records.empty()) return nullptr;
+        auto it = records.find(crc32(vertices, count * sizeof(vertBoned1W)));
+        return it != records.end() && it->second.count == count ? &it->second : nullptr;
+    }
 }
 
 // Convert vertBoned* -> vertHW_* and upload. renderMode uses the vkSkeletonX_ST enum
@@ -1483,6 +1630,18 @@ static void vkLoadSkinnedVertices(VK_Render_Mesh& mesh, u16 renderMode, void* _v
             Fvector2 uv; uv.set(src->u, src->v);
             dst[i].set(src->P, src->N, src->T, src->B, uv, src->matrix);
             src++;
+        }
+        if (const auto* record = FindSkinSurface(_verts_, dwVertCount))
+        {
+            mesh.surface = record->surface;
+            // 1W stores its sole index in N.a. The material constructs its
+            // tangent frame from derivatives, leaving these two UNORMs free.
+            if (!record->masks.empty())
+                for (u32 i = 0; i < dwVertCount; ++i)
+                {
+                    dst[i]._T = record->masks[2*i];
+                    dst[i]._B = record->masks[2*i+1];
+                }
         }
         vkUploadConvertedVertices(mesh, dst, vStride, dwVertCount);
         xr_free(dst);
@@ -1588,6 +1747,11 @@ static void vk_skinned_analyse(TLeaf* leaf, u32 dwVertType, void* _verts_, u32 d
         break;
     }
 
+    if (!bids.empty() && sw_bones_cnt < 128) {
+        leaf->boneMask[0] = leaf->boneMask[1] = 0;
+        for (u16 id : bids) leaf->boneMask[id >> 6] |= 1ull << (id & 63);
+    }
+
     // DIAG (logs only on a new high-water mark): the largest bone index used by any
     // skinned leaf. A value > 85 confirms the legacy idx*3 u8 packing would have
     // overflowed (255/3) → the shoulder-spike artifact. Now stored RAW, safe to 255.
@@ -1625,35 +1789,334 @@ static std::shared_ptr<vkSkinCPUData> vk_skinned_retain_cpu(u32 dwVertType, void
     d->verts.assign((u8*)_verts_, (u8*)_verts_ + (size_t)vsize * dwVertCount);
     d->indices.assign((u16*)data->pointer(), (u16*)data->pointer() + iCount);
 
-    // Per-face bone set (deduped within the face) -> boneFaces[bone].
-    const u32 fCount = iCount / 3;
-    auto addFace = [&](u32 face, u16 bone) {
-        if (bone >= d->boneFaces.size()) d->boneFaces.resize(bone + 1);
-        auto& v = d->boneFaces[bone];
-        if (v.empty() || v.back() != face) v.push_back(face);
-    };
-    for (u32 f = 0; f < fCount; ++f) {
-        u16 fb[12]; u32 nb = 0;
-        for (u32 k = 0; k < 3; ++k) {
-            const u32 vi = d->indices[f * 3 + k];
-            if (vi >= dwVertCount) { nb = 0; break; }
-            u16 b[4]; u32 cnt = 0;
-            switch (links) {
-            case 1: { auto& v = ((vertBoned1W*)_verts_)[vi]; b[0] = (u16)v.matrix; cnt = 1; } break;
-            case 2: { auto& v = ((vertBoned2W*)_verts_)[vi]; b[0] = v.matrix0; b[1] = v.matrix1; cnt = 2; } break;
-            case 3: { auto& v = ((vertBoned3W*)_verts_)[vi]; b[0] = v.m[0]; b[1] = v.m[1]; b[2] = v.m[2]; cnt = 3; } break;
-            case 4: { auto& v = ((vertBoned4W*)_verts_)[vi]; b[0] = v.m[0]; b[1] = v.m[1]; b[2] = v.m[2]; b[3] = v.m[3]; cnt = 4; } break;
+    return d;
+}
+
+// Built on first use -- see vkSkinCPUData::boneFaces in vk_Visual.h. Works from the
+// retained copies (verts/indices), so the OGF reader is long closed by then.
+const xr_vector<xr_vector<u32>>& vkSkinCPUData::boneFaces() const
+{
+    std::call_once(m_facesOnce, [this] {
+        const void* _verts_ = verts.data();
+        const u32 dwVertCount = vertCount;
+        const u32 iCount = (u32)indices.size();
+        const vkSkinCPUData* d = this;
+        auto& outFaces = m_boneFaces;
+        // Per-face bone set (deduped within the face) -> boneFaces[bone]. Two passes:
+        // count first, then fill reserved lists instead of growing ~60 lists a face
+        // at a time. Still 5-13 ms per leaf on the Switch, hence lazy.
+        const u32 fCount = iCount / 3;
+        auto faceBones = [&](u32 f, u16 (&fb)[12]) -> u32 {
+            u32 nb = 0;
+            for (u32 k = 0; k < 3; ++k) {
+                const u32 vi = d->indices[f * 3 + k];
+                if (vi >= dwVertCount) return 0;
+                u16 b[4]; u32 cnt = 0;
+                switch (links) {
+                case 1: { auto& v = ((vertBoned1W*)_verts_)[vi]; b[0] = (u16)v.matrix; cnt = 1; } break;
+                case 2: { auto& v = ((vertBoned2W*)_verts_)[vi]; b[0] = v.matrix0; b[1] = v.matrix1; cnt = 2; } break;
+                case 3: { auto& v = ((vertBoned3W*)_verts_)[vi]; b[0] = v.m[0]; b[1] = v.m[1]; b[2] = v.m[2]; cnt = 3; } break;
+                case 4: { auto& v = ((vertBoned4W*)_verts_)[vi]; b[0] = v.m[0]; b[1] = v.m[1]; b[2] = v.m[2]; b[3] = v.m[3]; cnt = 4; } break;
+                }
+                for (u32 j = 0; j < cnt; ++j) {
+                    bool dup = false;
+                    for (u32 e = 0; e < nb; ++e) if (fb[e] == b[j]) { dup = true; break; }
+                    if (!dup && nb < 12) fb[nb++] = b[j];
+                }
             }
-            for (u32 j = 0; j < cnt; ++j) {
-                bool dup = false;
-                for (u32 e = 0; e < nb; ++e) if (fb[e] == b[j]) { dup = true; break; }
-                if (!dup && nb < 12) fb[nb++] = b[j];
+            return nb;
+        };
+        xr_vector<u32> perBone;
+        for (u32 f = 0; f < fCount; ++f) {
+            u16 fb[12];
+            const u32 nb = faceBones(f, fb);
+            for (u32 e = 0; e < nb; ++e) {
+                if (fb[e] >= perBone.size()) perBone.resize(fb[e] + 1, 0);
+                ++perBone[fb[e]];
             }
         }
-        for (u32 e = 0; e < nb; ++e)
-            addFace(f, fb[e]);
+        outFaces.resize(perBone.size());
+        for (size_t b = 0; b < perBone.size(); ++b)
+            outFaces[b].reserve(perBone[b]);
+        for (u32 f = 0; f < fCount; ++f) {
+            u16 fb[12];
+            const u32 nb = faceBones(f, fb);
+            for (u32 e = 0; e < nb; ++e)
+                outFaces[fb[e]].push_back(f);   // fb is deduped, so a face lands once per bone
+        }
+        m_facesReady.store(true, std::memory_order_release);
+    });
+    return m_boneFaces;
+}
+
+#ifdef __SWITCH__
+extern "C" u32 svcSetThreadCoreMask(u32 thread, s32 preferred_core, u32 affinity_mask); // libnx
+extern "C" u32 svcSetThreadPriority(u32 thread, u32 priority);                          // libnx
+#endif
+
+namespace
+{
+// A background worker for the skinned leaves' CPU work off the frame: one for the boneFaces tables, one for the
+// r_skin_lod_bg windows. Each job holds a reference to what it builds, so a model released meanwhile is still built (and
+// then freed) safely. Never joined: it only reads vertex copies it owns a share of, and sleeps when idle.
+struct SkinWorker
+{
+    std::mutex mx;
+    std::condition_variable cv;
+    xr_deque<std::function<void()>> queue;
+    bool started = false;
+    u32 prio = 0;   // Switch: 0 = the default; else svcSetThreadPriority (a higher number = a lower priority)
+    bool afterLoad = false;   // hold the jobs while the load screen is up
+
+    void loop()
+    {
+#ifdef __SWITCH__
+        // core 2: a new pthread otherwise lands on core 0, the main thread's
+        svcSetThreadCoreMask(0xFFFF8000u /*CUR_THREAD_HANDLE*/, 2, 1u << 2);
+        if (prio)
+            svcSetThreadPriority(0xFFFF8000u, prio);
+#endif
+        for (;;)
+        {
+            std::function<void()> job;
+            {
+                std::unique_lock<std::mutex> l(mx);
+                cv.wait(l, [&] { return !queue.empty(); });
+                job = std::move(queue.front());
+                queue.pop_front();
+            }
+            while (afterLoad && load_screen_renderer.b_registered)
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            job();
+        }
     }
-    return d;
+    void push(std::function<void()>&& job)
+    {
+        {
+            std::lock_guard<std::mutex> g(mx);
+            queue.push_back(std::move(job));
+            if (!started)
+            {
+                started = true;
+                std::thread([this] { loop(); }).detach();
+            }
+        }
+        cv.notify_one();
+    }
+};
+
+SkinWorker& skin_worker()
+{
+    static SkinWorker* w = new SkinWorker(); // leaked on purpose: no join at exit
+    return *w;
+}
+// 09-10 v303: the windows of a level's models are seconds of work on core 2, and beside a level load they slowed it down:
+// [npc prewarm] 683 -> 2565 ms, st_client_synchronising +2 s. Not a matter of the core: v304 at the lowest priority still
+// 2162 ms (the reads on core 2 slow the main thread on core 0 too, see fs_load_prefetch). So they wait the load out, and
+// the windows go live a moment after it; low priority still, under the prefetch reads of a spawn mid-game.
+SkinWorker& skin_lod_worker()
+{
+    static SkinWorker* w = [] {
+        SkinWorker* s = new SkinWorker();
+        s->prio = 0x3B;
+        s->afterLoad = true;
+        return s;
+    }();
+    return *w;
+}
+} // namespace
+
+void vkSkinCPUData::RequestFaces(const std::shared_ptr<vkSkinCPUData>& d)
+{
+    if (!d || d->facesReady() || d->m_facesQueued.exchange(true))
+        return;
+    skin_worker().push([d] { d->boneFaces(); });
+}
+
+extern float ps_r_skin_st_lod;
+// Models whose skinned leaves get the r_skin_st_lod windows: NPCs, corpses and mutants. Leaf names are
+// "<model path>:<n>" (vkFVisual::Load of the hierarchy), so the model's folder is at the front.
+static bool vk_skin_lod_wanted(const char* name)
+{
+    if (!name)
+        return false;
+    const u8 traits = VK::NameTraits::OfModel(name);
+    const bool want = !(traits & VK::NameTraits::ModelHud) && (traits & VK::NameTraits::ModelCharacter);
+    static int s_said[2] = {0, 0};   // the first few decisions, to see the filter read the names it was written for
+    if (s_said[want] < 8) {
+        ++s_said[want];
+        Msg("[VK SkinLOD] %s '%s'", want ? "build" : "skip", name);
+    }
+    return want;
+}
+
+static std::shared_ptr<vkSkinLodWin> vk_skin_lod_request(const char* name, const std::shared_ptr<vkSkinCPUData>& cpu, u32 off0, u32 n,
+                                                         const shared_str& dbg);   // below, with the r_skin_lod_bg builder
+
+namespace {
+// Self-lit OGF leaves use the colour block of a BC1/2/3 texture.
+// Decode only the triangle samples, not a second full texture.
+struct EmissionTexture {
+    IReader* file = nullptr;
+    u32 w = 0, h = 0, stride = 0;
+    ~EmissionTexture() { if (file) FS.r_close(file); }
+    bool open(const char* name) {
+        if (!name || !*name) return false;
+        string_path path;
+        xr_sprintf(path, "%s.dds", name);
+        string_path full; FS.update_path(full, "$game_textures$", path);
+        file = FS.r_open(full);
+        if (!file || file->length() < 128) return false;
+        const auto* words = static_cast<const u32*>(file->pointer());
+        if (words[0] != 0x20534444) return false;
+        h = words[3]; w = words[4];
+        switch (words[21]) {
+        case 0: if (words[22] != 32) return false; stride = 4; break;
+        case 0x31545844: stride = 8; break;
+        case 0x33545844: case 0x35545844: stride = 16; break;
+        default: return false;
+        }
+        if (stride == 4) return w && h && w <= 16384 && h <= 16384 && 128ull+u64(w)*h*4<=file->length();
+        return w && h && w <= 16384 && h <= 16384 &&
+            128ull + u64((w+3)/4) * ((h+3)/4) * stride <= file->length();
+    }
+    Fvector sample(float u, float v) const {
+        const u32 x = u32((u - floorf(u))*w) % w, y = u32((v-floorf(v))*h) % h;
+        if (stride==4) {
+            const auto* rgba=static_cast<const u8*>(file->pointer())+128+(y*w+x)*4;
+            return Fvector{rgba[2]/255.f,rgba[1]/255.f,rgba[0]/255.f};
+        }
+        const auto* block = static_cast<const u8*>(file->pointer()) + 128 +
+            ((y/4)*((w+3)/4)+x/4)*stride + stride-8;
+        auto decode = [](u16 c) {
+            return Fvector{float(c>>11)/31, float((c>>5)&63)/63, float(c&31)/31};
+        };
+        u16 c[2]; memcpy(c,block,4);
+        const int k = (block[4+y%4] >> (2*(x%4))) & 3;
+        if (k<2) return decode(c[k]);
+        bool punch = stride==8 && c[0]<=c[1];
+        if (punch && k==3) return Fvector{0,0,0};
+        Fvector col;
+        col.lerp(decode(c[0]),decode(c[1]),punch ? 0.5f : float(k-1)/3.f);
+        return col;
+    }
+};
+
+template<class Vertex>
+static void MeasureIslands(vkFVisual& child, bool flame, const Vertex* vertices, u32 vertexCount, const u16* idx, size_t indexCount);
+
+static void ExtractEmitters(vkFVisual& child, const vkSkinCPUData* cpu, u32 first = 0, u32 count = 0)
+{
+    const bool flame = child.m_mesh.surface.kind == 1 && child.m_mesh.surface.profile == 7;
+    if (!cpu || cpu->links != 1 || (!flame && !child.m_bEmissiveAdd && !child.m_bLitBlend)) return;
+    if (!count) count = u32(cpu->indices.size());
+    if (!count || first > cpu->indices.size() || count > cpu->indices.size() - first) return;
+    // Some fixtures use the light-plane material for a real diffuser.
+    // A sheet or a fan has no enclosed volume about its centroid.
+    if (child.m_bLitBlend || child.m_bEmissiveAdd) {
+        const auto* verts = reinterpret_cast<const vertBoned1W*>(cpu->verts.data());
+        const auto* ids = cpu->indices.data() + first;
+        Fvector centre{0,0,0};
+        float area = 0.f;
+        for (u32 j=0; j<count; ++j) if (ids[j] >= cpu->vertCount) return;
+        for (size_t i=0; i+2<count; i+=3) {
+            const auto& a = verts[ids[i]].P;
+            Fvector ab, ac, n;
+            ab.sub(verts[ids[i+1]].P,a); ac.sub(verts[ids[i+2]].P,a);
+            n.crossproduct(ab,ac);
+            const float w = n.magnitude()*0.5f;
+            area += w;
+            for (int k=0;k<3;++k) centre.mad(verts[ids[i+k]].P,w/3.f);
+        }
+        if (area > 0.f) {
+            centre.div(area);
+            float omega = 0.f;
+            for (size_t i=0; i+2<count; i+=3) {
+                Fvector a,b,c,n;
+                a.sub(verts[ids[i]].P,centre);
+                b.sub(verts[ids[i+1]].P,centre);
+                c.sub(verts[ids[i+2]].P,centre);
+                n.crossproduct(b,c);
+                float x=a.magnitude(), y=b.magnitude(), z=c.magnitude();
+                const float det = a.dotproduct(n);
+                if (_abs(det) > EPS_S*x*y*z)
+                    omega += 2.f*atan2f(det,x*y*z+a.dotproduct(b)*z+c.dotproduct(b)*x+a.dotproduct(c)*y);
+            }
+            if (!child.m_bLitBlend || _abs(omega) > 2.f*PI) {
+                child.bulbCenter = centre;
+                child.bulbArea = area;
+            }
+        }
+        if (child.m_bLitBlend) return;
+    }
+    // Wallmark storage also holds replacement triangles for coarser windows.
+    MeasureIslands(child, flame, reinterpret_cast<const vertBoned1W*>(cpu->verts.data()), cpu->vertCount,
+        cpu->indices.data() + first, count);
+}
+
+template<class Vertex>
+static void MeasureIslands(vkFVisual& child, bool flame, const Vertex* vertices, u32 vertexCount, const u16* idx, size_t indexCount)
+{
+    EmissionTexture tex;
+    if (!flame && (!child.m_pWorldMaterial || !tex.open(child.m_pWorldMaterial->name.c_str()))) return;
+    xr_vector<u32> group(vertexCount);
+    xr_map<std::pair<u32, u64>, u32> welded;
+    for (u32 j = 0; j < vertexCount; ++j) {
+        const auto& vertex = vertices[j];
+        group[j] = flame ? 0 : welded.emplace(
+            std::make_pair(u32(vertex.matrix), vkEmitterPositionKey(vertex.P)), j).first->second;
+    }
+    auto root = [&](u32 j) { while (group[j]!=j) j=group[j]; return j; };
+    for (size_t i = 0; i < indexCount; ++i) if (idx[i] >= group.size()) return;
+    for (size_t j=0;j+2<indexCount;j+=3) {
+        group[root(idx[j+1])] = root(idx[j]);
+        group[root(idx[j+2])] = root(idx[j]);
+    }
+    struct Sum { Fvector center{0,0,0}, color{0,0,0}, face{0,0,0}; float area=0; };
+    xr_vector<Sum> sums(group.size());
+    for (size_t j=0;j+2<indexCount;j+=3) {
+        auto& a=vertices[idx[j]]; auto& b=vertices[idx[j+1]]; auto& c=vertices[idx[j+2]];
+        Fvector ab,ac,n;
+        ab.sub(b.P,a.P); ac.sub(c.P,a.P); n.crossproduct(ab,ac);
+        float area = n.magnitude()*0.5f;
+        auto& sum = sums[root(idx[j])];
+        sum.area += area;
+        if (!flame) sum.face.add(n);
+        for (u32 k=0;k<3;++k) sum.center.mad(vertices[idx[j+k]].P, area/3.f);
+        if (!flame) sum.color.mad(tex.sample((a.u+b.u+c.u)/3,(a.v+b.v+c.v)/3),area);
+    }
+    // Require axial projection to dominate transverse slope on every facet.
+    if (!flame) for (size_t j=0; j+2<indexCount; j+=3) {
+        auto& face = sums[root(idx[j])].face;
+        Fvector ab, ac, n;
+        ab.sub(vertices[idx[j+1]].P, vertices[idx[j]].P);
+        ac.sub(vertices[idx[j+2]].P, vertices[idx[j]].P);
+        n.crossproduct(ab, ac);
+        const float axial = n.dotproduct(face);
+        if (n.square_magnitude() > 0.f && (axial <= 0.f ||
+            2.f * axial * axial <= n.square_magnitude() * face.square_magnitude())) face.set(0,0,0);
+    }
+    auto sources = std::make_shared<xr_vector<SkinEmitter>>();
+    for (auto& sum : sums) {
+        if (!(sum.area>0)) continue;
+        sum.center.div(sum.area);
+        // Mean isotropic intensity of a closed diffuse surface: integral(L dA)/4.
+        // The additive
+        // material emits 2*texture per unit projected area (Lambertian).
+        // A candle flame has about 1e4 cd/m2. A 60 W bulb (64 cd) is 0.26 here,
+        // the authored RGB 0.9 at 7 m, so one unit is about 246 cd.
+        if (flame) sum.color.set(2.4f,0.49f,0.045f).mul(1e4f/246.f/0.865f * sum.area*0.25f);
+        else sum.color.mul(2.f);
+        if (sum.color.square_magnitude()>0)
+            sources->push_back({sum.center,sum.color,sqrtf(sum.area/PI),flame,sum.face});
+    }
+    if (!sources->empty()) child.emitters = sources;
+}
+}
+
+void vkFVisual::MeasureEmission(const xr_vector<EmitterVertex>& vertices, const xr_vector<u16>& indices)
+{
+    if (!indices.empty()) MeasureIslands(*this, false, vertices.data(), u32(vertices.size()), indices.data(), indices.size());
 }
 
 void vkSkeletonX_ST::Load(const char* name, IReader* data, u32 flags)
@@ -1663,15 +2126,32 @@ void vkSkeletonX_ST::Load(const char* name, IReader* data, u32 flags)
     u32 dwVertCount = data->r_u32();
     void* _verts_   = data->pointer();
 
-    vk_skinned_analyse(this, dwVertType, _verts_, dwVertCount);
+    {
+        LoadProf::Scope _lp("skin.analyse");
+        vk_skinned_analyse(this, dwVertType, _verts_, dwVertCount);
+    }
 
     data->seek(0);
-    vkFVisual::Load(name, data, flags | VLOAD_NOVERTICES);   // indices only
+    // for AppendIndexLods, called from inside vkFVisual::Load -- characters only: weapons, artefacts and scopes paid
+    // 15-38 ms each the first time one spawned mid-game (07-10 v187 [spawn prof] skin.st_lod) for windows that never
+    // matter (a handful on screen, small, the HUD ones always at arm's length)
+    m_lodVerts = (ps_r_skin_st_lod > 0.f && vk_skin_lod_wanted(name)) ? _verts_ : nullptr;
+    m_lodVertType = dwVertType;
+    m_lodVertCount = dwVertCount;
+    vkFVisual::Load(name, data, flags | VLOAD_NOVERTICES);   // indices only (+ the LOD windows)
+    m_lodVerts = nullptr;
 
     m_mesh.vBase = 0;
     m_mesh.vCount = dwVertCount;
-    _Load_hw_VK(_verts_, dwVertType, dwVertCount);
-    wmCPU = vk_skinned_retain_cpu(dwVertType, _verts_, dwVertCount, data);
+    {
+        LoadProf::Scope _lp("skin.vertices");
+        _Load_hw_VK(_verts_, dwVertType, dwVertCount);
+    }
+    {
+        LoadProf::Scope _lp("skin.cpu_copy");
+        wmCPU = vk_skinned_retain_cpu(dwVertType, _verts_, dwVertCount, data);
+        ExtractEmitters(*this, wmCPU.get());
+    }
     // Lightplanes fan on a skinned leaf (headlights on physics vehicles,
     // searchlights, weapon torches) → synthesize the real beam cones (the
     // wallmark CPU copy supplies the triangle list for fan clustering).
@@ -1680,12 +2160,336 @@ void vkSkeletonX_ST::Load(const char* name, IReader* data, u32 flags)
                                   wmCPU ? wmCPU->indices.data() : nullptr,
                                   wmCPU ? (u32)wmCPU->indices.size() : 0,
                                   m_SynthBeams, dbg_name.c_str());
+    // no r_skin_st_lod windows (weapons, artefacts, devices; or r_skin_st_lod 0): the background-built ones (vkSkinLodWin)
+    if (st_lod_count < 2)
+        skinLod = vk_skin_lod_request(name, wmCPU, 0, m_mesh.iCount, dbg_name);
 }
 void vkSkeletonX_ST::_Load_hw_VK(void* verts, u32 /*vertType*/, u32 vertCount) { vkLoadSkinnedVertices(m_mesh, RenderMode, verts, vertCount, "SKL-ST"); }
 void vkSkeletonX_ST::Copy(vkRender_Visual* from)
 {
     vkFVisual::Copy(from);
-    if (auto* s = dynamic_cast<vkSkeletonX_ST*>(from)) { RenderMode = s->RenderMode; BonesUsed = s->BonesUsed; RMS_bonecount = s->RMS_bonecount; wmCPU = s->wmCPU; }
+    if (auto* s = dynamic_cast<vkSkeletonX_ST*>(from))
+    {
+        RenderMode = s->RenderMode; BonesUsed = s->BonesUsed; boneMask[0] = s->boneMask[0]; boneMask[1] = s->boneMask[1]; RMS_bonecount = s->RMS_bonecount; wmCPU = s->wmCPU;
+        st_lod_count = s->st_lod_count;   // same index buffer (vkFVisual::Copy), same windows in it
+        skinLod = s->skinLod;
+        for (u32 i = 0; i < 4; ++i) { st_lod_off[i] = s->st_lod_off[i]; st_lod_cnt[i] = s->st_lod_cnt[i]; }
+    }
+}
+
+// ⚠13-10 (the owner: "a black triangle sticks out of the TOZ-34 during the reload", "the NPCs shine like liquid
+// terminators"): the windows were simplified on the bind-pose positions ALONE, with permissive collapses across every
+// seam. So (1) a vertex of one bone's part could collapse into another bone's -- a cartridge's corner welded to the
+// barrel, and when the reload moves the cartridge the triangle between them stretches out of the gun (the HUD draws
+// window 1 at arm's length, r_skin_hud_lod); (2) a collapse across a normal seam left triangles joining vertices whose
+// normals disagree, and the light smeared over the body like over liquid metal. Now every vertex on the border between
+// two bones' parts is locked (a vertex's bone = its heaviest), and the normal is an attribute of the error metric.
+namespace
+{
+struct SkinSimplifyIn
+{
+    xr_vector<Fvector> pos, nrm;
+    xr_vector<u8> lock; // meshopt_SimplifyVertex_Lock (1): also what simplifySloppy reads as "do not move"
+};
+u16 skin_main_bone(const vertBoned1W& v) { return u16(v.matrix); }
+u16 skin_main_bone(const vertBoned2W& v) { return v.w > .5f ? v.matrix1 : v.matrix0; } // P = lerp(P0, P1, w)
+u16 skin_main_bone(const vertBoned3W& v)
+{
+    const float w[3] = {v.w[0], v.w[1], 1.f - v.w[0] - v.w[1]};
+    return v.m[w[0] >= w[1] && w[0] >= w[2] ? 0 : w[1] >= w[2] ? 1 : 2];
+}
+u16 skin_main_bone(const vertBoned4W& v)
+{
+    const float w[4] = {v.w[0], v.w[1], v.w[2], 1.f - v.w[0] - v.w[1] - v.w[2]};
+    int best = 0;
+    for (int i = 1; i < 4; ++i)
+        if (w[i] > w[best])
+            best = i;
+    return v.m[best];
+}
+// false: not a boned vertex layout. idx: the triangles the windows are made of (they decide the borders).
+bool skin_simplify_in(SkinSimplifyIn& in, u32 links, const void* verts, u32 vc, const u32* idx, u32 n)
+{
+    xr_vector<u16> bone(vc);
+    in.pos.resize(vc);
+    in.nrm.resize(vc);
+    auto take = [&](auto* v) {
+        for (u32 i = 0; i < vc; ++i)
+        {
+            in.pos[i] = v[i].P;
+            in.nrm[i] = v[i].N;
+            bone[i] = skin_main_bone(v[i]);
+        }
+    };
+    switch (links)
+    {
+    case 1: take((const vertBoned1W*)verts); break;
+    case 2: take((const vertBoned2W*)verts); break;
+    case 3: take((const vertBoned3W*)verts); break;
+    case 4: take((const vertBoned4W*)verts); break;
+    default: return false;
+    }
+    in.lock.assign(vc, 0);
+    for (u32 t = 0; t + 2 < n; t += 3)
+    {
+        const u32 a = idx[t], b = idx[t + 1], c = idx[t + 2];
+        if (bone[a] != bone[b] || bone[b] != bone[c])
+            in.lock[a] = in.lock[b] = in.lock[c] = 1;
+    }
+    // a seam (another UV / normal at the same point) is one point to the simplifier: one lock for all its vertices
+    struct PosKey
+    {
+        u32 x, y, z;
+        bool operator==(const PosKey& o) const { return x == o.x && y == o.y && z == o.z; }
+    };
+    struct PosHash
+    {
+        size_t operator()(const PosKey& k) const { return size_t(k.x * 73856093u ^ k.y * 19349663u ^ k.z * 83492791u); }
+    };
+    auto key = [&](u32 i) {
+        PosKey k;
+        memcpy(&k.x, &in.pos[i].x, 4);
+        memcpy(&k.y, &in.pos[i].y, 4);
+        memcpy(&k.z, &in.pos[i].z, 4);
+        return k;
+    };
+    xr_unordered_map<PosKey, u8, PosHash> at;
+    at.reserve(vc);
+    for (u32 i = 0; i < vc; ++i)
+        at[key(i)] |= in.lock[i];
+    for (u32 i = 0; i < vc; ++i)
+        in.lock[i] = at[key(i)];
+    return true;
+}
+constexpr float kSkinNrmWeight[3] = {.5f, .5f, .5f};
+size_t skin_simplify(u32* dst, const u32* src, u32 n, const SkinSimplifyIn& in, size_t target, float error, float* err)
+{
+    return meshopt_simplifyWithAttributes(dst, src, n, &in.pos[0].x, in.pos.size(), sizeof(Fvector), &in.nrm[0].x, sizeof(Fvector), kSkinNrmWeight,
+                                          3, in.lock.data(), target, error, meshopt_SimplifyLockBorder | meshopt_SimplifyPermissive, err);
+}
+} // namespace
+
+// See vkSkeletonX_ST::st_lod_count. Simplified from the full index list each time (not from the previous window), on the
+// bind-pose positions with the normals, the bones' borders locked (above) -- at the ranges these windows are drawn a
+// joint's crease is a few pixels. Leaves under 300 triangles keep none (nothing to win); a window that saves under 20 % over the
+// previous one ends the chain (the error limit stopped the simplifier).
+extern float ps_r_skin_st_lod;
+void vkSkeletonX_ST::AppendIndexLods(xr_vector<u16>& indices)
+{
+    st_lod_count = 1;
+    const u32 n = (u32)indices.size();
+    // 09-10 diag: since v188 no ST leaf gets windows (census "0 with built windows", v186 had 18/28) -- say why.
+    static int s_said = 0;
+    auto why = [&](const char* r, float a = 0.f, float b = 0.f) {
+        if (m_lodVerts && s_said < 24) { ++s_said; Msg("[VK SkinLOD] '%s' %u tris: no windows -- %s (%.0f %.0f)", dbg_name.c_str(), n / 3, r, a, b); }
+    };
+    if (ps_r_skin_st_lod <= 0.f || !m_lodVerts || n < 3 * 300 || n % 3)
+        return why(n < 3 * 300 ? "under 300 tris" : "cvar/odd count");
+    LoadProf::Scope _lp("skin.st_lod");
+    u32 links = 0;
+    switch (m_lodVertType)
+    {
+    case OGF_VERTEXFORMAT_FVF_1L: case 1: links = 1; break;
+    case OGF_VERTEXFORMAT_FVF_2L: case 2: links = 2; break;
+    case OGF_VERTEXFORMAT_FVF_3L: case 3: links = 3; break;
+    case OGF_VERTEXFORMAT_FVF_4L: case 4: links = 4; break;
+    default: return why("vertex type", (float)m_lodVertType);
+    }
+    for (u16 i : indices)
+        if (i >= m_lodVertCount)
+            return why("index past the vertices", (float)i, (float)m_lodVertCount);   // a broken OGF: leave it alone
+
+    const xr_vector<u32> src(indices.begin(), indices.end());
+    SkinSimplifyIn in;
+    skin_simplify_in(in, links, m_lodVerts, m_lodVertCount, src.data(), n);
+    xr_vector<u32> dst(n);
+    static constexpr float kRatio[3] = {.5f, .25f, .12f};
+    static constexpr float kError[3] = {.02f, .05f, .10f};   // of the leaf's extent
+    st_lod_off[0] = 0;
+    st_lod_cnt[0] = n;
+    u32 prev = n;
+    for (u32 k = 0; k < 3; ++k)
+    {
+        const size_t target = size_t(float(n / 3) * kRatio[k]) * 3;
+        float err = 0.f;
+        // 09-10: an X-Ray skinned leaf splits ~3 vertices per position (normals/UV/bone weights: npc_provodnik 5012
+        // verts on 1579 positions), so nearly every vertex is an attribute seam and the default simplifier, which only
+        // collapses ALONG seams, stopped at once: 6200 -> 6190 tris at the 2 % error. That is why no ST leaf had a
+        // window since v188. Permissive collapses across seams (a UV may stretch there -- these windows start at
+        // r_skin_st_lod metres, on a 720p screen).
+        const size_t got = skin_simplify(dst.data(), src.data(), n, in, target, kError[k], &err);
+        if (!got || float(got) > .8f * float(prev)) {
+            if (k == 0) why("simplifier kept > 80 %", float(got / 3), err * 1000.f);
+            break;
+        }
+        st_lod_off[st_lod_count] = (u32)indices.size();
+        st_lod_cnt[st_lod_count] = (u32)got;
+        for (size_t i = 0; i < got; ++i)
+            indices.push_back(u16(dst[i]));
+        prev = (u32)got;
+        ++st_lod_count;
+    }
+    if (st_lod_count > 1 && s_said < 24) {
+        ++s_said;
+        Msg("[VK SkinLOD] '%s' windows: %u -> %u / %u / %u tris", dbg_name.c_str(), n / 3, st_lod_cnt[1] / 3,
+            st_lod_count > 2 ? st_lod_cnt[2] / 3 : 0u, st_lod_count > 3 ? st_lod_cnt[3] / 3 : 0u);
+    }
+}
+
+// ---------------------------------------------------------------------------- r_skin_lod_bg: LOD windows built in the background
+// See vkSkinLodWin (vk_Visual.h). Same simplifier, ratios and error limits as the ST windows above, from the full detail
+// the skinned passes draw near (PM: OGF window 0), on the skin worker: a new model must not pay it in the spawn
+// frame. Finished windows wait in s_lodDone until the extract side publishes them (vkSkinLodWin_Publish).
+extern float ps_r_skin_lod_bg;
+extern int   ps_r_skin_hud_lod;   // r_skin_hud_lod (vk_console_min.cpp): > 0 = the HUD models get windows too
+namespace
+{
+std::mutex                                   s_lodDoneMx;
+xr_vector<std::shared_ptr<vkSkinLodWin>>     s_lodDone;
+std::atomic<u32>                             s_lodDoneN{0};
+std::atomic<int>                             s_lodSaid{0};   // the first few leaves into the log
+
+void vk_skin_lod_build(const std::shared_ptr<vkSkinLodWin>& w, const std::shared_ptr<vkSkinCPUData>& cpu, u32 off0, u32 n,
+                     const xr_string& name)   // not a shared_str: its refcount is not atomic
+{
+    auto say = [&](const char* fmt, auto... a) {
+        if (s_lodSaid.fetch_add(1) < 48) Msg(fmt, name.c_str(), n / 3, a...);
+    };
+    const u32 vc = cpu->vertCount;
+    xr_vector<u32> src(n);
+    for (u32 i = 0; i < n; ++i)
+    {
+        src[i] = cpu->indices[off0 + i];
+        if (src[i] >= vc)
+            return say("[VK SkinLOD] bg '%s' %u tris: no windows -- index %u past %u vertices", src[i], vc);
+    }
+    SkinSimplifyIn in;
+    if (!skin_simplify_in(in, cpu->links, cpu->verts.data(), vc, src.data(), n))
+        return say("[VK SkinLOD] bg '%s' %u tris: no windows -- %u links", cpu->links);
+    CTimer t;
+    t.Start();
+    xr_vector<u32> dst(n);
+    xr_vector<u16> out;
+    // 10-10: a weapon goes two windows deeper (6%, 3%). The guns in NPC hands are the skinned triangles of a firefight
+    // (user_fight3_v320: w.skinned 1.1 -> 3.25 units, a winchester1300 at 5 m 111k triangles in full, an ak101 ~45k), and
+    // on the handheld screen a rifle 5 m away is ~100 px long, 15 m away a few dozen.
+    static constexpr float kRatio[5] = {.5f, .25f, .12f, .06f, .03f};
+    static constexpr float kError[5] = {.02f, .05f, .10f, .20f, .35f};   // of the leaf's extent
+    const u32 levels = w->weapon ? 5u : 3u;
+    w->off[0] = 0;
+    w->cnt[0] = n;
+    u32 prev = n, count = 1;
+    for (u32 k = 0; k < levels; ++k)
+    {
+        const size_t target = size_t(float(n / 3) * kRatio[k]) * 3;
+        float err = 0.f;
+        // Permissive: an X-Ray skinned leaf is nearly all attribute seams (see vkSkeletonX_ST::AppendIndexLods)
+        size_t got = skin_simplify(dst.data(), src.data(), n, in, target, kError[k], &err);
+        // 10-10: a weapon's deep windows (12% and below) where the seams stop the simplifier -- an ak74 leaf ended at 12%, a
+        // sig552 at 8%: the sloppy one, which welds across them. A gun 5+ m away is a few dozen pixels on the handheld screen
+        // (the user: "I can hardly see it anyway").
+        if (w->weapon && k >= 2 && (!got || float(got) > .8f * float(prev)))
+            got = meshopt_simplifySloppy(dst.data(), src.data(), n, &in.pos[0].x, vc, sizeof(Fvector), in.lock.data(), target, 1.f, &err);
+        if (!got || float(got) > .8f * float(prev))
+        {
+            if (k == 0)
+                say("[VK SkinLOD] bg '%s' %u tris: no windows -- simplifier kept %u (err %.0f)", u32(got / 3), err * 1000.f);
+            break;
+        }
+        w->off[count] = (u32)out.size();
+        w->cnt[count] = (u32)got;
+        for (size_t i = 0; i < got; ++i)
+            out.push_back(u16(dst[i]));
+        prev = (u32)got;
+        ++count;
+    }
+    if (count < 2)
+        return;
+    // the index buffer is made by vkSkinLodWin_Publish: not on this low-priority thread, which must not hold the upload
+    // lock the main thread flushes under while the prefetch thread runs ahead of it on core 2
+    w->pending = std::move(out);
+    w->count = count;
+    say("[VK SkinLOD] bg '%s' windows: %u -> %u / %u / %u / %u / %u tris (%.1f ms)", w->cnt[1] / 3, count > 2 ? w->cnt[2] / 3 : 0u,
+        count > 3 ? w->cnt[3] / 3 : 0u, count > 4 ? w->cnt[4] / 3 : 0u, count > 5 ? w->cnt[5] / 3 : 0u, t.GetElapsed_sec() * 1000.f);
+    std::lock_guard<std::mutex> g(s_lodDoneMx);
+    s_lodDone.push_back(w);
+    s_lodDoneN.store((u32)s_lodDone.size(), std::memory_order_release);
+}
+} // namespace
+
+// The r_skin_lod_bg request of a leaf (vkSkinLodWin): any non-HUD leaf, 300+ triangles in [off0, off0 + n) of the
+// retained indices (fewer: nothing to win). The HUD models only while r_skin_hud_lod > 0 (else always at full detail).
+static std::shared_ptr<vkSkinLodWin> vk_skin_lod_request(const char* name, const std::shared_ptr<vkSkinCPUData>& cpu, u32 off0, u32 n,
+                                                         const shared_str& dbg)
+{
+    if (ps_r_skin_lod_bg <= 0.f || !cpu || n < 3 * 300 || n % 3 || size_t(off0) + n > cpu->indices.size() || !name)
+        return nullptr;
+    const u8 traits = VK::NameTraits::OfModel(name);
+    // 10-10: a HUD model too while r_skin_hud_lod > 0 -- drawn at a fixed window of these (vk_pass_skinned SkinLeafDraw)
+    const bool hud = (traits & VK::NameTraits::ModelHud) != 0;
+    if (hud && ps_r_skin_hud_lod <= 0)
+        return nullptr;
+    auto w = std::make_shared<vkSkinLodWin>();
+    w->weapon = !hud && (traits & VK::NameTraits::ModelWeapon);   // before the worker reads it
+    if (hud)
+    {
+        // held until drawn in first person (vkSkinLodWin_Kick, vk_pass_skinned SkinLeafDraw)
+        w->dcpu = cpu;
+        w->doff0 = off0;
+        w->dn = n;
+        w->dname = dbg.c_str();
+        w->kicked.store(false, std::memory_order_release);
+        return w;
+    }
+    skin_lod_worker().push([w, cpu, off0, n, nm = xr_string(dbg.c_str())] { vk_skin_lod_build(w, cpu, off0, n, nm); });
+    return w;
+}
+
+void vkSkinLodWin_Kick(const std::shared_ptr<vkSkinLodWin>& w)
+{
+    if (!w || w->kicked.load(std::memory_order_acquire) || w->kicked.exchange(true))
+        return;
+    std::shared_ptr<vkSkinCPUData> cpu = std::move(w->dcpu);
+    const u32 off0 = w->doff0, n = w->dn;
+    xr_string nm = std::move(w->dname);
+    skin_lod_worker().push([w, cpu, off0, n, nm] { vk_skin_lod_build(w, cpu, off0, n, nm); });
+}
+
+vkSkinLodWin::~vkSkinLodWin() { xr_delete(ib); }
+
+// At most kPerFrame leaves a frame: a level's models finish by the hundred, and each is a buffer to create (a new NPC
+// with a rifle is ~20 leaves).
+void vkSkinLodWin_Publish(u32 frame)
+{
+    static constexpr size_t kPerFrame = 16;
+    if (!s_lodDoneN.load(std::memory_order_acquire))
+        return;
+    xr_vector<std::shared_ptr<vkSkinLodWin>> batch;
+    {
+        std::lock_guard<std::mutex> g(s_lodDoneMx);
+        const size_t n = _min(kPerFrame, s_lodDone.size());
+        batch.assign(s_lodDone.begin(), s_lodDone.begin() + n);
+        s_lodDone.erase(s_lodDone.begin(), s_lodDone.begin() + n);
+        s_lodDoneN.store((u32)s_lodDone.size(), std::memory_order_release);
+    }
+    for (const auto& w : batch)
+    {
+        const u32 bytes = u32(w->pending.size() * sizeof(u16));
+        VK::CVulkanBuffer* ib = xr_new<VK::CVulkanBuffer>();
+        ib->Create(bytes, VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE, true);
+        if (!ib->IsValid())
+        {
+            xr_delete(ib);
+            Msg("! [VK SkinLOD] an index buffer of %u bytes failed -- that leaf keeps its own windows", bytes);
+            continue;
+        }
+        // staged into the open upload batch, which this frame flushes before its submit waits on it
+        // (CVulkanCommandManager::Submit); the windows are drawn from `frame`, a later one
+        ib->Upload(w->pending.data(), bytes);
+        xr_vector<u16>().swap(w->pending);
+        w->ib = ib;
+        w->liveFrame.store(frame, std::memory_order_release);
+    }
 }
 
 void vkSkeletonX_PM::Load(const char* name, IReader* data, u32 flags)
@@ -1695,7 +2499,10 @@ void vkSkeletonX_PM::Load(const char* name, IReader* data, u32 flags)
     u32 dwVertCount = data->r_u32();
     void* _verts_   = data->pointer();
 
-    vk_skinned_analyse(this, dwVertType, _verts_, dwVertCount);
+    {
+        LoadProf::Scope _lp("skin.analyse");
+        vk_skinned_analyse(this, dwVertType, _verts_, dwVertCount);
+    }
 
     data->seek(0);
     vkFProgressive::Load(name, data, flags | VLOAD_NOVERTICES);   // indices + sliding window only
@@ -1716,21 +2523,31 @@ void vkSkeletonX_PM::Load(const char* name, IReader* data, u32 flags)
 
     m_mesh.vBase = 0;
     m_mesh.vCount = dwVertCount;
-    _Load_hw_VK(_verts_, dwVertType, dwVertCount);
+    {
+        LoadProf::Scope _lp("skin.vertices");
+        _Load_hw_VK(_verts_, dwVertType, dwVertCount);
+    }
     // NOTE: wmCPU keeps the FULL index chunk (all LOD windows) — wallmark faces
     // may overlap across LODs; visually negligible (alpha decal).
-    wmCPU = vk_skinned_retain_cpu(dwVertType, _verts_, dwVertCount, data);
+    {
+        LoadProf::Scope _lp("skin.cpu_copy");
+        wmCPU = vk_skinned_retain_cpu(dwVertType, _verts_, dwVertCount, data);
+        ExtractEmitters(*this, wmCPU.get(), sw_count ? sw_offsets[0] : 0, sw_count ? sw_counts[0] : 0);
+    }
     if (m_bLitBlend && !m_SynthBeams.count)
         vk_ComputeSynthBeamsBoned(dwVertType, _verts_, dwVertCount,
                                   wmCPU ? wmCPU->indices.data() : nullptr,
                                   wmCPU ? (u32)wmCPU->indices.size() : 0,
                                   m_SynthBeams, dbg_name.c_str());
+    // our LOD windows (vkSkinLodWin), from window 0
+    if (sw_count)
+        skinLod = vk_skin_lod_request(name, wmCPU, sw_offsets[0], sw_counts[0], dbg_name);
 }
 void vkSkeletonX_PM::_Load_hw_VK(void* verts, u32 /*vertType*/, u32 vertCount) { vkLoadSkinnedVertices(m_mesh, RenderMode, verts, vertCount, "SKL-PM"); }
 void vkSkeletonX_PM::Copy(vkRender_Visual* from)
 {
     vkFProgressive::Copy(from);
-    if (auto* s = dynamic_cast<vkSkeletonX_PM*>(from)) { RenderMode = s->RenderMode; BonesUsed = s->BonesUsed; RMS_bonecount = s->RMS_bonecount; wmCPU = s->wmCPU; }
+    if (auto* s = dynamic_cast<vkSkeletonX_PM*>(from)) { RenderMode = s->RenderMode; BonesUsed = s->BonesUsed; boneMask[0] = s->boneMask[0]; boneMask[1] = s->boneMask[1]; RMS_bonecount = s->RMS_bonecount; wmCPU = s->wmCPU; skinLod = s->skinLod; }
 }
 
 vkRender_Visual* vkVisual_CreateDummy()

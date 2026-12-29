@@ -23,7 +23,7 @@ class CActorConditionObject : public CActorCondition
 class CScriptActor
 {
 public:
-    typedef CEntityCondition::SConditionChangeV SConditionChangeV;
+    typedef CActorCondition::SConditionChangeV SConditionChangeV; // named via the class that befriends us: the struct is protected in CEntityCondition
 
     IC static HitImmunity::HitTypeSVec& immunities(CActorCondition* C) { return C->m_HitTypeK; };
     IC static CActorCondition::SConditionChangeV& sccv(CActorCondition* C) { return C->m_change_v; };

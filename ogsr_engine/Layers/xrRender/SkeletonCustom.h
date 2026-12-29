@@ -1,14 +1,16 @@
 #pragma once
 
-#include "fhierrarhyvisual.h"
+#include "FHierrarhyVisual.h"
 #include "../../xr_3da/bone.h"
 #include "../../Include/xrRender/Kinematics.h"
 #include "../../xr_3da/vismask.h"
+#include <atomic>
 
 // refs
 class CKinematics;
 class CInifile;
 class CBoneData;
+class CSkeletonX; // the class-scope `friend class CSkeletonX` below does not make the name visible to LL_GetChild (MSVC-only leniency)
 struct SEnumVerticesCallback;
 
 #pragma warning(push)
@@ -22,9 +24,6 @@ class CSkeletonWallmark : public intrusive_base // 4+4+4+12+4+16+16 = 60 + 4 = 6
     Fvector3 m_ContactPoint; // 12		model space
     float m_fTimeStart; // 4
 public:
-#ifdef DEBUG
-    u32 used_in_render;
-#endif
     Fsphere m_LocalBounds{}; // 16		model space
     struct WMFace
     {
@@ -35,24 +34,31 @@ public:
     };
     DEFINE_VECTOR(WMFace, WMFacesVec, WMFacesVecIt);
     WMFacesVec m_Faces; // 16
+    // Vulkan: the corners once and the triangles over them, a dense head is thousands of triangles.
+    struct Corner
+    {
+        Fvector3 vert;
+        Fvector2 uv;
+        float weight[3];
+        float reach; // how much of the mark gets here, 0 = none
+        u16 bone_id[4];
+    };
+    struct Tri
+    {
+        u32 corner[3];
+        bool soft; // r_blood 1: some of its corners are reached
+        bool faced; // r_blood 0 takes a face as a whole: turned to the hit and near it
+    };
+    xr_vector<Corner> m_Corners;
+    xr_vector<Tri> m_Tris;
 public:
     Fsphere m_Bounds{}; // 16		world space
 public:
-    CSkeletonWallmark(CKinematics* p, const Fmatrix* m, ref_shader s, const Fvector& cp, const float ts) : m_Parent(p), m_XForm(m), m_Shader(s), m_ContactPoint(cp), m_fTimeStart(ts)
-    {
-#ifdef DEBUG
-        used_in_render = u32(-1);
-#endif
-    }
-    ~CSkeletonWallmark()
-#ifdef DEBUG
-        ;
-#else
-    {}
-#endif
+    CSkeletonWallmark(CKinematics* p, const Fmatrix* m, ref_shader s, const Fvector& cp, const float ts) : m_Parent(p), m_XForm(m), m_Shader(s), m_ContactPoint(cp), m_fTimeStart(ts) {}
+    ~CSkeletonWallmark() {}
 
     IC CKinematics* Parent() const { return m_Parent; }
-    IC u32 VCount() { return m_Faces.size() * 3; }
+    IC u32 VCount() { return u32(m_Faces.size() + m_Tris.size()) * 3; }
     IC bool Similar(const ref_shader& sh, const Fvector& cp, const float eps) { return (m_Shader == sh) && m_ContactPoint.similar(cp, eps); }
     IC float TimeStart() { return m_fTimeStart; }
     IC const Fmatrix* XFORM() { return m_XForm; }
@@ -68,10 +74,6 @@ class CKinematics : public FHierrarhyVisual, public IKinematics
     friend class CSkeletonX;
 
 public:
-#ifdef DEBUG
-    BOOL dbg_single_use_marker;
-#endif
-
     /************************* Add by Zander *******************************/
     void SetRFlag(const u32 id, const bool v) override { children.at(id)->setRZFlag(v); }
     bool GetRFlag(const u32 id) const override { return children.at(id)->getRZFlag(); }
@@ -102,6 +104,7 @@ public:
     u32 dwFirstRenderFrame;
 
     void StoreVisualMatrix(const Fmatrix& world_matrix);
+    u32 LastCalcTime() const { return UCalc_Time; }   // Device.dwTimeGlobal of the last CalculateBones (r_bones_lod_dist)
 
 protected:
     class wallmark_calculate_details
@@ -167,6 +170,10 @@ public:
 private:
     void AddWallmarkAsync();
     xr_vector<wallmark_calculate_details> wallmarks_to_add;
+    // r_wm_async: blood decals queued to the core-2 worker and not yet built; ClearWallmarks
+    // and the destructor wait for them (a decal must not land on a freed or recycled model)
+    std::atomic<u32> m_wm_pending{0};
+    void WaitWallmarks();
 
 public:
     bool PickBone(const Fmatrix& parent_xform, IKinematics::pick_result& r, float dist, const Fvector& start, const Fvector& dir, u16 bone_id);
@@ -274,10 +281,6 @@ public:
     virtual UpdateCallback GetUpdateCallback() { return Update_Callback; }
     virtual void* GetUpdateCallbackParam() { return Update_Callback_Param; }
 
-    // debug
-#ifdef DEBUG
-    void DebugRender(Fmatrix& XFORM);
-#endif
 protected:
     virtual shared_str getDebugName() { return dbg_name; }
 

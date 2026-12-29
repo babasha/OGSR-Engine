@@ -1,21 +1,21 @@
-#include "stdafx.h"
-#include "pda.h"
-#include "hudmanager.h"
+#include "StdAfx.h"
+#include "PDA.h"
+#include "HUDManager.h"
 #include "PhysicsShell.h"
 #include "Entity.h"
-#include "actor.h"
+#include "Actor.h"
 
-#include "xrserver.h"
+#include "xrServer.h"
 #include "xrServer_Objects_ALife_Items.h"
-#include "level.h"
+#include "Level.h"
 
 #include "specific_character.h"
 #include "alife_registry_wrappers.h"
 #include "UIGameSP.h"
-#include "ui/UIPDAWnd.h"
+#include "ui/UIPdaWnd.h"
 #include "player_hud.h"
 #include "ai_sounds.h"
-#include "inventory.h"
+#include "Inventory.h"
 
 static CUIPdaWnd* GetPdaWindow()
 {
@@ -328,6 +328,8 @@ void CPda::OnStateSwitch(u32 S, u32 oldState)
         shader_exports.set_pda_screen_vision(0.f);
         HUD_SOUND::PlaySound(sndShow, Position(), H_Root(), !!GetHUDmode(), false, false);
 
+        // 06-10: "no raise animation on the Switch" -- say whether the motion is there
+        Msg("~ [pda] showing: anm_show %s", AnimationExist("anm_show") ? "found" : "MISSING");
         PlayHUDMotion("anm_show", false, GetState());
 
         SetPending(TRUE);

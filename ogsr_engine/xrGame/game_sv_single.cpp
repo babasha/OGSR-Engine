@@ -1,17 +1,24 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "game_sv_single.h"
-#include "xrserver_objects_alife_monsters.h"
+#include "xrServer_Objects_ALife_Monsters.h"
 #include "alife_simulator.h"
 #include "alife_object_registry.h"
 #include "alife_graph_registry.h"
 #include "alife_time_manager.h"
-#include "../xr_3da/NET_Server_Trash/net_utils.h"
+#include "../xr_3da/NET_Server_Trash/NET_utils.h"
 #include "object_broker.h"
-#include "gamepersistent.h"
+#include "GamePersistent.h"
 #include "xrServer.h"
-#include "..\xr_3da\x_ray.h"
+#include "../xr_3da/x_ray.h"
 #include "ui/UILoadingScreen.h"
 #include "Actor_Flags.h"
+#include "sv_telemetry.h"
+#include "sv_health.h"
+#include "sv_npc_health.h"
+#include "sv_npc.h"
+#include "sv_scenario.h"
+#include "sv_anomaly.h"
+#include "sv_prop.h"
 
 game_sv_Single::game_sv_Single()
 {
@@ -19,7 +26,32 @@ game_sv_Single::game_sv_Single()
     m_type = GAME_SINGLE;
 };
 
-game_sv_Single::~game_sv_Single() { delete_data(m_alife_simulator); }
+// Entity ids are only meaningful within one world, so no per-entity record may
+// survive into the next one. ⚠Two ways a world ends: this object is destroyed
+// (new game, level change, quit), or a save of the SAME level is loaded, which
+// keeps this object and only restarts the simulator (restart_simulator, after
+// server().clear_ids()) -- so both have to come through here.
+static void forget_world()
+{
+    SVHealth::Reset();
+    // The creature ledger too: left over from the previous world it priced the
+    // first hit after a load against a stale book and killed stalkers the
+    // engine would only have wounded (04-10-2026).
+    SVNpcHealth::Reset();
+    SVNpc::Reset();
+    SVScenario::Reset();
+    SVAnomaly::Reset();
+    SVProp::Reset();
+}
+
+game_sv_Single::~game_sv_Single()
+{
+    // The world this telemetry describes is going away; a later one gets its
+    // own file rather than continuing this one.
+    SVTelemetry::Close();
+    forget_world();
+    delete_data(m_alife_simulator);
+}
 
 void game_sv_Single::Create(shared_str& options)
 {
@@ -30,20 +62,6 @@ void game_sv_Single::Create(shared_str& options)
 
     switch_Phase(GAME_PHASE_INPROGRESS);
 }
-
-/**
-CSE_Abstract*		game_sv_Single::get_entity_from_eid		(u16 id)
-{
-    if (!ai().get_alife())
-        return			(inherited::get_entity_from_eid(id));
-
-    CSE_Abstract		*object = ai().alife().objects().object(id,true);
-    if (!object)
-        return			(inherited::get_entity_from_eid(id));
-
-    return				(object);
-}
-/**/
 
 void game_sv_Single::OnCreate(u16 id_who)
 {
@@ -96,12 +114,6 @@ BOOL game_sv_Single::OnTouch(u16 eid_who, u16 eid_what, BOOL bForced)
         if (l_tpALifeInventoryItem && l_tpDynamicObject && ai().alife().graph().level().object(l_tpALifeInventoryItem->base()->ID, true) &&
             ai().alife().objects().object(e_who->ID, true) && ai().alife().objects().object(e_what->ID, true))
             alife().graph().attach(*e_who, l_tpALifeInventoryItem, l_tpDynamicObject->m_tGraphID, false, false);
-#ifdef DEBUG
-        else if (psAI_Flags.test(aiALife))
-        {
-            Msg("Cannot attach object [%s][%s][%d] to object [%s][%s][%d]", e_what->name_replace(), *e_what->s_name, e_what->ID, e_who->name_replace(), *e_who->s_name, e_who->ID);
-        }
-#endif
     }
     return TRUE;
 }
@@ -142,13 +154,6 @@ void game_sv_Single::OnDetach(u16 eid_who, u16 eid_what)
                 alife().create(dynamic_object);
                 l_tpALifeInventoryItem->base()->ID_Parent = id;
             }
-#ifdef DEBUG
-            else if (psAI_Flags.test(aiALife))
-            {
-                Msg("Cannot detach object [%s][%s][%d] from object [%s][%s][%d]", l_tpALifeInventoryItem->base()->name_replace(), *l_tpALifeInventoryItem->base()->s_name.c_str(),
-                    l_tpALifeInventoryItem->base()->ID, l_tpDynamicObject->base()->name_replace(), l_tpDynamicObject->base()->s_name.c_str(), l_tpDynamicObject->ID);
-            }
-#endif
         }
     }
 }
@@ -156,13 +161,10 @@ void game_sv_Single::OnDetach(u16 eid_who, u16 eid_what)
 void game_sv_Single::Update()
 {
     inherited::Update();
-    /*	switch(phase) 	{
-            case GAME_PHASE_PENDING : {
-                OnRoundStart();
-                switch_Phase(GAME_PHASE_INPROGRESS);
-                break;
-            }
-        }*/
+
+    // Server tick: schedules the periodic census and flushes what the frame
+    // wrote. Cheap when sv_telemetry is off (one integer test).
+    SVTelemetry::Frame();
 }
 
 ALife::_TIME_ID game_sv_Single::GetGameTime()
@@ -183,10 +185,24 @@ float game_sv_Single::GetGameTimeFactor()
 
 void game_sv_Single::SetGameTimeFactor(const float fTimeFactor)
 {
+    if (!fsimilar(fTimeFactor, GetGameTimeFactor()))
+        Msg("* [worldtime] rate %.2f -> %.2f", GetGameTimeFactor(), fTimeFactor);
+
     if (ai().get_alife() && ai().alife().initialized())
         return (alife().time_manager().set_time_factor(fTimeFactor));
     else
         return (inherited::SetGameTimeFactor(fTimeFactor));
+}
+
+// Once the simulation is running it OWNS the clock -- GetGameTime() above reads
+// it and ignores the local one, so an absolute jump has to land there or it is
+// silently lost (which is what the legacy start-time console command did).
+void game_sv_Single::SetGameTime(ALife::_TIME_ID GameTime)
+{
+    if (ai().get_alife() && ai().alife().initialized())
+        return (alife().time_manager().set_game_time(GameTime));
+    else
+        return (inherited::SetGameTime(GameTime));
 }
 
 ALife::_TIME_ID game_sv_Single::GetEnvironmentGameTime()
@@ -300,6 +316,16 @@ void game_sv_Single::on_death(CSE_Abstract* e_dest, CSE_Abstract* e_src)
 {
     inherited::on_death(e_dest, e_src);
 
+    // The record is about to read this creature's health, and the health it
+    // would read is a frame stale -- see SVNpcHealth::PublishHealth. Publish
+    // first, then record.
+    SVNpcHealth::PublishHealth(e_dest);
+
+    // Every death in the world funnels through here (xrServer::Process_event
+    // GE_DIE), players and NPCs alike, so this is the one place a kill has to
+    // be recorded.
+    SVTelemetry::OnDeath(e_dest, e_src);
+
     if (!ai().get_alife())
         return;
 
@@ -312,14 +338,18 @@ void game_sv_Single::restart_simulator(LPCSTR saved_game_name)
 
     shared_str& options = *alife().server_command_line();
 
+    CTimer t;
+    t.Start();
     delete_data(m_alife_simulator);
     server().clear_ids();
+    forget_world();
+    Msg("~ [sv] quick load: per-entity server records cleared (old simulator gone in %u ms)", t.GetElapsed_ms());
     Memory.mem_compact();
 
     strcpy_s(g_pGamePersistent->m_game_params.m_game_or_spawn, saved_game_name);
     strcpy_s(g_pGamePersistent->m_game_params.m_new_or_load, "load");
 
-    pApp->SetLoadingScreen(xr_new<UILoadingScreen>());
+    g_pGamePersistent->CreateLoadingScreen(); // normally up already: GamePersistent's eQuickLoad raises it before the teardown
     pApp->LoadBegin(true);
 
     m_alife_simulator = xr_new<CALifeSimulator>(&server(), &options);

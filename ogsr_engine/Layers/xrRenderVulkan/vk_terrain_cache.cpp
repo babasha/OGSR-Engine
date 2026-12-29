@@ -15,6 +15,8 @@
 //    the terrain set layout carries VK_SHADER_STAGE_COMPUTE_BIT now.
 
 #include "stdafx.h"
+#include "vk_env_snapshot.h"
+#include "vk_render_view.h"
 #include "vk_rendering.h"          // VK::RenderingBuilder
 #include "vk_descriptors.h"     // VK::DescriptorWriter
 #include "vk_terrain_cache.h"
@@ -30,7 +32,7 @@
 #include "vk_command_buffer.h"   // CommandManager.BeginImmediate — one-shot bake submit
 #include "CRender_Vulkan.h"      // RImplementation.Visuals
 #include "vk_world_gpu.h"        // WorldGPU::LeafVisuals — shared load-time leaf walk
-#include "../../xr_3da/IGame_Persistent.h" // g_pGamePersistent->Environment()
+#include "../../xr_3da/IGame_Persistent.h" // ES()
 #include "../../xr_3da/Environment.h"      // CEnvDescriptorMixer::sun_dir (horizon bake azimuth)
 
 #include <unordered_set>
@@ -38,6 +40,8 @@
 extern int ps_r_terra_cache;     // r_terra_cache (vk_console_min.cpp)
 extern int ps_r_terra_cone;      // r_terra_cone: bake+march the cone-step channel
 extern int ps_r_terra_horizon;   // r_terra_horizon: bake the sun-horizon channel (needs cone pass)
+extern int ps_r_pom, ps_r_pom_terrain;
+extern float ps_r_pom_height, ps_r_pom_shadow;
 extern float ps_r_terra_blend;   // r_terra_blend: detail-blend depth (0 = GAMMA plain-mask cross-fade)
 
 namespace VK { namespace TerrainCache {
@@ -53,7 +57,7 @@ namespace {
     // the baked cache and the direct march stay in agreement.
     constexpr float kUVScale  = 1.0f / 1024.0f;   // statics SHORT2 tc quantization (matches draw pushes)
 
-    struct Buf { VkImage img = VK_NULL_HANDLE; VmaAllocation alloc = VK_NULL_HANDLE; VkImageView view = VK_NULL_HANDLE; };
+    using Buf = VK::ImageBuf;
     Buf s_height;    // RG16F: .r composite height, .g cone-step ratio (cone bake pass)
     Buf s_weights;   // RGBA8 blend weights
 
@@ -95,7 +99,7 @@ namespace {
     VkBuffer       s_stage      = VK_NULL_HANDLE;
     VmaAllocation  s_stageAlloc = VK_NULL_HANDLE;
     u8*            s_stageMap   = nullptr;
-    u32            s_copyFrame  = 0;      // Device.dwFrame when the copy was recorded (0 = none)
+    u32            s_copyFrame  = 0;      // RV().frameIndex when the copy was recorded (0 = none)
     bool           s_affineOk   = false;  // uv = A*wxz + b solved
     float          s_uvU[3], s_uvV[3];    // u = uvU[0]*x + uvU[1]*z + uvU[2]
 
@@ -125,12 +129,6 @@ namespace {
         out.view = VK::CreateImageView(out.img, fmt, VK_IMAGE_VIEW_TYPE_2D,
                                        VK_IMAGE_ASPECT_COLOR_BIT, 0, mips);
         return out.view != VK_NULL_HANDLE;
-    }
-
-    void destroyBuf(Buf& b)
-    {
-        if (b.view) { vkDestroyImageView(VulkanHW.m_Device, b.view, nullptr); b.view = VK_NULL_HANDLE; }
-        if (b.img)  { VK::Vram::DestroyImage(VulkanHW.m_Allocator, b.img, b.alloc); b.img = VK_NULL_HANDLE; }
     }
 
     // Least squares u = a*x + b*z + c over the probed vertices. Returns false on
@@ -173,8 +171,10 @@ namespace {
             const float* pos = (const float*)v;
             const s16*   tc  = (const s16*)(v + s_meshTCOff);
             X[n] = pos[0]; Z[n] = pos[2];
-            U[n] = float(tc[0]) * kUVScale;
-            V[n] = float(tc[1]) * kUVScale;
+            // Match world_terrain.vert: tangent/binormal alpha are UNORM8 UV fractions.
+            const bool packed = s_meshTCOff == 24 && s_meshStride >= 32;
+            U[n] = (float(tc[0]) + (packed ? float(v[19]) / 255.f : 0.f)) * kUVScale;
+            V[n] = (float(tc[1]) + (packed ? float(v[23]) / 255.f : 0.f)) * kUVScale;
             ++n;
         }
         float uvU[3], uvV[3];
@@ -302,11 +302,11 @@ void Destroy()
     if (s_setLayout)  { vkDestroyDescriptorSetLayout(VulkanHW.m_Device, s_setLayout, nullptr); s_setLayout = VK_NULL_HANDLE; }
     if (s_sampler)    { vkDestroySampler(VulkanHW.m_Device, s_sampler, nullptr); s_sampler = VK_NULL_HANDLE; }
     if (s_stage)      { VK::Vram::DestroyBuffer(VulkanHW.m_Allocator, s_stage, s_stageAlloc); s_stage = VK_NULL_HANDLE; s_stageMap = nullptr; }
-    destroyBuf(s_height);
-    destroyBuf(s_weights);
+    VK::DestroyImageBuf(s_height);
+    VK::DestroyImageBuf(s_weights);
     for (u32 m = 0; m < kPyrMips; ++m)
         if (s_pyrMip[m]) { vkDestroyImageView(VulkanHW.m_Device, s_pyrMip[m], nullptr); s_pyrMip[m] = VK_NULL_HANDLE; }
-    destroyBuf(s_pyr);
+    VK::DestroyImageBuf(s_pyr);
     s_pyrLayoutInit = false;
     OnLevelUnload();
     s_inited = false; s_failed = false;
@@ -374,10 +374,10 @@ void Update(VkCommandBuffer cmd)
             VkMemoryBarrier mb2{ VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr,
                                  VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_HOST_READ_BIT };
             vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &mb2, 0, nullptr, 0, nullptr);
-            s_copyFrame = Device.dwFrame;
+            s_copyFrame = RV().frameIndex;
             return;
         }
-        if (Device.dwFrame > s_copyFrame + 3) {   // GPU surely done (fenced frames in flight)
+        if (RV().frameIndex > s_copyFrame + 3) {   // GPU surely done (fenced frames in flight)
             tryResolveAffine();
             if (!s_affineOk) return;
         } else return;
@@ -387,10 +387,11 @@ void Update(VkCommandBuffer cmd)
     // Sun azimuth for the horizon channel (cache u = world x, v = world z; the
     // bake grid is world-axis-aligned). Near-vertical sun -> keep the previous
     // azimuth (self-shadows vanish geometrically at high sun anyway).
-    const bool wantHor = ps_r_terra_cone && ps_r_terra_horizon;
+    const bool wantCone = ps_r_terra_cone && ps_r_pom_terrain && ps_r_pom && ps_r_pom_height > 0.f;
+    const bool wantHor = wantCone && ps_r_terra_horizon && ps_r_pom_shadow > 0.f;
     float sunU = s_sunU, sunV = s_sunV;
     if (wantHor && g_pGamePersistent) {
-        if (auto* E = g_pGamePersistent->Environment().CurrentEnv) {
+        if (auto* E = ES().CurrentEnv) {
             const float sx = -E->sun_dir.x, sz = -E->sun_dir.z;   // toward the sun
             const float len = sqrtf(sx * sx + sz * sz);
             if (len > 0.05f) { sunU = sx / len; sunV = sz / len; }
@@ -400,8 +401,8 @@ void Update(VkCommandBuffer cmd)
     // Stage 2: (re)bake when the camera leaves the inner window, a channel
     // cvar was toggled (the baked channels must match what the shaders expect)
     // or the sun azimuth drifted from the baked horizon direction.
-    const Fvector eye = Device.vCameraPosition;
-    if (s_baked && s_bakedCone == !!ps_r_terra_cone && s_bakedHor == wantHor
+    const Fvector eye = RV().vCameraPosition;
+    if (s_baked && s_bakedCone == wantCone && s_bakedHor == wantHor
         && (!wantHor || (sunU * s_sunU + sunV * s_sunV) > kSunCos)
         && fabsf(ps_r_terra_blend - s_bakedBlend) < 1e-4f
         && fabsf(eye.x - s_bakedCX) < kRebake && fabsf(eye.z - s_bakedCZ) < kRebake) return;
@@ -446,7 +447,7 @@ void Update(VkCommandBuffer cmd)
     // pyramid, then bake the conservative cone ratio into height .g. Skipped
     // entirely when off - the bake left .g = 0 and the shaders take the
     // fixed-layer path (tcache_params.y stays 0 via EnvLight).
-    if (ps_r_terra_cone) {
+    if (wantCone) {
         if (!s_pyrLayoutInit) {
             VK::ImageBarrier(cmd, s_pyr.img, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
                              VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, 0,
@@ -476,9 +477,9 @@ void Update(VkCommandBuffer cmd)
                      VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_WRITE_BIT, kConsumers, VK_ACCESS_2_SHADER_READ_BIT);
 
     if (!s_baked)
-        Msg("[VK TerraCache] first bake at (%.1f, %.1f), lod %.2f, cone %d hor %d", cx, cz, pc.originExtent[3], ps_r_terra_cone, int(wantHor));
+        Msg("[VK TerraCache] first bake at (%.1f, %.1f), lod %.2f, cone %d hor %d", cx, cz, pc.originExtent[3], int(wantCone), int(wantHor));
     s_baked      = true;
-    s_bakedCone  = !!ps_r_terra_cone;
+    s_bakedCone  = wantCone;
     s_bakedHor   = wantHor;
     s_bakedBlend = ps_r_terra_blend;
     s_sunU = sunU; s_sunV = sunV;

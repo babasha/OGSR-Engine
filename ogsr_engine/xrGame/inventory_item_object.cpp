@@ -6,7 +6,7 @@
 //	Description : Inventory item object implementation
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "inventory_item_object.h"
 
 CInventoryItemObject::CInventoryItemObject() {}
@@ -29,12 +29,6 @@ void CInventoryItemObject::Load(LPCSTR section)
 LPCSTR CInventoryItemObject::Name() { return (CInventoryItem::Name()); }
 
 LPCSTR CInventoryItemObject::NameShort() { return (CInventoryItem::NameShort()); }
-/*
-LPCSTR CInventoryItemObject::NameComplex	()
-{
-    return						(CInventoryItem::NameComplex());
-}
-*/
 
 void CInventoryItemObject::Hit(SHit* pHDS)
 {
@@ -147,10 +141,6 @@ void CInventoryItemObject::reinit()
 void CInventoryItemObject::activate_physic_shell() { CInventoryItem::activate_physic_shell(); }
 
 void CInventoryItemObject::on_activate_physic_shell() { CPhysicItem::activate_physic_shell(); }
-
-#ifdef DEBUG
-void CInventoryItemObject::OnRender() { CInventoryItem::OnRender(); }
-#endif
 
 void CInventoryItemObject::modify_holder_params(float& range, float& fov) const { CInventoryItem::modify_holder_params(range, fov); }
 

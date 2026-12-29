@@ -6,33 +6,33 @@
 //	Description : Script game object class
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "script_game_object.h"
 #include "script_entity_action.h"
 #include "ai_space.h"
 #include "script_engine.h"
 #include "script_entity.h"
-#include "physicsshellholder.h"
+#include "PhysicsShellHolder.h"
 #include "helicopter.h"
 #include "holder_custom.h"
-#include "inventoryowner.h"
+#include "InventoryOwner.h"
 #include "movement_manager.h"
 #include "entity_alive.h"
-#include "weaponmagazined.h"
-#include "xrmessages.h"
-#include "inventory.h"
+#include "WeaponMagazined.h"
+#include "xrMessages.h"
+#include "Inventory.h"
 #include "script_ini_file.h"
 #include "../Include/xrRender/Kinematics.h"
 #include "HangingLamp.h"
 #include "patrol_path_manager.h"
 #include "ai_object_location.h"
-#include "custommonster.h"
-#include "entitycondition.h"
+#include "CustomMonster.h"
+#include "EntityCondition.h"
 #include "space_restrictor.h"
 #include "detail_path_manager.h"
 #include "level_graph.h"
-#include "actor.h"
-#include "actorcondition.h"
+#include "Actor.h"
+#include "ActorCondition.h"
 #include "actor_memory.h"
 #include "visual_memory_manager.h"
 
@@ -668,13 +668,6 @@ void CScriptGameObject::SetActorExoFactor(float _factor)
         return;
     }
     act->SetExoFactor(_factor);
-}
-
-CUIStatic* CScriptGameObject::GetCellItem() const
-{
-    if (auto obj = smart_cast<CInventoryItem*>(&object()))
-        return (CUIStatic*)obj->m_cell_item;
-    return NULL;
 }
 
 LPCSTR CScriptGameObject::GetBoneName(u16 id) const

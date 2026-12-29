@@ -1,6 +1,6 @@
 #pragma once
 
-#include "dCylinder/dCylinder.h"
+#include "dcylinder/dCylinder.h"
 #include "PhysicsShell.h"
 #include "PHObject.h"
 #include "PHInterpolation.h"
@@ -10,7 +10,6 @@
 #include "PHWorld.h"
 #include "PHContactBodyEffector.h"
 #include "phvalide.h"
-//#define ODE_SLOW_SOLVER
 
 ///////////////////////////////////////////////////////////////////////////////
 

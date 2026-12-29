@@ -3,10 +3,10 @@
 // BastArtefact - артефакт мочалка
 ///////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "BastArtifact.h"
 #include "PhysicsShell.h"
-#include "extendedgeom.h"
+#include "ExtendedGeom.h"
 #include "ParticlesObject.h"
 
 CBastArtefact::CBastArtefact(void)

@@ -6,6 +6,7 @@
 // form must keep this notice and credit the author in-game (credits or splash).
 
 #include "stdafx.h"
+#include "vk_render_view.h"
 #include "vk_pass_snow.h"
 #include "vk_scene_color.h"       // HDR scene target format
 #include "vk_swapchain.h"         // depth format
@@ -15,7 +16,7 @@
 #include "vk_deform.h"            // Deform::Ready (the press field this samples)
 #include "vk_shadow.h"            // ShadowMap::RainEyeY (exact base-height reconstruction)
 #include "HW_Vulkan.h"
-#include "../../xr_3da/device.h"  // Device.vCameraPosition
+#include "../../xr_3da/device.h"  // RV().vCameraPosition
 
 extern int   ps_r_snow_mesh;          // r_snow_mesh — dense snow surface enable
 extern int   ps_r_snow_deform;        // r_snow_deform — footprint deformation enable
@@ -95,7 +96,7 @@ void Pass_SnowMesh(FrameContext& ctx)
     // Snap the grid centre to a cell so vertices map to stable world XZ (no swimming
     // as the player walks; matches the deform texture's texel snap).
     const float cell = (2.f * kHalf) / float(kN - 1);
-    const Fvector& cam = Device.vCameraPosition;
+    const Fvector& cam = RV().vCameraPosition;
     SnowPush push{};
     push.mvp     = *ctx.viewProj;
     push.p0[0]   = floorf(cam.x / cell) * cell;

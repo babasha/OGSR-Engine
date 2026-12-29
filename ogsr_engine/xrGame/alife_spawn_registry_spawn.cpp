@@ -6,7 +6,7 @@
 //	Description : ALife spawn registry spawn routines
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "alife_spawn_registry.h"
 #include "random32.h"
 
@@ -17,9 +17,6 @@ IC bool CALifeSpawnRegistry::count_limit(CSE_Abstract& abstract) const
     if (!!abstract.m_spawn_flags.is(CSE_Abstract::flSpawnInfiniteCount))
         return (false);
 
-    //	if (abstract.m_spawn_count < abstract.m_max_spawn_count)
-    //		return	(false);
-
     return (true);
 }
 
@@ -27,9 +24,6 @@ IC bool CALifeSpawnRegistry::time_limit(CSE_Abstract& abstract, ALife::_TIME_ID 
 {
     if (!!abstract.m_spawn_flags.is(CSE_Abstract::flSpawnOnSurgeOnly))
         return (false);
-
-    //	if (game_time >= abstract.m_next_spawn_time)
-    //		return	(false);
 
     return (true);
 }

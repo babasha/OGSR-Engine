@@ -34,11 +34,6 @@
 
 typedef void (*euler_solver)(const Matrix G, float& t1, float& t2, float& t3, int family);
 
-void euler_ZXY(const Matrix G, float& t1, float& t2, float& t3, int family);
-void euler_YXZ(const Matrix G, float& t1, float& t2, float& t3, int family);
-void euler_Yxz(const Matrix G, float& t1, float& t2, float& t3, int family);
-void euler_zxY(const Matrix G, float& t1, float& t2, float& t3, int family);
-
 //
 // Encodes a location in a matrix and the sign of this term
 //
@@ -230,58 +225,6 @@ void EulerSolve2(int euler_type, const Matrix R, float f1[3], float f2[3])
     euler_extract2(*e, R, f1, f2);
 }
 
-void EulerEval(int euler_type, const float t[3], Matrix R)
-{
-    float X[] = {1, 0, 0};
-    float Y[] = {0, 1, 0};
-    float Z[] = {0, 0, 1};
-
-    float* a[3];
-    int s[3];
-
-    switch (euler_type)
-    {
-    case ZXY:
-        a[0] = Z;
-        a[1] = X;
-        a[2] = Y;
-        s[0] = s[1] = s[2] = 1;
-        break;
-
-    case YXZ:
-        a[0] = Y;
-        a[1] = X;
-        a[2] = Z;
-        s[0] = s[1] = s[2] = 1;
-        break;
-
-    case Yxz:
-        a[0] = Y;
-        a[1] = X;
-        a[2] = Z;
-        s[0] = 1;
-        s[1] = s[2] = -1;
-        break;
-
-    case zxY:
-        a[0] = Z;
-        a[1] = X;
-        a[2] = Y;
-        s[0] = s[1] = -1;
-        s[2] = 1;
-        break;
-
-    default: fprintf(stderr, "bad euler entry %d detected\n", euler_type); exit(0);
-    }
-
-    Matrix r;
-    rotation_axis_to_matrix(a[0], t[0] * s[0], R);
-    rotation_axis_to_matrix(a[1], t[1] * s[1], r);
-    hmatmult(R, R, r);
-    rotation_axis_to_matrix(a[2], t[2] * s[2], r);
-    hmatmult(R, R, r);
-}
-
 inline void get_psi_parameters(const Matrix c, const Matrix s, const Matrix o, const matrix_entry& m, float& alpha, float& beta, float& gamma)
 {
     if (m.sign == 1)
@@ -382,9 +325,3 @@ void EulerPsiSolver::Solve2(const Matrix R, float f1[3], float f2[3]) const
 // Find the derivatives of the euler angles wrt to psi
 //
 
-void EulerPsiSolver::Derivatives(float psi, float t[3], int family) const
-{
-    t[index[0]] = j0.theta_d(family, psi);
-    t[index[1]] = j1.theta_d(family, psi);
-    t[index[2]] = j2.theta_d(family, psi);
-}

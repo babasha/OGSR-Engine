@@ -1,5 +1,12 @@
 #pragma once
 
+// Video For Windows -- deprecated even on Windows since Vista, genuinely
+// Windows-only, no portable equivalent. Only ever forward-declared
+// (Layers/xrRender/SH_Texture.h's `CAviPlayerCustom* pAVI`) or included
+// here (grepped, tntQAVI.cpp is the sole includer), so gating the whole
+// header costs nothing -- no other TU needs CAviPlayerCustom complete.
+#ifdef _MSC_VER
+
 #include "vfw.h"
 
 class ENGINE_API CAviPlayerCustom
@@ -41,3 +48,5 @@ public:
     BOOL NeedUpdate() { return CalcFrame() != m_dwFrameCurrent; }
     INT SetSpeed(INT nPercent);
 };
+
+#endif // _MSC_VER

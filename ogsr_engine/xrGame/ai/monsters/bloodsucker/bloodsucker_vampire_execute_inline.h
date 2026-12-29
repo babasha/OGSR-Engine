@@ -2,7 +2,7 @@
 
 #include "../../../../Include/xrRender/Kinematics.h"
 #include "../../../Actor.h"
-#include "../../../inventory.h"
+#include "../../../Inventory.h"
 #include "../../../../xr_3da/CameraBase.h"
 
 #include "../../../HUDManager.h"

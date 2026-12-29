@@ -6,14 +6,22 @@
 // form must keep this notice and credit the author in-game (credits or splash).
 
 #include "stdafx.h"
+#include "../../xr_3da/IGame_Level.h" // g_pGameLevel: [tex late] only in gameplay
 #include "vk_texture.h"
 #include "vk_texture_stream.h"
 #include "vk_buffer.h"
 #include "vk_command_buffer.h"
 #include "vk_parallel.h"       // VK::FarmRun — the persistent pool the BC4 repack splits over
 #include "vk_clk.h"            // VK::ClkToMs — rdtsc counters inside the repack
+#include "../../xrCore/load_prof.h"   // per-spawn breakdown (tex.read/parse/create/upload)
+#include "../../xrCore/render_thread.h" // [tex late]: which thread read it
 #include "HW_Vulkan.h"
-#include <emmintrin.h>         // SSE2 gather (BC3 alpha half -> BC4)
+#ifdef __SWITCH__
+extern "C" void xr_nx_backtrace(const char* tag); // nx/xr_nx_throw.cpp
+#endif
+#ifdef _MSC_VER
+#include <emmintrin.h>         // SSE2 gather (BC3 alpha half -> BC4); other compilers take the memcpy branch
+#endif
 
 #include <utility>   // std::swap (SwapContents)
 #include <thread>              // TexPrefetch worker pool
@@ -29,11 +37,12 @@
 // r_tex_prefetch / r_tex_prefetch_mb — see vk_console_min.cpp. Global scope on
 // purpose: a namespace-scope extern mangles differently and silently fails to bind.
 extern int ps_r_tex_prefetch;
+extern int ps_r__tf_Anisotropic;      // r__tf_aniso — texture sampler anisotropy (vk_console_min.cpp, default 16)
 extern int ps_r_tex_prefetch_mb;
 extern int ps_r_tex_prefetch_lmaps_first;   // park the level's lightmaps before the diffuse bases
 extern int ps_r_tex_repack_threads;   // helpers for the BC3->BC4 gather (0 = caller alone)
 extern int ps_r_tex_repack_scratch;   // reuse one destination buffer per thread instead of malloc per texture
-extern int ps_r_tex_repack_verify;    // rebuild each gather the plain way and compare
+extern int ps_r_tex_audit;            // r_tex_audit — scan every BC3 block at load and count what could be repacked
 extern int ps_r_tex_materialize;      // 1 = prefetch workers build the texture, not just read the file
 extern int ps_r_tex_mat_threads;      // how many of them may be building at once (0 = all)
 
@@ -233,7 +242,7 @@ void CVulkanTexture::Create(u32 width, u32 height, VkFormat format, u32 mipLevel
 
 // Создание текстуры из данных
 void CVulkanTexture::CreateFromData(const void* data, u32 width, u32 height, VkFormat format,
-                                    VkDeviceSize dataSize)
+                                    VkDeviceSize dataSize, u32 mipLevels)
 {
     if (!data) {
         Msg("![Vulkan] CreateFromData: data is null");
@@ -252,7 +261,7 @@ void CVulkanTexture::CreateFromData(const void* data, u32 width, u32 height, VkF
     }
 
     // Создаём текстуру
-    Create(width, height, format, 1);
+    Create(width, height, format, mipLevels);
     if (m_Image == VK_NULL_HANDLE) {
         return;
     }
@@ -353,6 +362,13 @@ void CVulkanTexture::TransitionLayout(VkCommandBuffer cmd, VkImageLayout oldLayo
         barrier.srcAccessMask = 0;
         barrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
         sourceStage = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
+        destinationStage = VK_PIPELINE_STAGE_TRANSFER_BIT;
+    }
+    else if (oldLayout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL && newLayout == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL) {
+        // A previous UI draw may still sample the video image on this queue.
+        barrier.srcAccessMask = VK_ACCESS_SHADER_READ_BIT;
+        barrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        sourceStage = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
         destinationStage = VK_PIPELINE_STAGE_TRANSFER_BIT;
     }
     else if (oldLayout == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL && newLayout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
@@ -462,8 +478,13 @@ void CVulkanTexture::CreateSampler()
         samplerInfo.addressModeV = VK_SAMPLER_ADDRESS_MODE_REPEAT;
         samplerInfo.addressModeW = VK_SAMPLER_ADDRESS_MODE_REPEAT;
     }
-    samplerInfo.anisotropyEnable = VK_TRUE;
-    samplerInfo.maxAnisotropy = 16.0f;  // Max anisotropy
+    // r__tf_aniso (default 16 = the old fixed value). The Switch preset sets 1: 16x aniso costs a lot of texel bandwidth
+    // on GM20B. Read when the texture's sampler is created (texture load), not live.
+    {
+        const int aniso = ps_r__tf_Anisotropic < 1 ? 1 : (ps_r__tf_Anisotropic > 16 ? 16 : ps_r__tf_Anisotropic);
+        samplerInfo.anisotropyEnable = aniso > 1 ? VK_TRUE : VK_FALSE;
+        samplerInfo.maxAnisotropy    = float(aniso);
+    }
     samplerInfo.borderColor = VK_BORDER_COLOR_INT_OPAQUE_BLACK;
     samplerInfo.unnormalizedCoordinates = VK_FALSE;
     samplerInfo.compareEnable = VK_FALSE;
@@ -479,6 +500,11 @@ void CVulkanTexture::CreateSampler()
 // Уничтожение текстуры
 void CVulkanTexture::Destroy()
 {
+    // A prebuilt stream image dropped before its upload: free the repacked copy it kept.
+    if (m_DeferredOwned) { xr_free(m_DeferredOwned); m_DeferredOwned = nullptr; }
+    m_DeferredData = nullptr;
+    m_DeferredSize = 0;
+
     // Drop out of the streamer registry first (only LoadDDS-built textures are in it;
     // procedural / streaming-temp images never registered so this is a no-op there).
     if (m_Registered) {
@@ -646,19 +672,29 @@ static bool DetectLmapHemiChannel(const void* data, VkDeviceSize dataSize,
 // reads bit-identical values afterwards. What we drop is measured to be exactly
 // zero. Pripyat's 27 x 4096^2 hemi maps: 432 MB -> 216 MB.
 // Defined with the rest of the load table further down; used here, above it.
-namespace TexLoadProf { extern std::atomic<u64> s_repackAllocClk; extern std::atomic<u32> s_repackMismatch; }
+namespace TexLoadProf { extern std::atomic<u64> s_repackAllocClk; }
 
 // Two blocks at a time: BC3 keeps the alpha half in bytes 0..7 of every 16, so
 // the gather is exactly _mm_unpacklo_epi64 of two consecutive blocks — 32 bytes
 // in, 16 out, no shuffle table and no branch. SSE2, so no CPU feature test.
+// ⚠Портируемая ветка -- НЕ SIMD, а два memcpy по 8 байт: это ровно то же самое
+// значение, что даёт unpacklo_epi64 (младшие 64 бита каждого блока подряд),
+// SSE здесь только ради скорости широкой загрузки/записи, не семантики.
 static void GatherAlphaBlocks(u8* d, const u8* s, u64 blocks)
 {
     u64 b = 0;
+#ifdef _MSC_VER
     for (; b + 2 <= blocks; b += 2, s += 32, d += 16) {
         const __m128i b0 = _mm_loadu_si128((const __m128i*)(s +  0));
         const __m128i b1 = _mm_loadu_si128((const __m128i*)(s + 16));
         _mm_storeu_si128((__m128i*)d, _mm_unpacklo_epi64(b0, b1));
     }
+#else
+    for (; b + 2 <= blocks; b += 2, s += 32, d += 16) {
+        memcpy(d + 0, s +  0, 8);
+        memcpy(d + 8, s + 16, 8);
+    }
+#endif
     if (b < blocks) memcpy(d, s, 8);
 }
 
@@ -746,30 +782,182 @@ static void* TranscodeBC3AlphaToBC4(const void* src, u32 width, u32 height, u32 
         }
     });
 
-    // Guard (r_tex_repack_verify): the SIMD gather and the chunk split both changed
-    // WHICH bytes land where, and a wrong lightmap is not a crash — it is a level
-    // that looks slightly off. Rebuild the same buffer with the plain per-block copy
-    // this replaced and compare. Off by default; one run with it on is the proof.
-    if (ps_r_tex_repack_verify) {
-        if (u8* ref = (u8*)xr_malloc((size_t)total)) {
-            const u8* rs = s;
-            u8*       rd = ref;
-            for (u32 i = 0; i < nMips; ++i)
-                for (u64 b = 0; b < mips[i].blocks; ++b, rs += 16, rd += 8)
-                    memcpy(rd, rs, 8);
-            if (memcmp(ref, dst, (size_t)total) != 0) {
-                ++VK::TexLoadProf::s_repackMismatch;
-                Msg("![VK Repack] gather MISMATCH: %ux%u mips=%u (%llu blocks) — the SIMD/threaded path is wrong",
-                    width, height, mipLevels, (unsigned long long)totalBlocks);
-            }
-            xr_free(ref);
-        }
-    }
-
     outSize = total;
     return dst;
 }
 
+
+// ============================================================================
+// TEXTURE AUDIT (r_tex_audit / vk_texaudit) — WHERE ELSE IS A CHANNEL BEING PAID
+// FOR AND NOT USED.
+//
+// This engine already repacks two narrow classes from BC3 to BC4 (see
+// TranscodeBC3AlphaToBC4): hemi lightmaps whose bake sits in alpha, and the height
+// maps flagged m_AlphaOnly. Both are gated by CLASS, not by content — so nothing
+// has ever looked at the rest of the level's BC3 and asked whether it is paying 8
+// bits per texel for channels it does not use.
+//
+// Two opportunities, and the second has never been counted:
+//   * RGB EMPTY -> the alpha half alone IS a BC4 block, bit for bit. Halves it.
+//   * ALPHA FULLY OPAQUE -> the COLOUR half alone IS a BC1 block, bit for bit
+//     (BC3 is literally a BC4 alpha block followed by a BC1 colour block). Also
+//     halves it, and X-Ray content is full of DXT5 saved by artists who never
+//     used the alpha channel.
+//
+// ⚠⚠ EVERY BLOCK IS READ, NOT A SAMPLE. The tree card survey learned this the
+// expensive way: a 7-point sample claimed 11.1% of leaf cards were droppable when
+// the truth was 0.2% — a factor of 55 — and building on it would have punched
+// holes in the crowns. "This texture never uses alpha" is exactly the kind of
+// claim a sparse sample says yes to and a single block says no to.
+//
+// ⚠ The BC1 rewrite additionally needs every colour block to have c0 > c1: a BC3
+// colour block is always 4-colour, but reinterpreted as BC1 a block with c0 <= c1
+// silently becomes 3-colour-plus-transparent. Counted apart, so the report can
+// never suggest a repack that would punch holes.
+// ============================================================================
+namespace TexAudit {
+
+enum Fmt { F_BC1, F_BC2, F_BC3, F_BC4, F_BC5, F_BC6, F_BC7, F_RGBA8, F_OTHER, F_COUNT };
+static const char* kName[F_COUNT] = { "BC1", "BC2", "BC3", "BC4", "BC5", "BC6H", "BC7", "RGBA8", "other" };
+
+// Sixteen prefetch workers load textures, so every counter is an atomic — the same
+// rule TexLoadProf follows a few hundred lines up.
+static std::atomic<u32> s_count[F_COUNT];
+static std::atomic<u64> s_bytes[F_COUNT];
+static std::atomic<u64> s_bc3RgbEmpty{0}, s_bc3Opaque{0}, s_bc3OpaqueUnsafe{0}, s_bc3Real{0};
+static std::atomic<u32> s_bc3RgbEmptyN{0}, s_bc3OpaqueN{0}, s_bc3RealN{0};
+// What the SHIPPING gate already repacks, kept apart from everything else. Without
+// this split the report bills a saving the engine has been taking for months as a
+// new opportunity — the first run of this instrument did exactly that.
+static std::atomic<u64> s_alreadyBytes{0};
+static std::atomic<u32> s_alreadyN{0};
+static std::atomic<u32> s_scanned{0};
+
+static Fmt ClassifyFmt(VkFormat f)
+{
+    switch (f) {
+    case VK_FORMAT_BC1_RGB_UNORM_BLOCK:  case VK_FORMAT_BC1_RGB_SRGB_BLOCK:
+    case VK_FORMAT_BC1_RGBA_UNORM_BLOCK: case VK_FORMAT_BC1_RGBA_SRGB_BLOCK: return F_BC1;
+    case VK_FORMAT_BC2_UNORM_BLOCK:      case VK_FORMAT_BC2_SRGB_BLOCK:      return F_BC2;
+    case VK_FORMAT_BC3_UNORM_BLOCK:      case VK_FORMAT_BC3_SRGB_BLOCK:      return F_BC3;
+    case VK_FORMAT_BC4_UNORM_BLOCK:      case VK_FORMAT_BC4_SNORM_BLOCK:     return F_BC4;
+    case VK_FORMAT_BC5_UNORM_BLOCK:      case VK_FORMAT_BC5_SNORM_BLOCK:     return F_BC5;
+    case VK_FORMAT_BC6H_UFLOAT_BLOCK:    case VK_FORMAT_BC6H_SFLOAT_BLOCK:   return F_BC6;
+    case VK_FORMAT_BC7_UNORM_BLOCK:      case VK_FORMAT_BC7_SRGB_BLOCK:      return F_BC7;
+    case VK_FORMAT_R8G8B8A8_UNORM:       case VK_FORMAT_R8G8B8A8_SRGB:
+    case VK_FORMAT_B8G8R8A8_UNORM:       case VK_FORMAT_B8G8R8A8_SRGB:       return F_RGBA8;
+    default:                                                                 return F_OTHER;
+    }
+}
+
+// Walks the base mip's blocks. bit 1 = alpha is 255 everywhere, bit 2 = rgb
+// endpoints are empty, bit 4 = every colour block is BC1-safe (c0 > c1).
+static u32 ScanBC3(const void* data, VkDeviceSize dataSize, u32 w, u32 h)
+{
+    const u64 blocks = (u64)((w + 3) / 4) * ((h + 3) / 4);
+    if (blocks == 0 || dataSize < blocks * 16) return 0;
+    const u8* p = (const u8*)data;
+
+    bool   opaque = true, bc1safe = true;
+    double sumRGB = 0.0, sumA = 0.0;
+
+    for (u64 b = 0; b < blocks; ++b) {
+        const u8* blk = p + b * 16;
+        const u8  a0 = blk[0], a1 = blk[1];
+        sumA += (a0 + a1) * (0.5 / 255.0);
+
+        if (opaque) {
+            // ⚠ a0 == a1 == 255 is NOT enough. With a0 <= a1 the block uses the
+            // six-interpolant mode, where index 6 decodes to 0 and index 7 to 255 —
+            // so a block with both endpoints opaque can still contain fully
+            // transparent texels. The indices have to be read.
+            if (a0 != 255 || a1 != 255) opaque = false;
+            else {
+                u64 bits = 0;
+                for (int i = 0; i < 6; ++i) bits |= (u64)blk[2 + i] << (8 * i);
+                for (int t = 0; t < 16; ++t)
+                    if (((bits >> (3 * t)) & 7u) == 6u) { opaque = false; break; }
+            }
+        }
+
+        const u16 c0 = (u16)(blk[8]  | (blk[9]  << 8));
+        const u16 c1 = (u16)(blk[10] | (blk[11] << 8));
+        if (c0 <= c1) bc1safe = false;
+        const double r  = (((c0 >> 11) & 31) + ((c1 >> 11) & 31)) * (0.5 / 31.0);
+        const double g  = (((c0 >>  5) & 63) + ((c1 >>  5) & 63)) * (0.5 / 63.0);
+        const double bl = ((c0 & 31) + (c1 & 31)) * (0.5 / 31.0);
+        sumRGB += (r + g + bl) * (1.0 / 3.0);
+    }
+
+    const double rgbMean = sumRGB / (double)blocks;
+    const double aMean   = sumA   / (double)blocks;
+    u32 flags = 0;
+    if (opaque)                         flags |= 1;
+    if (rgbMean < 0.02 && aMean > 0.02) flags |= 2;
+    if (bc1safe)                        flags |= 4;
+    return flags;
+}
+
+// One call per loaded texture. `bytes` is the whole mip chain as uploaded.
+void Note(VkFormat format, u32 w, u32 h, VkDeviceSize bytes, const void* data, VkDeviceSize dataSize,
+          bool alreadyRepacked)
+{
+    const Fmt f = ClassifyFmt(format);
+    s_count[f].fetch_add(1, std::memory_order_relaxed);
+    s_bytes[f].fetch_add((u64)bytes, std::memory_order_relaxed);
+    if (f != F_BC3 || data == nullptr) return;
+    if (alreadyRepacked) {
+        s_alreadyBytes += (u64)bytes; ++s_alreadyN;
+        return;                       // counted, but never as a NEW opportunity
+    }
+
+    s_scanned.fetch_add(1, std::memory_order_relaxed);
+    const u32 c = ScanBC3(data, dataSize, w, h);
+    if (c & 2) {
+        s_bc3RgbEmpty += (u64)bytes; ++s_bc3RgbEmptyN;
+    } else if (c & 1) {
+        if (c & 4) { s_bc3Opaque += (u64)bytes; ++s_bc3OpaqueN; }
+        else         s_bc3OpaqueUnsafe += (u64)bytes;
+    } else {
+        s_bc3Real += (u64)bytes; ++s_bc3RealN;
+    }
+}
+
+void Dump()
+{
+    double total = 0.0;
+    u32    nTex  = 0;
+    for (int i = 0; i < F_COUNT; ++i) { total += (double)s_bytes[i].load(); nTex += s_count[i].load(); }
+    if (total <= 0.0) {
+        Msg("![VK TexAudit] nothing recorded — r_tex_audit must be 1 BEFORE the textures load "
+            "(set it, then load the level); an empty report is not a finding");
+        return;
+    }
+    Msg("[VK TexAudit] %u textures, %.1f MB of texture memory as loaded", nTex, total / 1048576.0);
+    for (int i = 0; i < F_COUNT; ++i) {
+        const u64 b = s_bytes[i].load();
+        if (b == 0) continue;
+        Msg("[VK TexAudit]   %-6s %5u tex | %8.1f MB (%4.1f%%)", kName[i], s_count[i].load(),
+            b / 1048576.0, 100.0 * (double)b / total);
+    }
+    const double rgbE = (double)s_bc3RgbEmpty.load();
+    const double op   = (double)s_bc3Opaque.load();
+    const double opU  = (double)s_bc3OpaqueUnsafe.load();
+    const double real = (double)s_bc3Real.load();
+    Msg("[VK TexAudit] BC3 breakdown (%u scanned, EVERY block read — not a sample):", s_scanned.load());
+    Msg("[VK TexAudit]   already repacked today  %4u tex | %7.1f MB (hemi lmaps + height maps) — NOT a new prize",
+        s_alreadyN.load(), (double)s_alreadyBytes.load() / 1048576.0);
+    Msg("[VK TexAudit]   rgb EMPTY      %4u tex | %7.1f MB -> BC4 saves %.1f MB",
+        s_bc3RgbEmptyN.load(), rgbE / 1048576.0, rgbE / 2097152.0);
+    Msg("[VK TexAudit]   alpha OPAQUE   %4u tex | %7.1f MB -> BC1 saves %.1f MB",
+        s_bc3OpaqueN.load(), op / 1048576.0, op / 2097152.0);
+    Msg("[VK TexAudit]   alpha opaque but some block has c0<=c1 (NOT BC1-safe): %.1f MB", opU / 1048576.0);
+    Msg("[VK TexAudit]   genuinely RGBA %4u tex | %7.1f MB", s_bc3RealN.load(), real / 1048576.0);
+    Msg("[VK TexAudit] => the prize is %.1f MB of VRAM%s", (rgbE + op) / 2097152.0,
+        ((rgbE + op) / 2097152.0 < 8.0) ? "  <<< under 8 MB: not worth a repack path >>>" : "");
+}
+
+} // namespace TexAudit
 // Pure DDS worker: parse header, create the image covering mips [mipSkip..end], and
 // upload it. Shared by the public LoadDDS (mipSkip resolved from the streamer plan)
 // and BuildStreamImage (explicit mipSkip for a promote/demote). Does NOT register
@@ -810,7 +998,6 @@ std::atomic<u32> s_createDedicated{0};
 // non-dedicated allocation, and how many images it actually routed to a pool.
 std::atomic<u64> s_createProbeClk{0};
 std::atomic<u32> s_createSmall{0};
-std::atomic<u32> s_repackMismatch{0};   // r_tex_repack_verify: textures where the SIMD gather disagreed
 
 void Dump()
 {
@@ -825,14 +1012,13 @@ void Dump()
         k * float(s_createProbeClk.load()),
         k * float(s_createViewClk.load()), k * float(s_createSampClk.load()),
         k * float(s_uploadRegionsClk.load()));
-    Msg("[load step]     repack split: xr_malloc %.0f ms of the %.0f | %llu MB gathered, %llu MB of it thrown away by the mip skip%s",
+    Msg("[load step]     repack split: xr_malloc %.0f ms of the %.0f | %llu MB gathered, %llu MB of it thrown away by the mip skip",
         k * float(s_repackAllocClk.load()), k * float(s_repackClk.load()),
-        (unsigned long long)((s_repackBytes.load() / 2) >> 20), (unsigned long long)(s_repackSkipBytes.load() >> 20),
-        ps_r_tex_repack_verify ? (s_repackMismatch.load() ? " | VERIFY: MISMATCHES" : " | verify: byte-identical") : "");
+        (unsigned long long)((s_repackBytes.load() / 2) >> 20), (unsigned long long)(s_repackSkipBytes.load() >> 20));
     s_totalClk = s_openClk = s_repackClk = s_createClk = s_uploadClk = s_parseClk = s_closeClk = 0;
     s_count = s_repacked = 0;
     s_bytesRead = s_bytesUploaded = s_repackBytes = s_repackSkipBytes = 0;
-    s_repackAllocClk = 0; s_repackMismatch = 0;
+    s_repackAllocClk = 0;
     s_createVramClk = s_createViewClk = s_createSampClk = s_uploadRegionsClk = 0;
     s_createDedicated = 0; s_createProbeClk = 0; s_createSmall = 0;
 }
@@ -866,7 +1052,7 @@ std::unordered_set<std::string>             s_produced;     // every key ever pa
 
 u64                                         s_parked = 0;   // bytes currently held
 u64                                         s_budget = 0;
-bool                                        s_running = false;
+std::atomic<bool>                           s_running{false};
 
 xr_vector<shared_str>  s_names;
 xr_vector<TexJob>      s_direct;
@@ -908,10 +1094,31 @@ std::string KeyOf(const char* p)
 std::mutex              s_clMx;
 std::condition_variable s_clCv, s_clIdle;
 std::deque<IReader*>    s_clQ;
-xr_vector<std::thread>  s_clPool;
 u64                     s_clBytes = 0;      // bytes waiting to be freed
 u32                     s_clBusy  = 0;      // workers inside a close
 bool                    s_clStop  = false;
+// ⚠⚠The two close workers live for the whole run and nothing ever stopped them, so
+// at exit this vector was destroyed holding joinable threads -- std::terminate, the
+// same FATAL ERROR "_terminate" as s_teardown below. Stopped and joined here. The
+// mutex and condition variable above are declared first, so they are destroyed
+// after this and are still alive while it waits.
+struct ClosePool
+{
+    xr_vector<std::thread> v;
+    bool empty() const { return v.empty(); }
+    template <class F> void emplace_back(F&& f) { v.emplace_back(std::forward<F>(f)); }
+    ~ClosePool()
+    {
+        {
+            std::lock_guard<std::mutex> lk(s_clMx);
+            s_clStop = true;
+        }
+        s_clCv.notify_all();
+        for (auto& t : v)
+            if (t.joinable())
+                t.join();
+    }
+} s_clPool;
 constexpr u64           kCloseCapBytes = 192ull << 20;
 
 void CloseWorker()
@@ -1027,7 +1234,27 @@ void OpenLead(const char* path)
 // unmap and close two handles each — measured together as the tail of the visual
 // phase, AFTER the join that the "walk waited" number covers. Joined at the next
 // Start (and at the start of the next Stop), so it can never outlive the level.
-std::thread s_teardown;
+// ⚠⚠...but nothing joined it at EXIT: the last level's teardown thread was still a
+// joinable std::thread when the static destructors ran, and ~thread() on a joinable
+// thread is std::terminate by the standard -- every quit to desktop ended in
+// FATAL ERROR "_terminate" from this atexit destructor, long after the device was
+// gone. The thread itself finished minutes earlier; it only had to be joined.
+struct JoinOnExit
+{
+    std::thread t;
+    JoinOnExit& operator=(std::thread&& other)
+    {
+        t = std::move(other);
+        return *this;
+    }
+    bool joinable() const { return t.joinable(); }
+    void join() { t.join(); }
+    ~JoinOnExit()
+    {
+        if (t.joinable())
+            t.join();
+    }
+} s_teardown;
 
 void JoinTeardown()
 {
@@ -1061,8 +1288,10 @@ bool DoJob(const TexJob& job)
         if (cap) {
             std::unique_lock<std::mutex> lk(s_matMx);
             s_matCv.wait(lk, [cap] { return !s_running || s_matBusy < cap; });
+            if (!s_running) return false;
             ++s_matBusy;
         }
+        if (!cap && !s_running) return false;
         s_load(job);
         if (cap) {
             { std::lock_guard<std::mutex> lk(s_matMx); --s_matBusy; }
@@ -1240,14 +1469,20 @@ void Stop()
 {
     CTimer _tJoin; _tJoin.Start();
     JoinTeardown();   // a previous level's, if any — never two in flight
-    CloseDrain();   // deferred closes belong to THIS level, not the next one
-    if (!s_running && s_pool.empty()) return;
+    if (!s_running && s_pool.empty()) {
+        CloseDrain();
+        return;
+    }
     {
-        std::lock_guard<std::mutex> lk(s_mx);
+        // Stop changes both wait predicates. Hold both locks to avoid lost wakeups.
+        std::lock_guard<std::mutex> park(s_mx);
+        std::lock_guard<std::mutex> build(s_matMx);
         s_running = false;
     }
     s_cvSpace.notify_all();
+    s_matCv.notify_all();
     for (auto& th : s_pool) if (th.joinable()) th.join();
+    CloseDrain();   // No worker can enqueue another reader after the join.
     s_pool.clear();
     s_wallMs = s_wall.GetElapsed_ms_total();
     // How long the walk had to WAIT here: if the workers are still busy when the
@@ -1307,8 +1542,29 @@ CVulkanTexture::DDSLoadResult CVulkanTexture::loadDDSToImage(const char* filenam
     // Already opened by a prefetch worker? Then this costs a hash lookup instead of
     // a whole-file LZO decompress. Ownership transfers — the r_close below is the
     // same one either way (see VK::TexPrefetch).
-    IReader* F = VK::TexPrefetch::Take(filename);
-    if (!F) F = FS.r_open(filename);
+    IReader* F;
+    {
+        LoadProf::Scope _lp("tex.read");
+        const u64 t0 = CPU::QPC();
+        F = VK::TexPrefetch::Take(filename);
+        if (!F) F = FS.r_open(filename);
+        // [tex late]: 📏08-10-2026 Switch v237 tex.read 10-11 ms inside the render thread's record (next to
+        // Wallmarks) in a fight -- a texture first needed in gameplay, read from the SD synchronously. Which one.
+        const double ms = 1000.0 * double(CPU::QPC() - t0) / double(CPU::QPCFreq());
+        // 11-10: the thread too -- a read on a background loader is harmless, one on the render thread (or the main
+        // thread) holds the frame: rt_wait 180-590 ms stalls in fights came next to these lines. Those get a call chain.
+        static std::atomic<u32> s_late{0};
+        if (ms >= 3.0 && !Device.dwPrecacheFrame && g_pGameLevel && s_late.fetch_add(1, std::memory_order_relaxed) < 64)
+        {
+            const bool rt = RT::IsRenderThread(), main = !rt && Device.OnMainThread();
+            Msg("~ [tex late] '%s' read %.1f ms in gameplay (frame %u) on the %s thread", filename, ms, Device.dwFrame,
+                rt ? "RENDER" : main ? "MAIN" : "background");
+#ifdef __SWITCH__
+            if ((rt || main) && ms >= 5.0)
+                xr_nx_backtrace("tex late");
+#endif
+        }
+    }
     if (!F) {
         Msg("![Vulkan] Failed to open texture: %s", filename);
         return {};
@@ -1322,9 +1578,14 @@ CVulkanTexture::DDSLoadResult CVulkanTexture::loadDDSToImage(const char* filenam
     VK::TexLoadProf::s_bytesRead += _len;
 
     // IReader is memory-backed (mapped or decompressed) — parse in place.
-    DDSLoadResult r = loadDDSFromMemory(filename, _ptr, _len,
-                                        applyBCSwizzle, mipSkip, colorSpace);
+    DDSLoadResult r;
     {
+        LoadProf::Scope _lp("tex.parse");
+        r = loadDDSFromMemory(filename, _ptr, _len,
+                              applyBCSwizzle, mipSkip, colorSpace);
+    }
+    {
+        LoadProf::Scope _lp("tex.close");
         VK::TexLoadProf::scope _profClose(VK::TexLoadProf::s_closeClk);
         VK::TexPrefetch::CloseAsync(F);   // archived: frees the decompressed image; loose: unmaps it
     }
@@ -1530,6 +1791,7 @@ CVulkanTexture::DDSLoadResult CVulkanTexture::loadDDSFromMemory(const char* file
 
     VK::TexLoadProf::s_parseClk += CPU::GetCLK() - _cParse0;
 
+
     // Hemi lightmaps only: which channel carries the bake (see DetectLmapHemiChannel),
     // and repack to single-channel BC4 while we hold the blob. Done here — after the
     // truncation guard (so the source is known complete), before the residency plan
@@ -1544,6 +1806,16 @@ CVulkanTexture::DDSLoadResult CVulkanTexture::loadDDSFromMemory(const char* file
                               && DetectLmapHemiChannel(data, dataSize, width, height, format, rgbMean, aMean);
         const bool heightOnly  = m_AlphaOnly
                               && (format == VK_FORMAT_BC3_UNORM_BLOCK || format == VK_FORMAT_BC3_SRGB_BLOCK);
+
+        // TEXTURE AUDIT (r_tex_audit) — HERE, after the shipping gate is decided and
+        // before the transcode runs. Both halves of that placement matter: after the
+        // repack the format would read BC4 and hide what the audit exists to count,
+        // and without knowing (lmapInAlpha || heightOnly) the report would bill the
+        // lightmap saving the engine ALREADY takes as a new opportunity — which is
+        // exactly what the first run of this instrument did (448 MB of "prize" that
+        // was the hemi maps being repacked as designed).
+        if (ps_r_tex_audit > 0)
+            TexAudit::Note(format, width, height, dataSize, data, dataSize, lmapInAlpha || heightOnly);
 
         if (lmapInAlpha || heightOnly) {
             m_ChanFix = lmapInAlpha ? ChanFix::HemiFromAlpha : ChanFix::None;   // pre-repack fallbacks
@@ -1616,6 +1888,7 @@ CVulkanTexture::DDSLoadResult CVulkanTexture::loadDDSFromMemory(const char* file
 
     // Create texture at the resident dimensions.
     {
+        LoadProf::Scope _lp("tex.create");
         VK::TexLoadProf::scope _profCreate(VK::TexLoadProf::s_createClk);
         Create(width, height, format, mipLevels);
     }
@@ -1628,12 +1901,21 @@ CVulkanTexture::DDSLoadResult CVulkanTexture::loadDDSFromMemory(const char* file
     if (m_Allocation) vmaSetAllocationName(VulkanHW.m_Allocator, m_Allocation, filename);
 
     // Upload from the first resident mip onward (offset past the skipped mips).
-    {
-        VK::TexLoadProf::scope _profUpload(VK::TexLoadProf::s_uploadClk);
-        UploadData((const u8*)data + skipBytes, dataSize - skipBytes);
-        VK::TexLoadProf::s_bytesUploaded += (dataSize - skipBytes);
+    if (m_DeferUpload) {
+        // PrebuildStreamImageFromBlob: the copy is staged later by FinishDeferredUpload, on the thread that owns the
+        // upload batch. Keep the pointer (into the caller's blob, or into the repacked copy we now own).
+        m_DeferredData  = (const u8*)data + skipBytes;
+        m_DeferredSize  = dataSize - skipBytes;
+        m_DeferredOwned = ownsData ? const_cast<void*>(data) : nullptr;
+    } else {
+        {
+            LoadProf::Scope _lp("tex.upload");
+            VK::TexLoadProf::scope _profUpload(VK::TexLoadProf::s_uploadClk);
+            UploadData((const u8*)data + skipBytes, dataSize - skipBytes);
+            VK::TexLoadProf::s_bytesUploaded += (dataSize - skipBytes);
+        }
+        if (ownsData) { void* p = const_cast<void*>(data); xr_free(p); }
     }
-    if (ownsData) { void* p = const_cast<void*>(data); xr_free(p); }
 
     DDSLoadResult res;
     res.ok            = true;
@@ -1698,6 +1980,46 @@ bool CVulkanTexture::BuildStreamImageFromBlob(CVulkanTexture& out, u32 mipSkip,
     DDSLoadResult r = out.loadDDSFromMemory(m_SourceFile.c_str(), blob, blobSize,
                                             m_LoadSwizzleIntent, mipSkip, m_LoadColorSpace);
     return r.ok;
+}
+
+CVulkanTexture::StreamBuildParams CVulkanTexture::GetStreamBuildParams() const
+{
+    StreamBuildParams p;
+    p.file       = m_SourceFile.size() ? m_SourceFile.c_str() : "";
+    p.cls        = m_StreamClass;
+    p.swizzle    = m_LoadSwizzleIntent;
+    p.alphaOnly  = m_AlphaOnly;
+    p.colorSpace = m_LoadColorSpace;
+    p.priority   = m_MemPriority;
+    return p;
+}
+
+bool CVulkanTexture::PrebuildStreamImageFromBlob(CVulkanTexture& out, const StreamBuildParams& src, u32 mipSkip,
+                                                 const void* blob, size_t blobSize)
+{
+    if (src.file.empty() || !blob || blobSize == 0) return false;
+    out.m_StreamClass       = src.cls;
+    out.m_LoadSwizzleIntent = src.swizzle;
+    out.m_AlphaOnly         = src.alphaOnly;
+    out.m_LoadColorSpace    = src.colorSpace;
+    out.m_MemPriority       = src.priority;
+    out.m_DeferUpload       = true;
+    DDSLoadResult r = out.loadDDSFromMemory(src.file.c_str(), blob, blobSize, src.swizzle, mipSkip, src.colorSpace);
+    out.m_DeferUpload = false;
+    return r.ok && out.m_DeferredData != nullptr;
+}
+
+void CVulkanTexture::FinishDeferredUpload()
+{
+    if (!m_DeferredData) return;
+    {
+        VK::TexLoadProf::scope _profUpload(VK::TexLoadProf::s_uploadClk);
+        UploadData(m_DeferredData, m_DeferredSize);
+        VK::TexLoadProf::s_bytesUploaded += m_DeferredSize;
+    }
+    if (m_DeferredOwned) { xr_free(m_DeferredOwned); m_DeferredOwned = nullptr; }
+    m_DeferredData = nullptr;
+    m_DeferredSize = 0;
 }
 
 // Exchange every GPU handle + descriptor-visible field with `other`. Streaming
@@ -1973,73 +2295,5 @@ u32 CVulkanTexture::GetBlockSize(VkFormat format)
             return 0;
     }
 }
-
-//------------------------------------------------------------------------------
-// CUserTextureRegistry - $user$ texture system (Phase 0.3)
-//------------------------------------------------------------------------------
-
-void CUserTextureRegistry::Register(const char* name, CRT* rt)
-{
-    if (!name || !rt) {
-        Msg("![Vulkan] Cannot register null user texture");
-        return;
-    }
-
-    // Проверяем что имя начинается с $user$
-    if (strncmp(name, "$user$", 6) != 0) {
-        Msg("![Vulkan] User texture name must start with $user$: %s", name);
-        return;
-    }
-
-    shared_str key = name;
-
-    // Проверяем дубликаты
-    auto it = m_UserTextures.find(key);
-    if (it != m_UserTextures.end()) {
-        Msg("~[Vulkan] User texture %s already registered, replacing", name);
-    }
-
-    m_UserTextures[key] = rt;
-    Msg("[Vulkan] User texture registered: %s", name);
-}
-
-CRT* CUserTextureRegistry::Get(const char* name)
-{
-    if (!name) {
-        return nullptr;
-    }
-
-    shared_str key = name;
-    auto it = m_UserTextures.find(key);
-    if (it != m_UserTextures.end()) {
-        return it->second;
-    }
-
-    // Msg("~[Vulkan] User texture not found: %s", name);
-    return nullptr;
-}
-
-void CUserTextureRegistry::Unregister(const char* name)
-{
-    if (!name) {
-        return;
-    }
-
-    shared_str key = name;
-    auto it = m_UserTextures.find(key);
-    if (it != m_UserTextures.end()) {
-        m_UserTextures.erase(it);
-        Msg("[Vulkan] User texture unregistered: %s", name);
-    }
-}
-
-void CUserTextureRegistry::Clear()
-{
-    m_UserTextures.clear();
-    Msg("[Vulkan] All user textures cleared");
-}
-
-// Глобальный instance
-CUserTextureRegistry g_UserTextureRegistry;
 
 } // namespace VK

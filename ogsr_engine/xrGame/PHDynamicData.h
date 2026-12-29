@@ -9,8 +9,6 @@
 #include "MathUtils.h"
 
 
-class PHDynamicData;
-
 class PHDynamicData
 {
 public:

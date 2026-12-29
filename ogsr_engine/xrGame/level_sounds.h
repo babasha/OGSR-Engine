@@ -22,9 +22,6 @@ public:
 // music interface
 struct SMusicTrack
 {
-#ifdef DEBUG
-    shared_str m_DbgName;
-#endif
     ref_sound m_Sources[2];
     bool stereo{};
     Ivector2 m_ActiveTime;

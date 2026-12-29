@@ -1,31 +1,31 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "base_monster.h"
 #include "../../../PhysicsShell.h"
-#include "../../../hit.h"
+#include "../../../Hit.h"
 #include "../../../PHDestroyable.h"
 #include "../../../CharacterPhysicsSupport.h"
 #include "game_level_cross_table.h"
 #include "game_graph.h"
-#include "../../../phmovementcontrol.h"
+#include "../../../PHMovementControl.h"
 #include "../ai_monster_squad_manager.h"
-#include "xrserver_objects_alife_monsters.h"
+#include "xrServer_Objects_ALife_Monsters.h"
 #include "../corpse_cover.h"
 #include "../../../cover_evaluators.h"
 #include "../../../seniority_hierarchy_holder.h"
 #include "../../../team_hierarchy_holder.h"
 #include "../../../squad_hierarchy_holder.h"
 #include "../../../group_hierarchy_holder.h"
-#include "../../../phdestroyable.h"
+#include "../../../PHDestroyable.h"
 #include "../../../../Include/xrRender/KinematicsAnimated.h"
 #include "../../../../Include/xrRender/Kinematics.h"
 #include "../../../detail_path_manager.h"
-#include "../../../hudmanager.h"
+#include "../../../HUDManager.h"
 #include "../../../memory_manager.h"
 #include "../../../visual_memory_manager.h"
 #include "../monster_velocity_space.h"
-#include "../../../entitycondition.h"
+#include "../../../EntityCondition.h"
 #include "../../../sound_player.h"
-#include "../../../level.h"
+#include "../../../Level.h"
 #include "../../../ui/UIMainIngameWnd.h"
 #include "../state_manager.h"
 #include "../controlled_entity.h"
@@ -35,10 +35,10 @@
 #include "../control_path_builder_base.h"
 #include "../monster_cover_manager.h"
 #include "../monster_home.h"
-#include "../../../inventory.h"
-#include "../../../xrserver.h"
+#include "../../../Inventory.h"
+#include "../../../xrServer.h"
 #include "../ai_monster_squad.h"
-#include "../../../actor.h"
+#include "../../../Actor.h"
 #include "../../../ai_object_location.h"
 #include "../../../ai_space.h"
 #include "script_engine.h"
@@ -304,6 +304,14 @@ void CBaseMonster::UpdateCL()
 
     inherited::UpdateCL();
 
+    // server-driven puppet on a pure network client: no local AI, but the
+    // physics shell stays alive
+    if (!Level().Server)
+    {
+        m_pPhysics_support->in_UpdateCL();
+        return;
+    }
+
     if (g_Alive())
     {
         update_enemy_accessible_and_at_home_info();
@@ -319,6 +327,14 @@ void CBaseMonster::UpdateCL()
 
 void CBaseMonster::shedule_Update(u32 dt)
 {
+    // server-driven puppet on a pure network client: skip local AI scheduling
+    // entirely, keep the physics shell ticking
+    if (!Level().Server)
+    {
+        m_pPhysics_support->in_shedule_Update(dt);
+        return;
+    }
+
     inherited::shedule_Update(dt);
 
     // update_eyes_visibility		();
@@ -338,10 +354,6 @@ void CBaseMonster::shedule_Update(u32 dt)
     Morale.update_schedule(dt);
 
     m_pPhysics_support->in_shedule_Update(dt);
-
-#ifdef DEBUG
-    show_debug_info();
-#endif
 }
 
 //////////////////////////////////////////////////////////////////////
@@ -457,14 +469,6 @@ void CBaseMonster::ChangeTeam(int team, int squad, int group)
 {
     if ((team == g_Team()) && (squad == g_Squad()) && (group == g_Group()))
         return;
-
-#ifdef DEBUG
-    if (!g_Alive())
-    {
-        ai().script_engine().print_stack();
-        VERIFY2(g_Alive(), "you are trying to change team of a dead entity");
-    }
-#endif // DEBUG
 
     // remove from current team
     monster_squad().remove_member((u8)g_Team(), (u8)g_Squad(), (u8)g_Group(), this);
@@ -914,8 +918,6 @@ float CBaseMonster::get_attack_on_move_update_side_period() { return m_attack_on
 
 float CBaseMonster::get_attack_on_move_prediction_factor() { return m_attack_on_move_params.prediction_factor; }
 
-float CBaseMonster::get_attack_on_move_prepare_radius() { return m_attack_on_move_params.prepare_radius; }
-
 float CBaseMonster::get_attack_on_move_prepare_time() { return m_attack_on_move_params.prepare_time; }
 
 float CBaseMonster::get_psy_influence()
@@ -948,59 +950,3 @@ void CBaseMonster::play_detector_sound()
 
 bool CBaseMonster::is_jumping() { return m_com_manager.is_jumping(); }
 
-void CBaseMonster::update_eyes_visibility()
-{
-    if (!m_left_eye_bone_name)
-    {
-        return;
-    }
-
-    IKinematics* const skeleton = smart_cast<IKinematics*>(Visual());
-    if (!skeleton)
-    {
-        return;
-    }
-
-    u16 const left_eye_bone_id = skeleton->LL_BoneID(m_left_eye_bone_name);
-    u16 const right_eye_bone_id = skeleton->LL_BoneID(m_right_eye_bone_name);
-
-    R_ASSERT(left_eye_bone_id != u16(-1) && right_eye_bone_id != u16(-1));
-
-    bool eyes_visible = !g_Alive() || get_screen_space_coverage_diagonal() > 0.05f;
-
-    bool const was_visible = !!skeleton->LL_GetBoneVisible(left_eye_bone_id);
-    skeleton->LL_SetBoneVisible(left_eye_bone_id, eyes_visible, true);
-    skeleton->LL_SetBoneVisible(right_eye_bone_id, eyes_visible, true);
-
-    if (!was_visible && eyes_visible)
-    {
-        skeleton->CalculateBones_Invalidate();
-        skeleton->CalculateBones();
-    }
-}
-
-float CBaseMonster::get_screen_space_coverage_diagonal()
-{
-    Fbox b = Visual()->getVisData().box;
-
-    Fmatrix xform;
-    xform.mul(Device.mFullTransform, XFORM());
-    Fvector2 mn = {flt_max, flt_max}, mx = {flt_min, flt_min};
-
-    for (u32 k = 0; k < 8; ++k)
-    {
-        Fvector p;
-        b.getpoint(k, p);
-        xform.transform(p);
-        mn.x = std::min(mn.x, p.x);
-        mn.y = std::min(mn.y, p.y);
-        mx.x = std::max(mx.x, p.x);
-        mx.y = std::max(mx.y, p.y);
-    }
-
-    float const width = mx.x - mn.x;
-    float const height = mx.y - mn.y;
-
-    float const average_diagonal = _sqrt(width * height);
-    return average_diagonal;
-}

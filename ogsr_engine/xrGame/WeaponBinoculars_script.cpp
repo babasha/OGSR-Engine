@@ -1,5 +1,5 @@
-#include "stdafx.h"
-#include "weaponbinoculars.h"
+#include "StdAfx.h"
+#include "WeaponBinoculars.h"
 
 using namespace luabind;
 

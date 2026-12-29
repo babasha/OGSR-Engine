@@ -6,14 +6,15 @@
 //	Description : Script entity class
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
+#include "../xrCore/load_prof.h"   // per-spawn breakdown
 #include "script_entity.h"
 #include "CustomMonster.h"
-#include "..\xr_3da\feel_vision.h"
-#include "..\Include/xrRender/Kinematics.h"
-#include "..\Include/xrRender/KinematicsAnimated.h"
+#include "../xr_3da/Feel_Vision.h"
+#include "../Include/xrRender/Kinematics.h"
+#include "../Include/xrRender/KinematicsAnimated.h"
 #include "script_entity_action.h"
-#include "weapon.h"
+#include "Weapon.h"
 #include "ParticlesObject.h"
 #include "script_game_object.h"
 #include "script_engine.h"
@@ -110,12 +111,6 @@ void CScriptEntity::SetScriptControl(const bool bScriptControl, shared_str caSci
 
     m_bScriptControl = bScriptControl;
     m_caScriptName = caSciptName;
-#ifdef DEBUG
-    if (bScriptControl)
-        ai().script_engine().script_log(ScriptStorage::eLuaMessageTypeInfo, "Script %s set object %s under its control", *caSciptName, *object().cName());
-    else
-        ai().script_engine().script_log(ScriptStorage::eLuaMessageTypeInfo, "Script %s freed object %s from its control", *caSciptName, *object().cName());
-#endif
     if (!bScriptControl)
         ResetScriptData(this);
 }
@@ -228,17 +223,10 @@ void CScriptEntity::vfFinishAction(CScriptEntityAction* tpEntityAction)
 void CScriptEntity::ProcessScripts()
 {
     CScriptEntityAction* l_tpEntityAction = 0;
-#ifdef DEBUG
-    bool empty_queue = m_tpActionQueue.empty();
-#endif
     while (!m_tpActionQueue.empty())
     {
         l_tpEntityAction = m_tpActionQueue.front();
         VERIFY(l_tpEntityAction);
-#ifdef DEBUG
-//		if (!xr_strcmp("m_stalker_wounded",*object().cName()))
-//			Msg			("%6d Processing action : %s",Device.dwTimeGlobal,*l_tpEntityAction->m_tAnimationAction.m_caAnimationToPlay);
-#endif
 
         if (m_tpCurrentEntityAction != l_tpEntityAction)
             l_tpEntityAction->initialize();
@@ -248,17 +236,7 @@ void CScriptEntity::ProcessScripts()
         if (!l_tpEntityAction->CheckIfActionCompleted())
             break;
 
-#ifdef DEBUG
-//		if (!xr_strcmp("m_stalker_wounded",*object().cName()))
-//			Msg			("%6d Action completed : %s",Device.dwTimeGlobal,*l_tpEntityAction->m_tAnimationAction.m_caAnimationToPlay);
-#endif
-
         vfFinishAction(l_tpEntityAction);
-
-#ifdef DEBUG
-        if (psAI_Flags.is(aiLua))
-            Msg("Entity Action removed!!!");
-#endif
 
         xr_delete(l_tpEntityAction);
         m_tpActionQueue.erase(m_tpActionQueue.begin());
@@ -266,55 +244,43 @@ void CScriptEntity::ProcessScripts()
 
     if (m_tpActionQueue.empty())
     {
-#ifdef DEBUG
-        if (empty_queue)
-            ai().script_engine().script_log(ScriptStorage::eLuaMessageTypeInfo, "Object %s has an empty script queue!", *object().cName());
-#endif
         return;
     }
 
-    //try
-    //{
-        bool l_bCompleted;
-        l_bCompleted = l_tpEntityAction->m_tWatchAction.m_bCompleted;
-        bfAssignWatch(l_tpEntityAction);
-        if (l_tpEntityAction->m_tWatchAction.m_bCompleted && !l_bCompleted)
-            object().callback(GameObject::eActionTypeWatch)(object().lua_game_object(), u32(eActionTypeWatch));
+    bool l_bCompleted;
+    l_bCompleted = l_tpEntityAction->m_tWatchAction.m_bCompleted;
+    bfAssignWatch(l_tpEntityAction);
+    if (l_tpEntityAction->m_tWatchAction.m_bCompleted && !l_bCompleted)
+        object().callback(GameObject::eActionTypeWatch)(object().lua_game_object(), u32(eActionTypeWatch));
 
-        l_bCompleted = l_tpEntityAction->m_tAnimationAction.m_bCompleted;
-        bfAssignAnimation(l_tpEntityAction);
+    l_bCompleted = l_tpEntityAction->m_tAnimationAction.m_bCompleted;
+    bfAssignAnimation(l_tpEntityAction);
 
-        l_bCompleted = l_tpEntityAction->m_tSoundAction.m_bCompleted;
-        bfAssignSound(l_tpEntityAction);
-        if (l_tpEntityAction->m_tSoundAction.m_bCompleted && !l_bCompleted)
-            object().callback(GameObject::eActionTypeSound)(object().lua_game_object(), u32(eActionTypeSound));
+    l_bCompleted = l_tpEntityAction->m_tSoundAction.m_bCompleted;
+    bfAssignSound(l_tpEntityAction);
+    if (l_tpEntityAction->m_tSoundAction.m_bCompleted && !l_bCompleted)
+        object().callback(GameObject::eActionTypeSound)(object().lua_game_object(), u32(eActionTypeSound));
 
-        l_bCompleted = l_tpEntityAction->m_tParticleAction.m_bCompleted;
-        bfAssignParticles(l_tpEntityAction);
-        if (l_tpEntityAction->m_tParticleAction.m_bCompleted && !l_bCompleted)
-            object().callback(GameObject::eActionTypeParticle)(object().lua_game_object(), u32(eActionTypeParticle));
+    l_bCompleted = l_tpEntityAction->m_tParticleAction.m_bCompleted;
+    bfAssignParticles(l_tpEntityAction);
+    if (l_tpEntityAction->m_tParticleAction.m_bCompleted && !l_bCompleted)
+        object().callback(GameObject::eActionTypeParticle)(object().lua_game_object(), u32(eActionTypeParticle));
 
-        l_bCompleted = l_tpEntityAction->m_tObjectAction.m_bCompleted;
-        bfAssignObject(l_tpEntityAction);
-        if (l_tpEntityAction->m_tObjectAction.m_bCompleted && !l_bCompleted)
-            object().callback(GameObject::eActionTypeObject)(object().lua_game_object(), u32(eActionTypeObject));
+    l_bCompleted = l_tpEntityAction->m_tObjectAction.m_bCompleted;
+    bfAssignObject(l_tpEntityAction);
+    if (l_tpEntityAction->m_tObjectAction.m_bCompleted && !l_bCompleted)
+        object().callback(GameObject::eActionTypeObject)(object().lua_game_object(), u32(eActionTypeObject));
 
-        l_bCompleted = l_tpEntityAction->m_tMovementAction.m_bCompleted;
-        bfAssignMovement(l_tpEntityAction);
-        if (l_tpEntityAction->m_tMovementAction.m_bCompleted && !l_bCompleted)
-            object().callback(GameObject::eActionTypeMovement)(object().lua_game_object(), u32(eActionTypeMovement), -1);
+    l_bCompleted = l_tpEntityAction->m_tMovementAction.m_bCompleted;
+    bfAssignMovement(l_tpEntityAction);
+    if (l_tpEntityAction->m_tMovementAction.m_bCompleted && !l_bCompleted)
+        object().callback(GameObject::eActionTypeMovement)(object().lua_game_object(), u32(eActionTypeMovement), -1);
 
-        // Установить выбранную анимацию
-        if (!l_tpEntityAction->m_tAnimationAction.m_bCompleted)
-            bfScriptAnimation();
+    // Установить выбранную анимацию
+    if (!l_tpEntityAction->m_tAnimationAction.m_bCompleted)
+        bfScriptAnimation();
 
-        bfAssignMonsterAction(l_tpEntityAction);
-    /*}
-    catch (...)
-    {
-        Msg("!![CScriptEntity::ProcessScripts] Error found!");
-        ResetScriptData();
-    }*/
+    bfAssignMonsterAction(l_tpEntityAction);
 }
 
 bool CScriptEntity::bfAssignWatch(CScriptEntityAction* tpEntityAction) { return (GetCurrentAction() && !GetCurrentAction()->m_tWatchAction.m_bCompleted); }
@@ -371,9 +337,6 @@ bool CScriptEntity::bfAssignSound(CScriptEntityAction* tpEntityAction)
         if (!m_current_sound->_feedback())
             if (!l_tSoundAction.m_bStartedToPlay)
             {
-#ifdef DEBUG
-//				Msg									("%6d Starting sound %s",Device.dwTimeGlobal,*l_tSoundAction.m_caSoundToPlay);
-#endif
                 const Fmatrix& l_tMatrix = GetUpdatedMatrix(l_tSoundAction.m_caBoneName, l_tSoundAction.m_tSoundPosition, l_tSoundAction.m_tSoundAngles);
                 m_current_sound->play_at_pos(m_object, l_tMatrix.c, l_tSoundAction.m_bLooped ? sm_Looped : 0);
                 l_tSoundAction.m_bStartedToPlay = true;
@@ -448,11 +411,7 @@ bool CScriptEntity::bfAssignMovement(CScriptEntityAction* tpEntityAction)
     {
     case CScriptMovementAction::eGoalTypeObject: {
         CGameObject* l_tpGameObject = smart_cast<CGameObject*>(l_tMovementAction.m_tpObjectToGo);
-#ifdef DEBUG
-        THROW2(l_tpGameObject, "eGoalTypeObject specified, but no object passed!");
-#else
         R_ASSERT(l_tpGameObject);
-#endif
         m_monster->movement().set_path_type(MovementManager::ePathTypeLevelPath);
         //			Msg			("%6d Object %s, position [%f][%f][%f]",Device.dwTimeGlobal,*l_tpGameObject->cName(),VPUSH(l_tpGameObject->Position()));
         m_monster->movement().detail().set_dest_position(l_tpGameObject->Position());
@@ -480,15 +439,6 @@ bool CScriptEntity::bfAssignMovement(CScriptEntityAction* tpEntityAction)
         if (!ai().level_graph().valid_vertex_id(vertex_id))
             vertex_id = ai().level_graph().check_position_in_direction(object().ai_location().level_vertex_id(), object().Position(), l_tMovementAction.m_tDestinationPosition);
 
-#ifdef DEBUG
-        if (!ai().level_graph().valid_vertex_id(vertex_id))
-        {
-            string256 S;
-            sprintf_s(S, "Cannot find corresponding level vertex for the specified position [%f][%f][%f] for monster %s", VPUSH(l_tMovementAction.m_tDestinationPosition),
-                      *m_monster->cName());
-            THROW2(ai().level_graph().valid_vertex_id(vertex_id), S);
-        }
-#endif
         m_monster->movement().level_path().set_dest_vertex(vertex_id);
         break;
     }
@@ -531,13 +481,6 @@ void CScriptEntity::net_Destroy() { m_initialized = false; }
 
 LPCSTR CScriptEntity::GetPatrolPathName()
 {
-#ifdef DEBUG
-    if (!GetScriptControl())
-    {
-        Msg("!![CScriptEntity::GetPatrolPathName] Object [%s] is not under script control while you are trying to get patrol path name!", *m_object->cName());
-        return "";
-    }
-#endif
     if (m_tpActionQueue.empty())
     {
         Msg("!![CScriptEntity::GetPatrolPathName] Object [%s] m_tpActionQueue is empty!", *m_object->cName());
@@ -548,6 +491,7 @@ LPCSTR CScriptEntity::GetPatrolPathName()
 
 BOOL CScriptEntity::net_Spawn(CSE_Abstract* DC)
 {
+    LoadProf::Scope _lpNetSpawn("scriptentity.net_Spawn");
     m_initialized = true;
     object().setVisible(TRUE);
     object().setEnabled(TRUE);
@@ -587,10 +531,6 @@ bool CScriptEntity::bfScriptAnimation()
         if (m_tpScriptAnimation == m_tpNextAnimation)
             return (true);
 
-#ifdef DEBUG
-            // if (!xr_strcmp("m_stalker_wounded",*object().cName()))
-            //	Msg				("%6d Playing animation : %s , Object %s",Device.dwTimeGlobal,*GetCurrentAction()->m_tAnimationAction.m_caAnimationToPlay, *object().cName());
-#endif
         m_tpScriptAnimation = m_tpNextAnimation;
         IKinematicsAnimated* skeleton_animated = smart_cast<IKinematicsAnimated*>(object().Visual());
         LPCSTR animation_id = *GetCurrentAction()->m_tAnimationAction.m_caAnimationToPlay;

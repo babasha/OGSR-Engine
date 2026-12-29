@@ -8,6 +8,32 @@
 
 class NET_Packet;
 
+// Weather layout carried by the game-state header both sides of the wire agree on
+// (game_sv_GameState::net_Export_GameTime / game_cl_GameState::net_import_GameTime):
+//
+//   u32 weather_crc     digest of the cycle the server runs (0 = not dictating one)
+//   u8  channel_mask    which authoritative channels follow, one bit per
+//                       EWeatherChannel (see Environment.h), plus the WFX bit below
+//   f32 x popcount(mask & 0x0f)  channel values, in channel order, set bits only
+//   [if the WFX bit is set] u32 wfx_crc + f32 wfx_time_left
+//
+// Variable length on purpose: with no override held the sky costs five bytes a tick,
+// and a full stream costs twenty-one. Values go as exact floats rather than
+// quantised bytes -- wind is in cycle units and lightning is a period in seconds, so
+// a shared 0..1 scale would have been a guess about content we cannot see from here,
+// and the saving is a few hundred bytes a second per player.
+//
+// The mask is ALWAYS read, and its bits decide how many floats follow: both sides
+// must walk the channels in the same order or the packet cursor desynchronises for
+// everything that comes after the header.
+
+// Mask bits above the weather channels. Kept clear of bit 0..3 (EWeatherChannel).
+enum EWeatherSyncMaskBits
+{
+    eWeatherMask_Channels = 0x0f,     // bits 0..3, one per EWeatherChannel
+    eWeatherMask_FXPlaying = (1 << 7) // a weather effect is running on the server
+};
+
 struct RPoint
 {
     Fvector P;
@@ -123,15 +149,6 @@ protected:
 
     u32 m_round_start_time{};
     string64 m_round_start_time_str;
-    //	u32								buy_time;
-    //	s32								fraglimit; //dm,tdm,ah
-    //	s32								timelimit; //dm
-    //	u32								damageblocklimit;//dm,tdm
-    //	xr_vector<game_TeamState>		teams;//dm,tdm,ah
-    // for Artefact Hunt
-    //	u8								artefactsNum;//ah
-    //	u16								artefactBearerID;//ah,ZoneMap
-    //	u8								teamInPossession;//ah,ZoneMap
 protected:
     virtual void switch_Phase(u32 new_phase);
     virtual void OnSwitchPhase(u32 old_phase, u32 new_phase){};
@@ -165,6 +182,11 @@ public:
     virtual float GetGameTimeFactor();
     void SetGameTimeFactor(ALife::_TIME_ID GameTime, const float fTimeFactor);
     virtual void SetGameTimeFactor(const float fTimeFactor);
+    // Places the world clock at an absolute timestamp, keeping the current
+    // rate. The base implementation drives the local (script) clock; the
+    // server-side game state overrides it to drive the simulation clock, which
+    // is what GetGameTime() actually reports once the simulation is running.
+    virtual void SetGameTime(ALife::_TIME_ID GameTime);
 
     virtual ALife::_TIME_ID GetEnvironmentGameTime();
     virtual float GetEnvironmentGameTimeFactor();

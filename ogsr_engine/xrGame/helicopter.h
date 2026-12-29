@@ -1,10 +1,10 @@
 #pragma once
 
-#include "shootingobject.h"
-#include "weaponammo.h"
-#include "rocketlauncher.h"
-#include "entity.h"
-#include "phskeleton.h"
+#include "ShootingObject.h"
+#include "WeaponAmmo.h"
+#include "RocketLauncher.h"
+#include "Entity.h"
+#include "PHSkeleton.h"
 #include "hit_immunity.h"
 #include "script_export_space.h"
 #include "memory_manager.h"
@@ -155,10 +155,6 @@ class CHelicopter : public CEntity,
                     public CPHDestroyable,
                     public CHitImmunity,
                     public CExplosive
-#ifdef DEBUG
-    ,
-                    public pureRender
-#endif
 
 {
     typedef CEntity inherited;
@@ -364,11 +360,6 @@ public:
     float SetHeliHealth(float value) { return inherited::SetfHealth(value); }
 
     virtual float GetHotness() override { return 0.f; }
-
-#ifdef DEBUG
-public:
-    virtual void OnRender();
-#endif
 
     DECLARE_SCRIPT_REGISTER_FUNCTION
 };

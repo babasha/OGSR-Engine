@@ -20,6 +20,12 @@ class CFrustum;   // per-face cull for the point-cube skinned overlay
 namespace VK
 {
     void Pass_Skinned(FrameContext& ctx);
+
+    // Load screen: ask for the lit pipelines of any NPC and of the hands, so the
+    // first of them in play does not wait for a compile.
+    void Skinned_RequestPipelines();
+    // PipelineCache::PrepareGuides for the skinned pipelines.
+    bool Skinned_PrepareGuides(bool guides);
     void Skinned_Destroy();
 
     // Bone upload phase — computes bones for every dynamic/HUD skeleton this frame
@@ -37,10 +43,32 @@ namespace VK
     // and normal straight through. A leaf that doesn't fit the pool keeps the old
     // per-pass skinning, so the two paths mix safely within a frame.
     // MUST be recorded OUTSIDE a dynamic-rendering scope (it dispatches compute).
+    //
+    // ⭐РАЗДЕЛЕНО НА «РЕШИТЬ» И «ЗАПИСАТЬ» (19-09-2026). Prepare считает кости,
+    // строит карту пула (s_psMap) и список диспатчей; PreSkin только проигрывает
+    // список в командный буфер. Мотив: s_psMap читает КАЖДЫЙ рисующий скиннед-
+    // пасс, и пока он строился по ходу записи, ни один из этих пассов нельзя было
+    // отдать воркеру. Prepare зовётся из фазы prepare реестра (VK::RegisterPrepare)
+    // на главном потоке до первой команды кадра; вызов из тела пасса оставлен и
+    // идемпотентен, так что порядок без фазы prepare работает как прежде.
+    void Skinned_PreSkinPrepare();
     void Skinned_PreSkin(VkCommandBuffer cmd);
 
+    // DYNAMIC BLAS INPUTS (vk_rt_dyn, r_rt_dyn). One entry per world leaf that was
+    // pre-skinned THIS frame: its world-space vertices sit in the pool at
+    // poolFirst (stride 36, position first), its triangles are the leaf's own
+    // index buffer at ibAddr. HUD and shadow-only skeletons are never listed.
+    // Valid only for the current Device.dwFrame; empty otherwise.
+    // giMaterial: the GI rays meet this leaf too; giOnly: nobody else asked for it.
+    // giSize: how large it looks from the camera; pose: the same number while it stands still, to 2 mm.
+    struct PreSkinRtLeaf { u32 poolFirst; u32 vertCount; VkDeviceAddress ibAddr; u32 indexCount; VkIndexType iType; const void* giMaterial; const void* owner; u64 hidden[2]; const void* material; bool giOnly; float giSize; u32 pose; };
+    VkDeviceAddress                 Skinned_PreSkinPoolAddress();
+    const xr_vector<PreSkinRtLeaf>& Skinned_PreSkinRtLeaves();
+    // The player's own body in first person, for his reflection only (vk_surface_rays).
+    const xr_vector<PreSkinRtLeaf>& Skinned_PreSkinRtSelf();
+
     // World-space foot-bone positions of this frame's skinned bodies (player + NPCs),
-    // for snow footprint deformation. Valid after Skinned_UploadBones().
+    // Appends after any player feet already in out, up to maxFeet total.
     void Skinned_CollectFeet(xr_vector<Fvector>& out, u32 maxFeet = 24);
 
     // DISCRETE footstep events: one entry per foot PLANT (heel-strike), not per frame —
@@ -74,10 +102,21 @@ namespace VK
     // Takes IRenderVisual so this header stays free of the visual hierarchy.
     bool Skinned_HandlesVisual(IRenderVisual* v);
 
+    // RENDER_THREAD_PLAN step 6b: the characters of the world dynamics list with the bounds their
+    // bones produced this frame -- built by Skinned_UploadBones (extract side), read by the capsule
+    // shadows pass so it no longer touches CKinematics / vis.box at record time.
+    struct CharacterBounds { IRenderVisual* vis; Fmatrix xform; Fbox box; bool noShadow; };
+    const xr_vector<CharacterBounds>& Skinned_CharacterBounds();
+
     // NPCs into the scene depth PREPASS (camera VP) — GTAO occluders + early-Z.
     // Alpha-tested with skinned.frag's threshold so cutout coverage matches the
     // color pass. HUD skeletons never enter. Called from Pass_World's prepass.
-    void Skinned_RenderDepthPrepass(VkCommandBuffer cmd, const Fmatrix& viewProj);
+    // mvTarget: the prepass scope carries the RG16F motion attachment (r_mv_prepass),
+    // so bind the twin that declares it (mask 0 — NPC motion still arrives from the
+    // overlay in MotionVecDyn).
+    void Skinned_RenderDepthPrepass(VkCommandBuffer cmd, const Fmatrix& viewProj, bool mvTarget = false);
+    // r_hud_prepass: the first-person list into the prepass depth at the HUD near range (no motion attachment).
+    void Skinned_RenderHudDepthPrepass(VkCommandBuffer cmd, const VkExtent2D& ext);
 
     // NPCs into the SSAO normal G-buffer (camera VP) — feeds GTAO real per-pixel
     // normals where an NPC is visible (kills depth-derivative speckle on NPCs).
@@ -92,8 +131,17 @@ namespace VK
     // (VK::MotionVec::ExecuteDynamic). prevVP = previous frame's view-proj.
     // curVP/prevVP are UNJITTERED (jitter-free MV); jitterNdcX/Y (D3D-NDC, 0 when DLSS
     // off) is re-applied to gl_Position so depth still bit-matches the jittered forward geometry.
+    // minRange > 0 (r_mv_prepass): draw ONLY the skeletons FARTHER than that, because
+    // the prepass already wrote the near ones' motion in the raster that laid their
+    // depth. The prepass keeps NPCs within Skinned_PrepassRange() as AO occluders and
+    // no farther, so the two halves have to complement each other exactly — a far NPC
+    // is not in the prepass depth at all, and without this pass its pixels would carry
+    // the motion of whatever the reconstruction found behind it.
     void Skinned_RenderMotion(VkCommandBuffer cmd, const Fmatrix& curVP, const Fmatrix& prevVP,
-                              float jitterNdcX, float jitterNdcY);
+                              float jitterNdcX, float jitterNdcY, float minRange = 0.0f);
+
+    // The camera-distance cut the depth prepass applies to NPCs (AO is short-range).
+    float Skinned_PrepassRange();
 
     // First-person HUD weapon MV overlay: same as above for the HUD list, using the
     // HUD-FOV projection (cur/prev) at the near-depth viewport [0,0.02] the forward
@@ -102,13 +150,17 @@ namespace VK
                                  const Fmatrix& curHudVP, const Fmatrix& prevHudVP,
                                  float jitterNdcX, float jitterNdcY);
 
-    // Glass refraction, kinematics half (r_glass_refr): re-draw this frame's glass
-    // leaves into the heat-haze distortion pass (called by Pass_Particles phase 3).
-    void Skinned_RenderGlassDistort(VkCommandBuffer cmd, const Fmatrix& viewProj, float strength);
+    // Late glass, kinematics half: the world glass leaves (models\window -- panes, the
+    // invisible bloodsucker) Pass_Skinned held back, drawn by Pass_WorldGlass after the
+    // opaque world + sky + water. Caller owns the overlay scope.
+    bool Skinned_HasLateGlass();
+    void Skinned_RenderGlassLate(VkCommandBuffer cmd, const Fmatrix& viewProj);
 
     // --- VSM skinned casters (vk_vsm consumes these to render NPC shadows into the
     // virtual shadow atlas). One entry per visible world skinned leaf this frame.
     struct VsmSkinnedCaster {
+        PreSkinRtLeaf sun{};
+        const void* owner; // identity only, never dereferenced by the shadow cache
         Fvector      sphere_P;      // world-space bounding sphere (skeleton bound)
         float        sphere_R;
         u32          index_count, ib_first;

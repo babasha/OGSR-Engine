@@ -1,49 +1,6 @@
 #include "StdAfx.h"
 #include "ik_object_shift.h"
 
-#ifdef DEBUG
-#include "pose_extrapolation.h"
-#include "xrPhysics/MathUtils.h"
-#include "PHDebug.h"
-
-void object_shift::dbg_draw(const Fmatrix& current_pos, const extrapolation::points& predict, const Fvector& start) const
-{
-    Fvector p0;
-    current_pos.transform_tiny(p0, start);
-    Fmatrix predicted_pos;
-    predict.extrapolate(predicted_pos, taget_time);
-    Fvector p1;
-    predicted_pos.transform_tiny(p1, start);
-    const u16 nb_points = 200;
-
-    float time_global = Device.fTimeGlobal;
-    if (time_global > taget_time)
-        time_global = taget_time;
-
-    float time = taget_time - time_global;
-    float time_passed = time_global - current_time;
-    if (fis_zero(time))
-        return;
-
-    float time_quant = (time) / nb_points;
-
-    const Fvector vadd = Fvector().sub(p1, p0).mul(1.f / nb_points);
-    for (u16 i = 0; i < nb_points; ++i)
-    {
-        float fshift0 = current + delta_shift(time_passed + time_quant * i);
-        float fshift1 = current + delta_shift(time_passed + time_quant * (i + 1));
-        Fvector v0 = Fvector().add(p0, Fvector().mul(vadd, float(i))).add(Fvector().set(0, fshift0, 0));
-        Fvector v1 = Fvector().add(p0, Fvector().mul(vadd, float(i + 1))).add(Fvector().set(0, fshift1, 0));
-
-        DBG_DrawLine(v0, v1, color_xrgb(0, 255, 0));
-    }
-
-    float start_shift = current + delta_shift(time_passed);
-    float end_shift = current + delta_shift(time_passed + time);
-    DBG_DrawLine(Fvector().add(p0, Fvector().set(0, start_shift, 0)), Fvector().add(p1, Fvector().set(0, end_shift, 0)), color_xrgb(255, 0, 0));
-}
-#endif
-
 static const float global_max_shift = 1.0f;
 float object_shift::shift() const
 {
@@ -81,40 +38,6 @@ bool square_equation(float a, float b, float c, float& x0, float& x1) // returns
     return true;
 }
 
-// static const float max_possible_shift_speed_up = 4.5f; //
-// static const float max_shift_avr_accel_up = 3.5f; //
-// static const float max_possible_shift_speed_down = 4.5f; //
-// static const float max_shift_avr_accel_down= 3.5f; //
-// float clamp_taget_to_max_possible_shift_speed_return_shift_taget(float &taget, float current, float speed, float time
-// )
-//{
-//	float x			= taget - current ;
-//	return x;
-//	float taget_speed = x/time;
-//
-//		//clamp(taget_speed,-max_possible_shift_speed, max_possible_shift_speed );
-//	save_min( taget_speed, max_possible_shift_speed_up );
-//	save_max( taget_speed, -max_possible_shift_speed_down );
-//
-//	float change_speed = taget_speed - speed;
-//	float avr_accel = change_speed/time;
-//
-//	//clamp( avr_accel,-max_shift_avr_accel, max_shift_avr_accel );
-//	save_min( avr_accel, max_shift_avr_accel_up );
-//	save_max( avr_accel, -max_shift_avr_accel_down );
-//	taget_speed = speed + avr_accel * time;
-//
-//	//clamp(taget_speed,-max_possible_shift_speed, max_possible_shift_speed );
-//	save_min( taget_speed, max_possible_shift_speed_up );
-//	save_max( taget_speed, -max_possible_shift_speed_down );
-//	x = taget_speed * time;
-//
-//	taget = x + current;
-//
-//	return x;
-//
-//
-//}
 float half_shift_restrict_up = 0.1f;
 float half_shift_restrict_down = 0.15f;
 
@@ -151,8 +74,6 @@ void object_shift::set_taget(float taget_, float time)
 
     // accel += aaccel * time_pased;
     float x = taget - current;
-
-    // float x = clamp_taget_to_max_possible_shift_speed_return_shift_taget( taget, current, speed, time );
 
     float sq_time = time * time;
 

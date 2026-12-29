@@ -6,7 +6,7 @@
 //	Description : Movement manager
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "movement_manager.h"
 #include "movement_manager_space.h"
 #include "game_location_selector.h"
@@ -15,17 +15,15 @@
 #include "level_path_manager.h"
 #include "detail_path_manager.h"
 #include "patrol_path_manager.h"
-#include "xrmessages.h"
+#include "xrMessages.h"
 #include "ai_object_location.h"
-#include "custommonster.h"
+#include "CustomMonster.h"
 #include "location_manager.h"
 #include "level_path_builder.h"
 #include "detail_path_builder.h"
 #include "../xr_3da/IGame_Persistent.h"
 
 using namespace MovementManager;
-
-const float verify_distance = 15.f;
 
 CMovementManager::CMovementManager(CCustomMonster* object)
 {
@@ -213,11 +211,6 @@ void CMovementManager::update_path()
     default: NODEFAULT;
     }
 
-#ifdef USE_FREE_IN_RESTRICTIONS
-    if (restrictions().accessible(object().Position()))
-        verify_detail_path();
-#endif // USE_FREE_IN_RESTRICTIONS
-
     m_build_at_once = false;
 
     STOP_PROFILE
@@ -235,9 +228,6 @@ bool CMovementManager::actual_all() const
     case ePathTypeNoPath: return (detail().actual());
     default: NODEFAULT;
     }
-#ifdef DEBUG
-    return (true);
-#endif
 }
 
 void CMovementManager::teleport(u32 game_vertex_id)
@@ -277,31 +267,6 @@ bool CMovementManager::distance_to_destination_greater(const float& distance_to_
 
     return (false);
 }
-
-#ifdef USE_FREE_IN_RESTRICTIONS
-void CMovementManager::verify_detail_path()
-{
-    if (detail().path().empty() || !detail().actual() || detail().completed(detail().dest_position()))
-        return;
-
-    if (restrictions().out_restrictions().size())
-        return;
-
-    float distance = 0.f;
-    for (u32 i = detail().curr_travel_point_index() + 1, n = detail().path().size(); i < n; ++i)
-    {
-        if (!restrictions().accessible(detail().path()[i].position, EPS_L))
-        {
-            m_path_actuality = false;
-            return;
-        }
-
-        distance += detail().path()[i].position.distance_to(detail().path()[i - 1].position);
-        if (distance >= verify_distance)
-            break;
-    }
-}
-#endif // USE_FREE_IN_RESTRICTIONS
 
 void CMovementManager::on_restrictions_change()
 {

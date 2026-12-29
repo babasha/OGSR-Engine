@@ -1,4 +1,4 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "dog.h"
 #include "dog_state_manager.h"
 #include "../monster_velocity_space.h"
@@ -14,13 +14,7 @@
 #include "level_graph.h"
 #include "../../../ai_space.h"
 #include "../../../ai_object_location.h"
-#include "../../../actor.h"
-
-/*
-#ifdef DEBUG
-#	include <dinput.h>
-#endif
-*/
+#include "../../../Actor.h"
 
 CAI_Dog::CAI_Dog()
 {
@@ -175,11 +169,6 @@ void CAI_Dog::Load(LPCSTR section)
     anim_extra_10 = READ_IF_EXISTS(pSettings, r_string, section, "anim_extra_10", "stand_idle_1" /*"sit_idle_1"*/);
     anim_extra_11 = READ_IF_EXISTS(pSettings, r_string, section, "anim_extra_11", "stand_idle_1" /*"sit_idle_2"*/);
 
-    /*
-    #ifdef DEBUG
-        anim().accel_chain_test		();
-    #endif
-    */
     PostLoad(section);
 }
 
@@ -308,8 +297,6 @@ void CAI_Dog::anim_end_reinit()
 
 bool CAI_Dog::get_custom_anim_state() { return b_state_anim; }
 
-void CAI_Dog::set_custom_anim_state(bool b_state_animation) { b_state_anim = b_state_animation; }
-
 LPCSTR CAI_Dog::get_current_animation()
 {
     switch (current_anim)
@@ -366,30 +353,3 @@ bool CAI_Dog::can_use_agressive_jump(const CObject* enemy)
     return enemy->Position().y - Position().y > delta_y;
 }
 
-/*
-#ifdef DEBUG
-void CAI_Dog::debug_on_key(int key)
-{
-    IKinematicsAnimated *skel = smart_cast<IKinematicsAnimated *>(Visual());
-
-    switch (key){
-    case DIK_1:
-        Msg("Ohhhhhhhhhhhhhhh! Here it is!");
-        // strafe left
-        //com_man().seq_run(skel->ID_Cycle_Safe("stand_turn_ls_0"));
-        break;
-    case DIK_2:
-        // strafe right
-        com_man().seq_run(skel->ID_Cycle_Safe("stand_turn_ls_0"));
-        break;
-    case DIK_3:
-        // threaten
-        com_man().seq_run(skel->ID_Cycle_Safe("stand_threaten_0"));
-        break;
-    case DIK_0:
-        Msg("Ohhhhhhhhhhhhhhh! Here it is!");
-        break;
-    }
-}
-#endif
-*/

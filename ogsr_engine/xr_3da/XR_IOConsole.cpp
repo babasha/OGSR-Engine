@@ -5,8 +5,8 @@
 #include "XR_IOConsole.h"
 #include "line_editor.h"
 
-#include "igame_level.h"
-#include "igame_persistent.h"
+#include "IGame_Level.h"
+#include "IGame_Persistent.h"
 
 #include "x_ray.h"
 #include "xr_input.h"
@@ -122,29 +122,6 @@ u32 CConsole::get_mark_color(Console_mark type)
 		break;
 	}
 	return color;
-}
-
-bool CConsole::is_mark(Console_mark type)
-{
-	switch (type)
-	{
-	case mark0:
-	case mark1:
-	case mark2:
-	case mark3:
-	case mark4:
-	case mark5:
-	case mark6:
-	case mark7:
-	case mark8:
-	case mark9:
-	case mark10:
-	case mark11:
-	case mark12:
-		return true;
-		break;
-	}
-	return false;
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -411,8 +388,6 @@ void CConsole::OnRender()
 		}
 		Console_mark cm = (Console_mark)ls[0];
 		pFont->SetColor(get_mark_color(cm));
-		//u8 b = (is_mark( cm ))? 2 : 0;
-		//OutFont( ls + b, ypos );
 		OutFont(ls, ypos);
 	}
 
@@ -778,50 +753,6 @@ IConsole_Command* CConsole::find_next_cmd(LPCSTR in_str, shared_str& out_str)
 	return nullptr;
 }
 
-bool CConsole::add_next_cmds(LPCSTR in_str, vecTipsEx& out_v)
-{
-	u32 cur_count = out_v.size();
-	if (cur_count >= MAX_TIPS_COUNT)
-	{
-		return false;
-	}
-
-	string_path t2;
-    xr_strconcat(t2, in_str, " ");
-
-	shared_str temp;
-	IConsole_Command* cc = find_next_cmd(t2, temp);
-	if (!cc || temp.empty())
-	{
-		return false;
-	}
-
-	bool res = false;
-	for (u32 i = cur_count; i < MAX_TIPS_COUNT * 2; ++i) //fake=protect
-	{
-        temp = cc->Name();
-		bool dup = (std::find(out_v.begin(), out_v.end(), temp) != out_v.end());
-		if (!dup)
-		{
-			TipString ts(temp);
-			out_v.push_back(ts);
-			res = true;
-		}
-		if (out_v.size() >= MAX_TIPS_COUNT)
-		{
-			break; // for
-		}
-        string_path t3;
-        xr_strconcat(t3, out_v.back().text.c_str(), " ");
-		cc = find_next_cmd(t3, temp);
-		if (!cc)
-		{
-			break; // for
-		}
-	} // for
-	return res;
-}
-
 bool CConsole::add_internal_cmds(LPCSTR in_str, vecTipsEx& out_v)
 {
 	u32 cur_count = out_v.size();
@@ -983,7 +914,6 @@ void CConsole::update_tips()
 	// cmd name
 	{
 		add_internal_cmds(cur, m_tips);
-		//add_next_cmds( cur, m_tips );
 		m_tips_mode = 1;
 	}
 

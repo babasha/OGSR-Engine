@@ -1,7 +1,7 @@
 #pragma once
 
 #include "ui/uiabstract.h"
-#include "uicustomitem.h"
+#include "UICustomItem.h"
 
 void CreateUIGeom();
 void DestroyUIGeom();
@@ -25,10 +25,6 @@ protected:
 
 public:
     using CUICustomItem::SetOriginalRect;
-
-#ifdef DEBUG
-    shared_str dbg_tex_name;
-#endif
 
     CUIStaticItem();
     virtual ~CUIStaticItem();

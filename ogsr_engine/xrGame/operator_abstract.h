@@ -10,11 +10,11 @@
 
 #include "condition_state.h"
 
-template <typename _world_property, typename _edge_value_type>
+template <typename _world_property, typename _edge_value_type_>
 class COperatorAbstract
 {
 public:
-    typedef _edge_value_type _edge_value_type;
+    typedef _edge_value_type_ _edge_value_type;
 
 protected:
     typedef CConditionState<_world_property> inherited;

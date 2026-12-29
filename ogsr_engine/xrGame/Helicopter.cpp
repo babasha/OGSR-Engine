@@ -1,18 +1,18 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "helicopter.h"
-#include "xrserver_objects_alife.h"
+#include "xrServer_Objects_ALife.h"
 #include "PhysicsShell.h"
-#include "level.h"
+#include "Level.h"
 #include "ai_sounds.h"
 #include "clsid_game.h"
-#include "..\Include/xrRender/Kinematics.h"
-#include "..\Include/xrRender/KinematicsAnimated.h"
+#include "../Include/xrRender/Kinematics.h"
+#include "../Include/xrRender/KinematicsAnimated.h"
 #include "script_callback_ex.h"
 #include "game_object_space.h"
 #include "script_game_object.h"
 #include "../xr_3da/LightAnimLibrary.h"
-#include "HudManager.h"
-#include "physicscommon.h"
+#include "HUDManager.h"
+#include "PhysicsCommon.h"
 
 // 50fps fixed
 float STEP = 0.02f;
@@ -236,9 +236,6 @@ BOOL CHelicopter::net_Spawn(CSE_Abstract* DC)
     TurnEngineSound(false);
     if (pUserData->section_exist("destroyed"))
         CPHDestroyable::Load(pUserData, "destroyed");
-#ifdef DEBUG
-    Device.seqRender.Add(this, REG_PRIORITY_LOW);
-#endif
 
     renderable.visual->ignore_optimization = true;
 
@@ -258,9 +255,6 @@ void CHelicopter::net_Destroy()
     CParticlesObject::Destroy(m_pParticle);
     m_light_render.destroy();
     m_movement.net_Destroy();
-#ifdef DEBUG
-    Device.seqRender.Remove(this);
-#endif
 }
 
 void CHelicopter::SpawnInitPhysics(CSE_Abstract* D)
@@ -408,18 +402,6 @@ void CHelicopter::UpdateCL()
         MoveStep();
         m_stepRemains -= STEP;
     }
-
-#ifdef DEBUG
-    if (bDebug)
-    {
-        CGameFont* F = UI()->Font()->pFontDI;
-        F->SetAligment(CGameFont::alCenter);
-        //		F->SetSizeI			(0.02f);
-        F->OutSetI(0.f, -0.8f);
-        F->SetColor(0xffffffff);
-        F->OutNext("Heli: speed=%4.4f acc=%4.4f dist=%4.4f", m_movement.curLinearSpeed, m_movement.curLinearAcc, m_movement.GetDistanceToDestPosition());
-    }
-#endif
 
     if (m_engineSound._feedback())
         m_engineSound.set_position(XFORM().c);

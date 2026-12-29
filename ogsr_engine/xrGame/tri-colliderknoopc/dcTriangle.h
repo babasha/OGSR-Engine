@@ -14,9 +14,5 @@ struct Triangle
     Triangle()
     {
         T = NULL;
-#ifdef DEBUG
-        depth = -dInfinity;
-        dist = -dInfinity;
-#endif
     }
 };

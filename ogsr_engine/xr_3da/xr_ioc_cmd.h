@@ -26,6 +26,29 @@
         Console->AddCommand(&x##cls); \
     }
 
+// ⚠A cvar that exists only to switch a diagnostic on, or to restore old and
+// known-bad behaviour, must NOT be savable. `user.ltx` is rewritten by the
+// client from its current values, so such a cvar quietly persists whatever a
+// stray run left in it and then overrides the code default on every later
+// start. That trap has already cost five separate sessions (sv_auth_required,
+// sv_content_check, sv_interest_radius, sv_npc_damage_scale, r_wtr_sim_damp).
+// ⚠SetCanSave(false) stops the WRITING only: a line already sitting in
+// user.ltx still executes at start, so an existing one must be deleted by hand.
+#define CMD4_NOSAVE(cls, p1, p2, p3, p4) \
+    { \
+        static cls x##cls(p1, p2, p3, p4); \
+        x##cls.SetCanSave(false); \
+        Console->AddCommand(&x##cls); \
+    }
+
+#define CMD3_NOSAVE(cls, p1, p2, p3) \
+    { \
+        static cls x##cls(p1, p2, p3); \
+        x##cls.SetCanSave(false); \
+        Console->AddCommand(&x##cls); \
+    }
+
+
 // KRodin: закомментировано.
 //#include "xrSASH.h"
 
@@ -825,5 +848,6 @@ enum : u32
     gc_timeout
 };
 extern int psLUA_GCSTEP;
+extern int psLUA_GC_TARGET_KB;
 extern int psLUA_GCTIMEOUT, psLUA_GCTIMEOUT_MIN;
 extern u32 ps_lua_gc_method;

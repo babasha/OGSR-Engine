@@ -1,5 +1,6 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "actor_statistic_mgr.h"
+#include "alife_version.h"
 #include "alife_registry_wrappers.h"
 #include "alife_simulator_header.h"
 /*
@@ -28,7 +29,7 @@ void SStatDetailBData::load(IReader& stream)
     load_data(int_count, stream);
     load_data(int_points, stream);
 
-    if (ai().get_alife()->header().version() > 0x0002)
+    if (alife_version() > 0x0002)
         load_data(str_value, stream);
 }
 
@@ -43,7 +44,7 @@ void SStatSectionData::load(IReader& stream)
 {
     load_data(data, stream);
 
-    if (ai().get_alife()->header().version() == 0x0002)
+    if (alife_version() == 0x0002)
     {
         int tmp;
         load_data(tmp, stream); //-V614

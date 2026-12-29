@@ -6,16 +6,11 @@
 //	Description : Detail path manager criteria path builder
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "detail_path_manager.h"
 #include "ai_space.h"
 
 #include "level_graph.h"
-
-#ifdef DEBUG
-#include "custommonster.h"
-extern bool show_restrictions(CRestrictedObject* object);
-#endif
 
 template <typename T>
 IC T sin_apb(T sina, T cosa, T sinb, T cosb)
@@ -199,13 +194,6 @@ bool CDetailPathManager::build_circle_trajectory(const STrajectoryPoint& positio
     else
     {
         int m = _min(iFloor(_abs(angle) / position.angular_velocity * 10.f + 1.5f), iFloor(position.radius * _abs(angle) / min_dist + 1.5f));
-#ifdef DEBUG
-        if (m >= 10000)
-        {
-            Msg("! [position.radius=%f],[angle=%f],[m=%d]", position.radius, angle, m);
-            VERIFY(m < 10000);
-        }
-#endif
         n = !m ? 1 : m;
     }
     int k = vertex_id ? 0 : -1;
@@ -785,19 +773,6 @@ void CDetailPathManager::build_smooth_path(const xr_vector<u32>& level_path, u32
 
     if (m_restricted_object)
     {
-#ifdef DEBUG
-        Fvector start_pos = ai().level_graph().v3d(start.position);
-        start_pos.y = ai().level_graph().vertex_plane_y(start.vertex_id, start_pos.x, start_pos.z);
-        bool alvi = m_restricted_object->accessible(start.vertex_id);
-        bool asp = m_restricted_object->accessible(start_pos);
-        VERIFY(ai().level_graph().inside(start.vertex_id, start_pos));
-        if (!((alvi && asp) || (!asp && !alvi)))
-        {
-            Msg("! vertex [%d], position [%f][%f][%f]", start.vertex_id, VPUSH(start_pos));
-        }
-        VERIFY3((alvi && asp) || (!asp && !alvi) || show_restrictions(m_restricted_object), "Invalid restrictions (see log for details) for object ",
-                *m_restricted_object->object().cName());
-#endif
         m_restricted_object->add_border(start.vertex_id, dest.vertex_id);
     }
 

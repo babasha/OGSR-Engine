@@ -56,3 +56,43 @@ namespace luabind { namespace detail
 		lua_remove(L, -2); // remove the crep table
 	}
 }}
+
+namespace luabind { namespace detail
+{
+	// ⭐ТОЛЬКО ВОПРОС "ПЕРЕОПРЕДЕЛЕНО ЛИ", БЕЗ САМОГО ВЫЗОВА.
+	//
+	// Это первая половина do_call_member_selection выше, вырезанная дословно.
+	// Вторая половина -- подстановка C-фоллбэка `name_static` из default-таблицы,
+	// который затем зовётся через lua_pcall и делает ровно `ptr->inherited::f()`.
+	// Обёртки DEFINE_LUA_WRAPPER_* могут вызвать эту базу напрямую, если знают,
+	// что Lua метод не переопределил -- ради этого знания функция и существует.
+	//
+	// ⚠Ответ НЕ кэшируется. Он зависит от содержимого таблицы класса, а скрипт
+	// вправе доопределить метод после первого вызова; кэш такое молча заморозил
+	// бы, и сломанным оказался бы мод, а не движок. Выигрыш и так в том, что мы
+	// не платим за pcall, разбор перегрузок и конвертацию аргументов.
+	// ⚠Вход: self на вершине стека (как у do_call_member_selection). Стек
+	// возвращается в исходное состояние.
+	LUABIND_API bool do_member_is_overridden(lua_State* L, char const* name)
+	{
+		object_rep* obj = static_cast<object_rep*>(lua_touserdata(L, -1));
+		lua_pop(L, 1); // pop self
+		if (!obj)
+			return true;
+
+		obj->crep()->get_table(L); // push the crep table
+		lua_pushstring(L, name);
+		lua_gettable(L, -2);
+		lua_remove(L, -2); // remove the crep table
+
+		bool overridden = true;
+		if (lua_iscfunction(L, -1) && lua_getupvalue(L, -1, 3) != 0)
+		{
+			if (lua_touserdata(L, -1) == reinterpret_cast<void*>(0x1337))
+				overridden = false;
+			lua_pop(L, 1); // the upvalue
+		}
+		lua_pop(L, 1); // the member we fetched
+		return overridden;
+	}
+}}

@@ -116,6 +116,22 @@ struct SpawnRequest {       // 48 B std430
 //   counters[1..4] = per-group alive counts this frame (reset by gp_reset):
 //     [1]=world-alpha [2]=world-add [3]=hud-alpha [4]=hud-add
 layout(set = 0, binding = 0) buffer PoolBuf     { GPUParticle pool[]; };
+
+// Write a particle field by field. A whole-struct store (pool[i] = p) made Adreno 750's compiler fail
+// vkCreateComputePipelines with VK_ERROR_UNKNOWN (Android, 14-10): GP.Emit / GP.Simulate never existed there.
+void gp_store(uint i, GPUParticle p)
+{
+    pool[i].pos_age   = p.pos_age;
+    pool[i].vel_life  = p.vel_life;
+    pool[i].colorRGBA = p.colorRGBA;
+    pool[i].rot       = p.rot;
+    pool[i].size      = p.size;
+    pool[i].defId     = p.defId;
+    pool[i].origin_x  = p.origin_x;
+    pool[i].origin_y  = p.origin_y;
+    pool[i].origin_z  = p.origin_z;
+}
+
 layout(set = 0, binding = 1) buffer CountersBuf { uint counters[]; };
 layout(set = 0, binding = 2) buffer AliveBuf    { uint aliveList[]; };
 layout(set = 0, binding = 3) buffer IndirectBuf { uint drawCmd[]; };

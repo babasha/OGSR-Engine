@@ -1,8 +1,8 @@
 #pragma once
 
-#include "uiwindow.h"
+#include "UIWindow.h"
 
-#include "../uiframerect.h"
+#include "../UIFrameRect.h"
 
 class CUIStatic;
 
@@ -38,8 +38,5 @@ public:
 protected:
     CUIFrameRect m_UIWndFrame;
 
-    void FrameClip(const Frect parentAbsR);
-
 private:
-    inline void ClampMax_Zero(Frect& r);
 };

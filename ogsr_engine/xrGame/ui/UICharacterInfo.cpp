@@ -1,10 +1,10 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 
 #include "UIInventoryUtilities.h"
 
-#include "uicharacterinfo.h"
-#include "../actor.h"
-#include "../level.h"
+#include "UICharacterInfo.h"
+#include "../Actor.h"
+#include "../Level.h"
 #include "../character_info.h"
 #include "../string_table.h"
 #include "../relation_registry.h"
@@ -12,7 +12,7 @@
 #include "xrUIXmlParser.h"
 #include "UIXmlInit.h"
 
-#include "uistatic.h"
+#include "UIStatic.h"
 #include "UIScrollView.h"
 
 #include "../alife_simulator.h"
@@ -262,20 +262,6 @@ void CUICharacterInfo::SetRelation(ALife::ERelationType relation, CHARACTER_GOOD
 
 //////////////////////////////////////////////////////////////////////////
 
-void CUICharacterInfo::ResetAllStrings()
-{
-    if (m_icons[eUIName])
-        m_icons[eUIName]->SetText("");
-    if (m_icons[eUIRank])
-        m_icons[eUIRank]->SetText("");
-    if (m_icons[eUICommunity])
-        m_icons[eUICommunity]->SetText("");
-    if (m_icons[eUIRelation])
-        m_icons[eUIRelation]->SetText("");
-    if (m_icons[eUIReputation])
-        m_icons[eUIReputation]->SetText("");
-}
-
 void CUICharacterInfo::UpdateRelation()
 {
     if (!m_icons[eUIRelation] || !m_icons[eUIRelationCaption])
@@ -332,19 +318,3 @@ void CUICharacterInfo::Update()
     }
 }
 
-void CUICharacterInfo::ClearInfo()
-{
-    m_ownerID = u16(-1);
-
-    ResetAllStrings();
-
-    if (m_icons[eUIIcon])
-    {
-        // m_icons[eUIIcon]->SetColor(0xffffffff);
-        m_icons[eUIIcon]->GetUIStaticItem().SetOriginalRect(8 * ICON_GRID_WIDTH, 0, float(CHAR_ICON_WIDTH * ICON_GRID_WIDTH), float(CHAR_ICON_HEIGHT * ICON_GRID_HEIGHT));
-    }
-
-    for (int i = eUIName; i < eMaxCaption; ++i)
-        if (m_icons[i])
-            m_icons[i]->Show(false);
-}

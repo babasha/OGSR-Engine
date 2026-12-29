@@ -32,12 +32,6 @@
 
 namespace VK {
 
-// Snapshot the opaque statics the LID map needs (see vk_pass_water.cpp). Must be
-// called while the render queue still HOLDS them: Pass_World clears the queue
-// long before the water pass runs, so reading it there finds nothing — which is
-// exactly what "lid map: 0 statics overlap the tile" meant.
-void Water_CaptureLidStatics();
-
 // LEVEL-WIDE water height map: every sheet on the level rasterized top-down ONCE,
 // storing the surface height (dry = WaterRipple::MaskDryValue). The wetness reads
 // it so a shore is wet because water TOUCHES it, not because the player walked
@@ -48,6 +42,7 @@ float       Water_LevelMapOriginZ();
 float       Water_LevelMapSize();
 bool        Water_LevelMapReady();
 
+    void Water_OnLevelUnload();
     void Pass_Water(FrameContext& ctx);
     void Water_Destroy();
 }

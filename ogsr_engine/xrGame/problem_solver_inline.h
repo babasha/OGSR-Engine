@@ -1,3 +1,5 @@
+#include "goap_stats.h"
+#include "../xrCore/load_prof.h"   // [oh prof]: plan.actual / plan.search / plan.eval
 ////////////////////////////////////////////////////////////////////////////
 //	Module 		: problem_solver_inline.h
 //	Created 	: 24.02.2004
@@ -43,6 +45,7 @@ void CProblemSolverAbstract::setup()
 {
     m_target_state.clear();
     m_current_state.clear();
+    m_solve_cache.clear();
     m_temp.clear();
     m_solution.clear();
     m_applied = false;
@@ -61,47 +64,37 @@ IC bool CProblemSolverAbstract::actual() const
     auto E = current_state().conditions().cend();
     auto i = evaluators().begin();
     auto e = evaluators().end();
+    const bool track = GoapStats::enabled || GoapStats::use_cache;
     for (; I != E; ++I)
     {
         if ((*i).first < (*I).condition())
             i = std::lower_bound(i, e, (*I).condition(), evaluators().value_comp());
         VERIFY(i != e);
         VERIFY((*i).first == (*I).condition());
-        if ((*i).second->evaluate() != (*I).value())
+        _value_type val;
+        {
+            GoapStats::ProfScope _ps(GoapStats::PK_EVAL, u32((*I).condition()), GoapStats::enabled >= 2 ? typeid(*(*i).second).name() : nullptr);
+            val = (*i).second->evaluate();
+        }
+        if (track)
+        {
+            ++GoapStats::g_eval_actual;
+            m_solve_cache.add_condition(COperatorCondition((*I).condition(), val));
+        }
+        if (val != (*I).value())
             return (false);
     }
     return (true);
 }
 
 TEMPLATE_SPECIALIZATION
-IC void CProblemSolverAbstract::add_operator(const _edge_type& operator_id, _operator_ptr _operator)
+IC void CProblemSolverAbstract::add_operator(const _edge_type& operator_id, _operator_ptr op)
 {
     auto I = std::lower_bound(m_operators.begin(), m_operators.end(), operator_id);
     THROW((I == m_operators.end()) || ((*I).m_operator_id != operator_id));
-#ifdef DEBUG
-    validate_properties(_operator->conditions());
-    validate_properties(_operator->effects());
-#endif
     m_actuality = false;
-    m_operators.emplace(I, operator_id, _operator);
+    m_operators.emplace(I, operator_id, op);
 }
-
-#ifdef DEBUG
-TEMPLATE_SPECIALIZATION
-IC void CProblemSolverAbstract::validate_properties(const CState& conditions) const
-{
-    xr_vector<COperatorCondition>::const_iterator I = conditions.conditions().begin();
-    xr_vector<COperatorCondition>::const_iterator E = conditions.conditions().end();
-    for (; I != E; ++I)
-    {
-        if (evaluators().find((*I).condition()) == evaluators().end())
-        {
-            Msg("! cannot find corresponding evaluator to the property with id %d", (*I).condition());
-            THROW(evaluators().find((*I).condition()) != evaluators().end());
-        }
-    }
-}
-#endif
 
 TEMPLATE_SPECIALIZATION
 IC void CProblemSolverAbstract::remove_operator(const _edge_type& operator_id)
@@ -158,11 +151,18 @@ IC typename CProblemSolverAbstract::_condition_evaluator_ptr CProblemSolverAbstr
     THROW(evaluators().end() != I);
     if (I == evaluators().end())
     {
+        // ⚠The high/low split only means something for the object handler,
+        // whose condition ids are (item id << 16) | property. Every other
+        // planner uses a bare property number, and printing it as an object id
+        // sent one investigation looking for entity 0. So say both, and
+        // fingerprint the planner by its size -- that is what actually
+        // identifies which one is missing the evaluator (the stalker brain has
+        // 7, its combat planner 22, its danger planner 5).
         u16 object_id = condition_id >> 16;
         u16 action_id = condition_id & 0xffff;
-        auto obj = Level().Objects.net_Find(object_id);
-        Msg("! [CProblemSolverAbstract::evaluator]: condition_id %u ( %u, %s, %u ) not found in evaluators()", condition_id, object_id, (obj ? obj->cName().c_str() : ""),
-            action_id);
+        auto obj = object_id ? Level().Objects.net_Find(object_id) : nullptr;
+        Msg("! [CProblemSolverAbstract::evaluator]: property %u missing (as item uid: item %u '%s' prop %u) -- planner has %u evaluators / %u operators", condition_id,
+            object_id, (obj ? obj->cName().c_str() : "-"), action_id, u32(m_evaluators.size()), u32(m_operators.size()));
         return nullptr;
     }
     return (*I).second;
@@ -178,8 +178,41 @@ IC bool CProblemSolverAbstract::evaluate_condition(typename xr_vector<COperatorC
     auto eva = evaluator(condition_id);
     if (eva)
     {
+        _value_type val;
+        const bool track = GoapStats::enabled || GoapStats::use_cache;
+        // ⚠CState::property() делает lower_bound и НЕ сверяет id найденного
+        // элемента: при отсутствии точного совпадения она вернёт СЛЕДУЮЩИЙ
+        // (или указатель за конец). Сверяем границу и id сами.
+        const COperatorCondition* cached = nullptr;
+        if (track && !m_solve_cache.conditions().empty())
+        {
+            const COperatorCondition* c = m_solve_cache.property(condition_id);
+            const COperatorCondition* endp = m_solve_cache.conditions().data() + m_solve_cache.conditions().size();
+            if (c && c < endp && c->condition() == condition_id)
+                cached = c;
+        }
+        if (cached)
+        {
+            ++GoapStats::g_hits;
+            // При use_cache 0 попадания СЧИТАЮТСЯ, но значение берётся по-старому --
+            // чтобы A/B делался в ОДНОМ прогоне одной сборкой.
+            val = GoapStats::use_cache ? cached->value() : eva->evaluate();
+        }
+        else
+        {
+            {
+                LoadProf::Scope _lp("plan.eval");
+                GoapStats::ProfScope _ps(GoapStats::PK_EVAL, u32(condition_id), GoapStats::enabled >= 2 ? typeid(*eva).name() : nullptr);
+                val = eva->evaluate();
+            }
+            if (track)
+            {
+                ++GoapStats::g_eval_search;
+                m_solve_cache.add_condition(COperatorCondition(condition_id, val));
+            }
+        }
         size_t index = I - m_current_state.conditions().begin();
-        m_current_state.add_condition(I, COperatorCondition(condition_id, eva->evaluate()));
+        m_current_state.add_condition(I, COperatorCondition(condition_id, val));
         I = m_current_state.conditions().begin() + index;
         E = m_current_state.conditions().end();
         return true;
@@ -340,17 +373,49 @@ IC typename CProblemSolverAbstract::_operator_ptr CProblemSolverAbstract::get_op
 TEMPLATE_SPECIALIZATION
 IC void CProblemSolverAbstract::solve()
 {
+    GoapStats::ProfScope _ps(GoapStats::PK_SOLVE, 0, GoapStats::enabled >= 2 ? typeid(*this).name() : nullptr);
     m_solution_changed = false;
+    m_last_searched = false;
 
-    if (actual())
-        return;
+    const bool track = GoapStats::enabled || GoapStats::use_cache;
+    if (track)
+    {
+        // Памятка живёт РОВНО один solve(): следующий апдейт -- другой мир.
+        m_solve_cache.clear();
+        ++GoapStats::g_solves;
+        if (GoapStats::enabled)
+            GoapStats::Tick();
+    }
+
+    {
+        LoadProf::Scope _lp("plan.actual");
+        if (actual())
+            return;
+    }
+
+    if (track)
+        ++GoapStats::g_replans;
 
     m_actuality = true;
     m_solution_changed = true;
     m_current_state.clear();
 
-    m_failed = !ai().graph_engine().search(*this, reverse_search ? target_state() : current_state(), reverse_search ? current_state() : target_state(), &m_solution,
-                                           GraphEngineSpace::CSolverBaseParameters(GraphEngineSpace::_solver_dist_type(-1), GraphEngineSpace::_solver_condition_type(-1), 8000));
+    // CGraphEngine is still incomplete here (graph_engine.h includes this header). Making the type dependent
+    // defers the member lookup to instantiation — what MSVC did implicitly, and what two-phase lookup requires.
+    std::conditional_t<sizeof(_operator_condition*) != 0, CGraphEngine, void>& graph_engine = ai().graph_engine();
+    {
+        LoadProf::Scope _lp("plan.search");
+        m_failed = !graph_engine.search(*this, reverse_search ? target_state() : current_state(), reverse_search ? current_state() : target_state(), &m_solution,
+                                               GraphEngineSpace::CSolverBaseParameters(GraphEngineSpace::_solver_dist_type(-1), GraphEngineSpace::_solver_condition_type(-1), m_search_cap));
+    }
+    m_last_searched = true;
+    m_last_visited = graph_engine.solver_algorithm().data_storage().get_visited_node_count();
+    if (LoadProf::Ctx& lp = LoadProf::tls(); lp.armed)
+    {
+        ++lp.searches;
+        lp.visited += m_last_visited;
+        lp.failed += m_failed ? 1 : 0;
+    }
 }
 
 TEMPLATE_SPECIALIZATION

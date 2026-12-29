@@ -8,6 +8,10 @@
 
 #pragma once
 
+// accessible_neighbour_border<T>() does object().member(...) — the object expression is non-dependent,
+// so two-phase lookup needs the complete type at the template definition.
+#include "space_restriction_base.h"
+
 IC CSpaceRestrictionBridge::CSpaceRestrictionBridge(CSpaceRestrictionBase* object)
 {
     VERIFY(object);
@@ -26,13 +30,8 @@ IC u32 CSpaceRestrictionBridge::accessible_nearest(T restriction, const Fvector&
 #pragma todo("Dima to Dima : _Warning : this place can be optimized in case of a slowdown")
     VERIFY(initialized());
     ASSERT_FMT(restriction, "[%s]:[%s] restriction is nullptr! Something strange! Most likely a problem due to crooked scripts!", __FUNCTION__, name().c_str());
-#ifdef CRASH_ON_INVALID_VERTEX_ID
-    ASSERT_FMT(!restriction->border().empty(), "[%s]: %s has border().empty()", __FUNCTION__, name().c_str());
-    ASSERT_FMT(!restriction->accessible_neighbour_border(restriction, out_restriction).empty(), "[%s]: %s has accessible_neighbour_border().empty()", __FUNCTION__, name().c_str());
-#else
     VERIFY(!restriction->border().empty());
     VERIFY(!restriction->accessible_neighbour_border(restriction, out_restriction).empty());
-#endif
 
     float min_dist_sqr = flt_max;
     u32 selected = u32(-1);
@@ -91,9 +90,6 @@ IC u32 CSpaceRestrictionBridge::accessible_nearest(T restriction, const Fvector&
         {
             Fsphere current;
             current.R = EPS_L;
-#ifdef DEBUG
-            current.P = Fvector().set(flt_max, flt_max, flt_max);
-#endif
             switch (i)
             {
             case 0: current.P.set(center.x + offset, center.y, center.z + offset); break;

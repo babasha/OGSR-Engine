@@ -3,8 +3,8 @@
 // и работающей в группе с такими же кнопками
 //////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
-#include ".\uiradiobutton.h"
+#include "StdAfx.h"
+#include "UIRadioButton.h"
 #include "UILines.h"
 
 CUIRadioButton::CUIRadioButton(void) { SetTextAlignment(CGameFont::alLeft); }

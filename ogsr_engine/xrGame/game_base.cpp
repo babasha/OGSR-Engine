@@ -1,8 +1,8 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "game_base.h"
 #include "ai_space.h"
 #include "script_engine.h"
-#include "level.h"
+#include "Level.h"
 #include "xrMessages.h"
 #include "alife_simulator.h"
 #include "alife_time_manager.h"
@@ -10,8 +10,6 @@
 u64 g_qwStartGameTime = 12 * 60 * 60 * 1000;
 float g_fTimeFactor;
 u64 g_qwEStartGameTime = 12 * 60 * 60 * 1000;
-
-xr_token game_types[];
 
 game_PlayerState::game_PlayerState()
 {
@@ -185,6 +183,8 @@ void game_GameState::SetGameTimeFactor(ALife::_TIME_ID GameTime, const float fTi
     m_qwStartProcessorTime = Level().timeServer_Async();
     m_fTimeFactor = fTimeFactor;
 }
+
+void game_GameState::SetGameTime(ALife::_TIME_ID GameTime) { SetGameTimeFactor(GameTime, GetGameTimeFactor()); }
 
 ALife::_TIME_ID game_GameState::GetEnvironmentGameTime()
 {

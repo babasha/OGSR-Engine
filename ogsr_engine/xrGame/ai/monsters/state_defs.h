@@ -211,6 +211,10 @@ inline xr_string make_xrstr(EMonsterState state)
     case eStateAttack_Run: return "Attack_Run";
     case eStateAttack_Melee: return "Attack_Melee";
     case eStateAttack_RunAttack: return "Attack_RunAttack";
+    // ⚠The one state out of 108 that had no name here, and the one a dog with a
+    // live enemy actually sits in. It printed as "Undefined State", which reads
+    // as a broken state machine rather than as a hole in this table.
+    case eStateAttack_Attack_On_Run: return "Attack_Attack_On_Run";
     case eStateAttack_RunAway: return "Attack_RunAway";
     case eStateAttack_FindEnemy: return "Attack_FindEnemy";
     case eStateAttack_Steal: return "Attack_Steal";

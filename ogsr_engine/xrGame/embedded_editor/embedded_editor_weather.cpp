@@ -1,13 +1,13 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 
 #include "imgui.h"
 
 #include "embedded_editor_helper.h"
 #include "embedded_editor_weather.h"
 
-#include "../../XR_3DA/Environment.h"
-#include "../../XR_3DA/thunderbolt.h"
-#include "../../XR_3DA/xr_efflensflare.h"
+#include "../../xr_3da/Environment.h"
+#include "../../xr_3da/thunderbolt.h"
+#include "../../xr_3da/xr_efflensflare.h"
 
 #include "game_cl_base.h"
 
@@ -111,56 +111,12 @@ void saveWeather(shared_str name, const xr_vector<CEnvDescriptor*>& env)
 
         // f.w_float(el->m_identifier.c_str(), "lowland_fog_density", el->lowland_fog_density);
         // f.w_float(el->m_identifier.c_str(), "lowland_fog_height", el->lowland_fog_height);
-
-        // f.w_float(el->m_identifier.c_str(), "swing_normal_amp1", el->m_cSwingDesc[0].amp1);
-        // f.w_float(el->m_identifier.c_str(), "swing_normal_amp2", el->m_cSwingDesc[0].amp2);
-        // f.w_float(el->m_identifier.c_str(), "swing_normal_rot1", el->m_cSwingDesc[0].rot1);
-        // f.w_float(el->m_identifier.c_str(), "swing_normal_rot2", el->m_cSwingDesc[0].rot2);
-        // f.w_float(el->m_identifier.c_str(), "swing_normal_speed", el->m_cSwingDesc[0].speed);
-        // f.w_float(el->m_identifier.c_str(), "swing_fast_amp1", el->m_cSwingDesc[1].amp1);
-        // f.w_float(el->m_identifier.c_str(), "swing_fast_amp2", el->m_cSwingDesc[1].amp2);
-        // f.w_float(el->m_identifier.c_str(), "swing_fast_rot1", el->m_cSwingDesc[1].rot1);
-        // f.w_float(el->m_identifier.c_str(), "swing_fast_rot2", el->m_cSwingDesc[1].rot2);
-        // f.w_float(el->m_identifier.c_str(), "swing_fast_speed", el->m_cSwingDesc[1].speed);
-        // f.w_fvector3(el->m_identifier.c_str(), "dof", el->dof_value);
-        // f.w_float(el->m_identifier.c_str(), "dof_kernel", el->dof_kernel);
-        // f.w_float(el->m_identifier.c_str(), "dof_sky", el->dof_sky);
     }
     string_path fileName;
     FS.update_path(fileName, "$game_weathers$", name.c_str());
     strconcat(sizeof(fileName), fileName, fileName, ".ltx");
     f.save_as(fileName);
 }
-
-//void nextTexture(char* tex, int texSize, int offset)
-//{
-//    string_path dir, fn;
-//    _splitpath(tex, nullptr, dir, fn, nullptr);
-//    strconcat(sizeof(fn), fn, fn, ".dds");
-//    xr_vector<LPSTR>* files = FS.file_list_open("$game_textures$", dir, FS_ListFiles);
-//    if (!files)
-//        return;
-//    size_t index = 0;
-//    for (size_t i = 0; i != files->size(); i++)
-//        if (strcmp((*files)[i], fn) == 0)
-//        {
-//            index = i;
-//            break;
-//        }
-//    size_t newIndex = index;
-//    while (true)
-//    {
-//        newIndex = (newIndex + offset + files->size()) % files->size();
-//        if (strstr((*files)[newIndex], "#small") == nullptr && strstr((*files)[newIndex], ".thm") == nullptr)
-//            break;
-//    }
-//    string_path newFn;
-//    _splitpath((*files)[newIndex], nullptr, nullptr, newFn, nullptr);
-//    // strconcat(texSize, tex, dir, newFn);
-//    strcpy_s(tex, texSize, dir);
-//    strcat_s(tex, texSize, newFn);
-//    FS.file_list_close(files);
-//}
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 // from https://www.strchr.com/natural_sorting
@@ -224,7 +180,7 @@ bool SelectTexture(const char* label, shared_str& texName)
         prevValue = texName;
     }
     ImGui::SameLine();
-    ImGui::Text(label);
+    ImGui::TextUnformatted(label);
 
     ImGui::SetNextWindowSize(ImVec2(250, 400), ImGuiCond_FirstUseEver);
     if (ImGui::BeginPopupModal("Choose texture", nullptr, 0))
@@ -310,6 +266,21 @@ void ShowWeatherEditor(bool& show)
 {
     if (!ImGui::Begin(modifiedWeathers.empty() ? "Weather###Weather" : "Weather*###Weather", &show))
     {
+        ImGui::End();
+        return;
+    }
+
+    // Not on a machine that only renders somebody else's world. EVERY control in
+    // this window changes what its player can see: the clock rate and the section
+    // combo drive the sky past the host clock, the cycle combo picks the weather,
+    // and the descriptor sliders below edit ambient/sky/fog/hemi directly -- i.e.
+    // "give myself daylight" with no code at all. The window is one keypress away
+    // (Shift+F10) in every build, so refusing here is what actually closes it.
+    // (It also crashed such a process: the time-factor write below dereferences a
+    // server it does not have.)
+    if (is_network_client())
+    {
+        ImGui::TextDisabled("Time and weather are owned by the server.");
         ImGui::End();
         return;
     }
@@ -520,35 +491,7 @@ void ShowWeatherEditor(bool& show)
 
     //ImGui::Text("Grass swing parameters");
 
-    // if (ImGui::SliderFloat("swing_normal_amp1", &cur->m_cSwingDesc[0].amp1, 0.0f, 10.0f))
-    //     changed = true;
-    // if (ImGui::SliderFloat("swing_normal_amp2", &cur->m_cSwingDesc[0].amp2, 0.0f, 10.0f))
-    //     changed = true;
-    // if (ImGui::SliderFloat("swing_normal_rot1", &cur->m_cSwingDesc[0].rot1, 0.0f, 300.0f))
-    //     changed = true;
-    // if (ImGui::SliderFloat("swing_normal_rot2", &cur->m_cSwingDesc[0].rot2, 0.0f, 300.0f))
-    //     changed = true;
-    // if (ImGui::SliderFloat("swing_normal_speed", &cur->m_cSwingDesc[0].speed, 0.0f, 10.0f))
-    //     changed = true;
-    // if (ImGui::SliderFloat("swing_fast_amp1", &cur->m_cSwingDesc[1].amp1, 0.0f, 10.0f))
-    //     changed = true;
-    // if (ImGui::SliderFloat("swing_fast_amp2", &cur->m_cSwingDesc[1].amp2, 0.0f, 10.0f))
-    //     changed = true;
-    // if (ImGui::SliderFloat("swing_fast_rot1", &cur->m_cSwingDesc[1].rot1, 0.0f, 300.0f))
-    //     changed = true;
-    // if (ImGui::SliderFloat("swing_fast_rot2", &cur->m_cSwingDesc[1].rot2, 0.0f, 300.0f))
-    //     changed = true;
-    // if (ImGui::SliderFloat("swing_fast_speed", &cur->m_cSwingDesc[1].speed, 0.0f, 10.0f))
-    //     changed = true;
-
     //ImGui::Text("DoF parameters");
-
-    // if (ImGui::InputFloat3("dof", (float*)&cur->dof_value), 3)
-    //     changed = true;
-    // if (ImGui::SliderFloat("dof_kernel", &cur->dof_kernel, 0.0f, 10.0f))
-    //     changed = true;
-    // if (ImGui::SliderFloat("dof_sky", &cur->dof_sky, -10000.0f, 10000.0f))
-    //     changed = true;
 
     if (changed)
     {

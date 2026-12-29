@@ -1,10 +1,10 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "UIGameTutorial.h"
 #include "UIWindow.h"
 #include "UIStatic.h"
 #include "UIXmlInit.h"
 #include "../object_broker.h"
-#include "..\..\xr_3da\xr_input.h"
+#include "../../xr_3da/xr_input.h"
 #include "../xr_level_controller.h"
 #include "../script_engine.h"
 #include "../ai_space.h"
@@ -176,9 +176,12 @@ void CUISequencer::OnFrame()
 
 void CUISequencer::OnRender()
 {
+    // Destroy() deletes the window and the items; an OnRender that still arrives afterwards (or before the first item)
+    // dereferenced null on the console (Data Abort at 0x8, 30-09). VERIFY is compiled out in release builds.
+    if (!m_bActive || !m_UIWindow || m_items.empty())
+        return;
     if (m_UIWindow->IsShown())
         m_UIWindow->Draw();
-    VERIFY(m_items.size());
     m_items.front()->OnRender();
 }
 

@@ -3,22 +3,23 @@
 //								(для просчета столкновений и их визуализации)
 //////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "Level_Bullet_Manager.h"
-#include "entity.h"
-#include "../xr_3da/gamemtllib.h"
-#include "level.h"
-#include "gamepersistent.h"
+#include "Entity.h"
+#include "../xr_3da/GameMtlLib.h"
+#include "Level.h"
+#include "GamePersistent.h"
 #include "game_cl_base.h"
-#include "xrmessages.h"
+#include "xrMessages.h"
 #include "clsid_game.h"
 #include "../Include/xrRender/Kinematics.h"
 #include "Actor.h"
-#include "AI/Stalker/ai_stalker.h"
+#include "ai/stalker/ai_stalker.h"
 #include "character_info.h"
-#include "../xrcdb/xr_collide_defs.h"
-#include "weapon.h"
-#include "ai/monsters/BaseMonster/base_monster.h"
+#include "../xrCDB/xr_collide_defs.h"
+#include "Weapon.h"
+#include "ai/monsters/basemonster/base_monster.h"
+#include "shot_latency.h"
 
 //константы shoot_factor, определяющие
 //поведение пули при столкновении с объектом
@@ -283,11 +284,6 @@ void CBulletManager::DynamicObjectHit(CBulletManager::_event& E)
 
     if (smart_cast<CActor*>(E.R.O))
     {
-        /*game_PlayerState* ps = Game().GetPlayerByGameID(E.R.O->ID());
-        if (ps && ps->testFlag(GAME_PLAYER_FLAG_INVINCIBLE))
-        {
-            NeedShootmark = false;
-        };*/
     }
     else if (CBaseMonster* monster = smart_cast<CBaseMonster*>(E.R.O))
     {
@@ -330,26 +326,6 @@ void CBulletManager::DynamicObjectHit(CBulletManager::_event& E)
     //отправить хит пораженному объекту
     if (E.bullet.flags.allow_sendhit && !E.Repeated)
     {
-        /*
-                NET_Packet		P;
-        //		CGameObject::u_EventGen	(P,(AddStatistic)? GE_HIT_STATISTIC : GE_HIT,E.R.O->ID());
-                P.w_u16			(E.bullet.parent_id);
-                P.w_u16			(E.bullet.weapon_id);
-                P.w_dir			(original_dir);
-                P.w_float		(power);
-                P.w_s16			((s16)E.R.element);
-                P.w_vec3		(position_in_bone_space);
-                P.w_float		(impulse);
-                P.w_u16			(u16(E.bullet.hit_type));
-                if (E.bullet.hit_type == ALife::eHitTypeFireWound)
-                    P.w_float	(E.bullet.ap);
-
-                if (AddStatistic)
-                    P.w_u32(E.bullet.m_dwID);
-
-                CGameObject::u_EventSend (P);
-        */
-
         SHit Hit = SHit(power, original_dir, NULL, u16(E.R.element), position_in_bone_space, impulse, E.bullet.hit_type, E.bullet.ap, E.bullet.flags.aim_bullet);
 
         Hit.GenHeader(u16(GE_HIT) & 0xffff, E.R.O->ID());
@@ -362,12 +338,27 @@ void CBulletManager::DynamicObjectHit(CBulletManager::_event& E)
 
         //		Msg("Hit sended: %d[%d,%d]", Hit.whoID, Hit.weaponID, Hit.BulletID);
         CGameObject::u_EventSend(np);
+
+        // The shooter's end of the latency measurement, stamped after the send
+        // so it means "this hit is on its way", not "we are about to try".
+        // Whoever owns the gun runs this: a network client for a player, the
+        // host for an NPC. See shot_latency.h.
+        {
+            ShotLatency::Sample s;
+            s.victim = u16(E.R.O->ID());
+            s.attacker = Hit.whoID;
+            s.weapon = Hit.weaponID;
+            s.bone = u16(E.R.element);
+            s.hit_type = u16(E.bullet.hit_type);
+            s.power = power;
+            s.impulse = impulse;
+            s.ap = E.bullet.ap;
+            s.in_bone = position_in_bone_space;
+            s.aim = E.bullet.flags.aim_bullet;
+            ShotLatency::OnImpact(s);
+        }
     }
 }
-
-#ifdef DEBUG
-FvectorVec g_hit[3];
-#endif
 
 std::pair<float, float> CBulletManager::ObjectHit(SBullet* bullet, const Fvector& end_point, collide::rq_result& R, u16 target_material, Fvector& hit_normal)
 {
@@ -407,6 +398,17 @@ std::pair<float, float> CBulletManager::ObjectHit(SBullet* bullet, const Fvector
 
     SGameMtl* mtl = GMLib.GetMaterialByIdx(target_material);
 
+    // dbg_death: what a bullet still carried at each thing it touched. A hit's
+    // power is the round's power times speed/max_speed HERE, so a round that
+    // arrives weak has lost its speed on something earlier in this list.
+    {
+        extern int g_dbg_death;
+        if (g_dbg_death)
+            Msg("~ [bullet] from %u wpn %u -> %s '%s' bone/tri %u mtl '%s' shoot=%.2f | speed %.0f/%.0f (%.3f) fly %.1f m ric=%d | power %.4f of %.4f", bullet->parent_id,
+                bullet->weapon_id, R.O ? "obj" : "static", R.O ? R.O->cName().c_str() : "-", u32(R.element), mtl->m_Name.c_str(), mtl->fShootFactor, bullet->speed,
+                bullet->max_speed, speed_factor, bullet->fly_dist, bullet->flags.ricochet_was ? 1 : 0, power, bullet->hit_power);
+    }
+
     // shoot_factor: коеффициент указывающий на текущие свойства пули
     //(Если меньше 1, то пуля либо рикошетит(если контакт идёт по касательной), либо застряёт в текущем
     //объекте, если больше 1, то пуля прошивает объект)
@@ -414,17 +416,8 @@ std::pair<float, float> CBulletManager::ObjectHit(SBullet* bullet, const Fvector
 
     float impulse = 0.f;
 
-#ifdef DEBUG
-    Fvector dbg_bullet_pos;
-    dbg_bullet_pos.mad(bullet->pos, bullet->dir, R.range);
-    int bullet_state = 0;
-#endif
-
     if (fsimilar(mtl->fShootFactor, 1.0f, EPS)) //Если материал полностью простреливаемый, то
     {
-#ifdef DEBUG
-        bullet_state = 2;
-#endif
         return std::make_pair(power, impulse);
     }
 
@@ -459,10 +452,6 @@ std::pair<float, float> CBulletManager::ObjectHit(SBullet* bullet, const Fvector
         float energy_lost = 1.f - bullet->speed / old_speed;
         //импульс переданный объекту равен прямопропорционален потерянной энергии
         impulse = bullet->hit_impulse * speed_factor * energy_lost;
-
-#ifdef DEBUG
-        bullet_state = 0;
-#endif
     }
     else if (shoot_factor < 1.0)
     {
@@ -470,9 +459,6 @@ std::pair<float, float> CBulletManager::ObjectHit(SBullet* bullet, const Fvector
         bullet->speed = 0.f;
         //передаем весь импульс целиком
         impulse = bullet->hit_impulse * speed_factor;
-#ifdef DEBUG
-        bullet_state = 1;
-#endif
     }
     else
     {
@@ -491,15 +477,7 @@ std::pair<float, float> CBulletManager::ObjectHit(SBullet* bullet, const Fvector
         Fvector rand_normal;
         rand_normal.random_dir(bullet->dir, deg2rad(5.f) * energy_lost, Random);
         bullet->dir.set(rand_normal);
-#ifdef DEBUG
-        bullet_state = 2;
-#endif
     }
-#ifdef DEBUG
-    extern BOOL g_bDrawBulletHit;
-    if (g_bDrawBulletHit)
-        g_hit[bullet_state].push_back(dbg_bullet_pos);
-#endif
 
     return std::make_pair(power, impulse);
 }

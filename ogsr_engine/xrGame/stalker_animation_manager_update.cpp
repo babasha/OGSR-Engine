@@ -6,13 +6,14 @@
 //	Description : Stalker animation manager update cycle
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "stalker_animation_manager.h"
 #include "ai/stalker/ai_stalker.h"
 #include "game_object_space.h"
 #include "script_callback_ex.h"
 
 #include "stalker_movement_manager.h"
+#include "stalker_animation_trace.h"
 
 /*IC*/ void CStalkerAnimationManager::play_delayed_callbacks()
 {
@@ -47,7 +48,6 @@ IC void CStalkerAnimationManager::update_tracks()
     m_skeleton_animated->UpdateTracks();
 }
 
-#ifdef USE_HEAD_BONE_PART_FAKE
 IC void CStalkerAnimationManager::play_script_impl()
 {
     global().reset();
@@ -61,18 +61,6 @@ IC void CStalkerAnimationManager::play_script_impl()
     head().animation(assign_head_animation());
     head().play(m_skeleton_animated, head_play_callback, &object(), false);
 }
-#else // USE_HEAD_BONE_PART_FAKE
-IC void CStalkerAnimationManager::play_script_impl()
-{
-    global().reset();
-    head().reset();
-    torso().reset();
-    legs().reset();
-
-    script().animation(assign_script_animation());
-    script().play(m_skeleton_animated, script_play_callback, &object(), false);
-}
-#endif // USE_HEAD_BONE_PART_FAKE
 
 bool CStalkerAnimationManager::play_script()
 {
@@ -87,7 +75,6 @@ bool CStalkerAnimationManager::play_script()
     return (true);
 }
 
-#ifdef USE_HEAD_BONE_PART_FAKE
 IC void CStalkerAnimationManager::play_global_impl(const MotionID& animation)
 {
     torso().reset();
@@ -99,17 +86,6 @@ IC void CStalkerAnimationManager::play_global_impl(const MotionID& animation)
     head().animation(assign_head_animation());
     head().play(m_skeleton_animated, head_play_callback, &object(), false);
 }
-#else // USE_HEAD_BONE_PART_FAKE
-IC void CStalkerAnimationManager::play_global_impl(const MotionID& animation)
-{
-    head().reset();
-    torso().reset();
-    legs().reset();
-
-    global().animation(animation);
-    global().play(m_skeleton_animated, global_play_callback, &object(), false);
-}
-#endif // USE_HEAD_BONE_PART_FAKE
 
 bool CStalkerAnimationManager::play_global()
 {
@@ -171,44 +147,46 @@ void CStalkerAnimationManager::update_impl()
     if (!object().g_Alive())
         return;
 
-    // [VK stub] no skeleton on the renderer stub → m_data_storage's
-    // animation vectors stay empty, play_head/torso/legs would do
-    // assign_head_animation()[0..1] on a 0-sized vector and AV.
-    if (!m_skeleton_animated)
-        return;
-    if (auto* k = m_skeleton_animated->dcast_PKinematics(); !k || k->LL_BoneCount() == 0)
+    // ⚠No MOTIONS → m_data_storage was never built (reload() bails on the same
+    // test), so play_head/torso/legs would index a 0-sized vector and AV.
+    // Bones are not the test: this host reads real bones from the .ogf and
+    // still has no animation data.
+    if (!m_skeleton_animated || m_skeleton_animated->LL_MotionsSlotCount() == 0)
         return;
 
     play_delayed_callbacks();
     update_tracks();
 
+    // Traced on these exits too: a script or global clip owns every part while
+    // it plays, and a trace that only sees the head/torso/legs path reports
+    // nothing at all for exactly those stretches.
     if (play_script())
+    {
+        StalkerAnimTrace::Frame(&object());
         return;
+    }
 
     if (play_global())
+    {
+        StalkerAnimTrace::Frame(&object());
         return;
+    }
 
     play_head();
     play_torso();
     play_legs();
 
     torso().synchronize(m_skeleton_animated, m_legs);
+
+    // ⭐Traced HERE, at the one point that runs for whoever drives the
+    // animator: in single player that is the AI, on a network client it is the
+    // puppet layer. Same code, same line format, two logs that can be diffed.
+    StalkerAnimTrace::Frame(&object());
 }
 
 void CStalkerAnimationManager::update()
 {
     START_PROFILE("stalker/client_update/animations")
-    //try
-    //{
-        update_impl();
-    /*}
-    catch (...)
-    {
-        Msg("! error in stalker with visual [%s]", object().cNameVisual().c_str());
-        head().reset();
-        torso().reset();
-        legs().reset();
-        global().reset();
-    }*/
+    update_impl();
     STOP_PROFILE
 }

@@ -1,5 +1,5 @@
 #pragma once
-#include "../BaseMonster/base_monster.h"
+#include "../basemonster/base_monster.h"
 #include "../anim_triple.h"
 #include "script_export_space.h"
 #include "../controlled_actor.h"
@@ -102,18 +102,11 @@ public:
     bool is_community_friend_overrides(const CEntityAlive* tpEntityAlive) const;
     //-------------------------------------------------------------------
     // Controller ability
-    bool HasUnderControl() { return (!m_controlled_objects.empty()); }
-    void TakeUnderControl(CEntity*);
     void UpdateControlled();
     void FreeFromControl();
     void OnFreedFromControl(const CEntity*); // если монстр сам себя освободил (destroyed || die)
 
-    void set_controlled_task(u32 task);
-
-    void play_control_sound_start();
     void play_control_sound_hit();
-
-    void control_hit();
 
     void psy_fire();
     bool can_psy_fire();
@@ -129,15 +122,12 @@ public:
     void set_psy_fire_delay_zero();
     void set_psy_fire_delay_default();
 
-    float get_tube_min_distance() const { return m_tube_condition_min_distance; }
     bool tube_ready() const;
 
     //-------------------------------------------------------------------
 
 public:
     void draw_fire_particles();
-
-    void test_covers();
 
 public:
     enum EMentalState
@@ -156,20 +146,6 @@ public:
 
 private:
     float m_stamina_hit;
-
-    /*
-    #ifdef DEBUG
-        virtual CBaseMonster::SDebugInfo show_debug_info();
-
-    #endif
-
-    private:
-    #ifdef DEBUG
-            virtual void	debug_on_key		(int key);
-
-            Fvector			P1,P2;
-    #endif
-    */
 
 public:
     virtual bool run_home_point_when_enemy_inaccessible() const { return false; }

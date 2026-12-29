@@ -88,7 +88,7 @@ void COMotion::SaveMotion(const char* buf)
 
 bool COMotion::LoadMotion(const char* buf)
 {
-    destructor<IReader> F(FS.r_open(buf));
+    destructor<IReader> F(FS.r_open_cached(buf)); // a camera effector loads one on every hit on the player
     R_ASSERT(F().find_chunk(EOBJ_OMOTION));
     return Load(F());
 }

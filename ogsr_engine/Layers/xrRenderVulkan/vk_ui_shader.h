@@ -23,6 +23,9 @@ public:
     virtual VkDescriptorSet GetDescriptorSet() = 0;
     virtual u32 GetTextureWidth() const = 0;
     virtual u32 GetTextureHeight() const = 0;
+    // The names the UI asked for (diagnostics: which texture / which blend shader a draw came from).
+    virtual LPCSTR GetTextureName() const { return ""; }
+    virtual LPCSTR GetShaderName() const  { return ""; }
 
     virtual bool HasVideo() const                { return false; }
     virtual void VideoPlay(BOOL /*looped*/, u32 /*time*/) {}

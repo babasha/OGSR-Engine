@@ -26,5 +26,4 @@ public:
     CMotionStats(CBaseMonster* pM) : pMonster(pM), index(0){};
 
     void update();
-    bool is_good_motion(u32 elems_checked);
 };

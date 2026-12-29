@@ -1,14 +1,11 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "WeaponRG6.h"
-#include "entity.h"
-#include "explosiveRocket.h"
-#include "level.h"
+#include "Entity.h"
+#include "ExplosiveRocket.h"
+#include "Level.h"
 #include "clsid_game.h"
 
 #include "MathUtils.h"
-#ifdef DEBUG
-#include "phdebug.h"
-#endif
 
 CWeaponRG6::~CWeaponRG6() {}
 
@@ -44,8 +41,8 @@ void CWeaponRG6::Load(LPCSTR section)
     inheritedSG::Load(section);
 }
 
-#include "inventory.h"
-#include "inventoryOwner.h"
+#include "Inventory.h"
+#include "InventoryOwner.h"
 
 void CWeaponRG6::LaunchGrenade(const Fvector& p1, const Fvector& d1)
 {
@@ -58,17 +55,6 @@ void CWeaponRG6::LaunchGrenade(const Fvector& p1, const Fvector& d1)
         CEntity* E = smart_cast<CEntity*>(H_Parent());
         if (E)
         {
-#ifdef DEBUG
-            CInventoryOwner* io = smart_cast<CInventoryOwner*>(H_Parent());
-            if (NULL == io->inventory().ActiveItem())
-            {
-                Log("current_state", GetState());
-                Log("next_state", GetNextState());
-                Log("state_time", m_dwStateTime);
-                Log("item_sect", cNameSect().c_str());
-                Log("H_Parent", H_Parent()->cNameSect().c_str());
-            }
-#endif
             // E->g_fireParams (this, p1,d);
         }
 
@@ -96,18 +82,7 @@ void CWeaponRG6::LaunchGrenade(const Fvector& p1, const Fvector& d1)
                 // Transference.add(p1, Fvector().mul(d, RQ.range));
                 Transference.mul(d, RQ.range);
                 Fvector res[2];
-#ifdef DEBUG
-                DBG_OpenCashedDraw();
-                DBG_DrawLine(p1, Fvector().add(p1, d), D3DCOLOR_XRGB(255, 0, 0));
-#endif
                 u8 canfire0 = TransferenceAndThrowVelToThrowDir(Transference, CRocketLauncher::m_fLaunchSpeed, EffectiveGravity(), res);
-#ifdef DEBUG
-                if (canfire0 > 0)
-                    DBG_DrawLine(p1, Fvector().add(p1, res[0]), D3DCOLOR_XRGB(0, 255, 0));
-                if (canfire0 > 1)
-                    DBG_DrawLine(p1, Fvector().add(p1, res[1]), D3DCOLOR_XRGB(0, 0, 255));
-                DBG_ClosedCashedDraw(30000);
-#endif
                 if (canfire0 != 0)
                 {
                     //					Msg ("d[%f,%f,%f] - res [%f,%f,%f]", d.x, d.y, d.z, res[0].x, res[0].y, res[0].z);

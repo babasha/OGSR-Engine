@@ -67,7 +67,7 @@
       </BrowseInformation>
       <WarningLevel>Level4</WarningLevel>
       <DebugInformationFormat>ProgramDatabase</DebugInformationFormat>
-      <AdditionalIncludeDirectories>$(SolutionDir)\3rd_party\Src\mimalloc\mimalloc\include;$(SolutionDir)\3rd_party\Src\concurrentqueue;$(SolutionDir)\3rd_party\Src\libsquashfs\squashfs-tools-ng\include;$(SolutionDir)\3rd_party\Src\lzo;$(SolutionDir)\3rd_party\Src\d3dx;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(SolutionDir)\3rd_party\Src\mimalloc\mimalloc\include;$(SolutionDir)\3rd_party\Src\concurrentqueue;$(SolutionDir)\3rd_party\Src\libsquashfs\squashfs-tools-ng\include;$(SolutionDir)\3rd_party\Src\lzo;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <UndefinePreprocessorDefinitions>
       </UndefinePreprocessorDefinitions>
       <CompileAsManaged>
@@ -113,7 +113,7 @@
       </BrowseInformation>
       <WarningLevel>Level4</WarningLevel>
       <DebugInformationFormat>ProgramDatabase</DebugInformationFormat>
-      <AdditionalIncludeDirectories>$(SolutionDir)\3rd_party\Src\mimalloc\mimalloc\include;$(SolutionDir)\3rd_party\Src\concurrentqueue;$(SolutionDir)\3rd_party\Src\libsquashfs\squashfs-tools-ng\include;$(SolutionDir)\3rd_party\Src\lzo;$(SolutionDir)\3rd_party\Src\d3dx;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(SolutionDir)\3rd_party\Src\mimalloc\mimalloc\include;$(SolutionDir)\3rd_party\Src\concurrentqueue;$(SolutionDir)\3rd_party\Src\libsquashfs\squashfs-tools-ng\include;$(SolutionDir)\3rd_party\Src\lzo;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <UndefinePreprocessorDefinitions>
       </UndefinePreprocessorDefinitions>
       <CompileAsManaged>
@@ -147,6 +147,8 @@
     <ClCompile Include="arc_db.cpp" />
     <ClCompile Include="arc_sqfs.cpp" />
     <ClCompile Include="FTimer.cpp" />
+    <ClCompile Include="cpu_budget.cpp" />
+    <ClCompile Include="lua_vm_watch.cpp" />
     <ClCompile Include="stacktrace_collector.cpp" />
     <ClCompile Include="stdafx.cpp">
       <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Release|x64'">Create</PrecompiledHeader>
@@ -158,16 +160,17 @@
     <ClCompile Include="XML_Parser\tinyxmlparser.cpp" />
     <ClCompile Include="XML_Parser\xrXMLParser.cpp" />
     <ClCompile Include="xrCore.cpp" />
-    <ClCompile Include="xrMemoryDebug.cpp" />
     <ClCompile Include="_compressed_normal.cpp" />
     <ClCompile Include="_math.cpp" />
-    <ClCompile Include="_sphere.cpp" />
     <ClCompile Include="cpuid.cpp" />
+    <ClCompile Include="xr_platform_time.cpp" />
+    <ClCompile Include="xr_platform_module.cpp" />
     <ClCompile Include="_std_extensions.cpp" />
     <ClCompile Include="clsid.cpp" />
     <ClCompile Include="xr_trims.cpp" />
     <ClCompile Include="FS.cpp" />
     <ClCompile Include="LocatorAPI.cpp" />
+    <ClCompile Include="fs_load_prefetch.cpp" />
     <ClCompile Include="LocatorAPI_defs.cpp" />
     <ClCompile Include="log.cpp" />
     <ClCompile Include="Xr_ini.cpp" />
@@ -187,6 +190,8 @@
     <ClInclude Include="buffer_vector_inline.h" />
     <ClInclude Include="crc32.h" />
     <ClInclude Include="FTimer.h" />
+    <ClInclude Include="cpu_budget.h" />
+    <ClInclude Include="lua_vm_watch.h" />
     <ClInclude Include="stacktrace_collector.h" />
     <ClInclude Include="stdafx.h" />
     <ClInclude Include="trivial_encryptor.h" />
@@ -195,7 +200,6 @@
     <ClInclude Include="Utils\imdexlib\identity.hpp" />
     <ClInclude Include="Utils\imdexlib\is_reference_wrapper.hpp" />
     <ClInclude Include="Utils\imdexlib\mpl.hpp" />
-    <ClInclude Include="Utils\imdexlib\traits.hpp" />
     <ClInclude Include="Utils\imdexlib\typelist.hpp" />
     <ClInclude Include="Utils\imdexlib\utility.hpp" />
     <ClInclude Include="Utils\task_thread_pool.hpp" />
@@ -204,7 +208,6 @@
     <ClInclude Include="XML_Parser\xrXMLParser.h" />
     <ClInclude Include="xrCore.h" />
     <ClInclude Include="xrCore_platform.h" />
-    <ClInclude Include="xrMemoryDebug.h" />
     <ClInclude Include="_bitwise.h" />
     <ClInclude Include="_color.h" />
     <ClInclude Include="_compressed_normal.h" />
@@ -229,7 +232,10 @@
     <ClInclude Include="_vector4.h" />
     <ClInclude Include="vector.h" />
     <ClInclude Include="cpuid.h" />
-    <ClInclude Include="xr_fixed_map.h" />
+    <ClInclude Include="xr_platform_time.h" />
+    <ClInclude Include="xr_platform_module.h" />
+    <ClInclude Include="xr_platform_seh.h" />
+    <ClInclude Include="xr_platform_keys.h" />
     <ClInclude Include="FixedVector.h" />
     <ClInclude Include="xrPool.h" />
     <ClInclude Include="_std_extensions.h" />
@@ -239,6 +245,7 @@
     <ClInclude Include="FS.h" />
     <ClInclude Include="FS_internal.h" />
     <ClInclude Include="LocatorAPI.h" />
+    <ClInclude Include="fs_load_prefetch.h" />
     <ClInclude Include="LocatorAPI_defs.h" />
     <ClInclude Include="log.h" />
     <ClInclude Include="xr_ini.h" />

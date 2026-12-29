@@ -1,6 +1,6 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "control_animation_base.h"
-#include "BaseMonster/base_monster.h"
+#include "basemonster/base_monster.h"
 #include "../../detail_path_manager.h"
 #include "monster_velocity_space.h"
 
@@ -95,39 +95,6 @@ bool CControlAnimationBase::accel_chain_get(float cur_speed, EMotionAnim target_
         return true;
     }
     return false;
-}
-
-bool CControlAnimationBase::accel_chain_test()
-{
-#ifdef DEBUG
-    string256 error_msg;
-#endif
-    // пройти по всем Chain-векторам
-    for (auto I = m_accel.chain.begin(); I != m_accel.chain.end(); I++)
-    {
-        VERIFY2(I->size() >= 2, error_msg);
-
-        SAnimItem* anim_from = m_anim_storage[*(I->begin())];
-        SAnimItem* anim_to;
-        VERIFY(anim_from);
-
-        // Пройти по текущему вектору
-        for (auto IT = I->begin() + 1; IT != I->end(); IT++)
-        {
-            anim_to = m_anim_storage[*IT];
-#ifdef DEBUG
-            float from = anim_from->velocity.velocity.linear * anim_from->velocity.max_factor;
-            float to = anim_to->velocity.velocity.linear * anim_to->velocity.min_factor;
-
-            sprintf_s(error_msg, "Incompatible speed ranges. Monster[%s] From animation  [%s] To animation [%s]", *m_object->cName(), *anim_from->target_name,
-                      *anim_to->target_name);
-            VERIFY2(to < from, error_msg);
-#endif
-            anim_from = anim_to;
-        }
-    }
-
-    return true;
 }
 
 bool CControlAnimationBase::accel_check_braking(float before_interval, float nominal_speed)

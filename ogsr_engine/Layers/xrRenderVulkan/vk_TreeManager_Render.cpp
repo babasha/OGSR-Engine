@@ -25,6 +25,8 @@
 // descriptor sets. This file only adds the pipelines + the per-frame path.
 
 #include "stdafx.h"
+#include "vk_env_snapshot.h"
+#include "vk_render_view.h"
 #include "vk_TreeManager.h"
 #include "vk_color_space.h"   // ColorSpace::LinearizeRGB — env colours are authored sRGB
 #include "vk_Visual.h"           // vkFTreeVisual (m_mesh / vis.box) — impostor silhouette bake
@@ -41,6 +43,7 @@
 #include "vk_vsm.h"              // VSM::GetRMaskHandle — receiver mask for the dyn bins (r_vsm_rmask)
 #include "vk_profiler.h"         // VK::Prof::ZoneBegin — Bins/Meshlet + Bins/VoxCull sub-zones (r_profiler 2)
 #include "vk_barriers.h"         // VK::ImageBarrier / BufferBarrier — impostor bake + indirect
+#include "vk_command_buffer.h"   // CommandManager.GetCurrentFrame, the slot of the cull set
 #include "vk_env_light.h"        // VK::EnvLight — set 2 (sun_vp + sun shadow map)
 #include "vk_shadow.h"           // ShadowMap::SphereVisible — caster culling (RenderDepth)
 #include "vk_LODManager.h"       // VK::kImposterMinDist — floor for the r_tree_dist cut
@@ -49,12 +52,13 @@
 #include "vk_cull.h"             // VK::ExtractFrustumPlanes (shared with DetailManager)
 #include "HW_Vulkan.h"
 #include "vk_vrs.h"            // VK::VRS::CmdSetPipelineRate — 2x2 coarse crown-shadow shading
-#include "../../xr_3da/IGame_Persistent.h" // g_pGamePersistent->Environment()
+#include "../../xr_3da/IGame_Persistent.h" // ES()
+#include <chrono>
 #include <bit>                    // std::popcount — diag tree-bitset readbacks
 #include "../../xr_3da/Environment.h"      // CEnvDescriptorMixer (sun_color/hemi_color)
 
 // GLOBAL scope (an extern inside namespace VK would mangle as VK::* → LNK2001).
-extern float ps_r_sun_boost;   // r_sun_boost — global sun multiplier (see vk_env_light)
+extern int ps_r_prewarm_async;
 extern float ps_r_wind_tree_bend;   // r_wind_tree_bend  — trunk sway intensity
 extern float ps_r_wind_tree_anim;   // r_wind_tree_anim  — branch flutter speed
 extern float ps_r_wind_tree_trunk;  // r_wind_tree_trunk — trunk anim speed
@@ -62,13 +66,11 @@ extern float ps_r_wind_tree_flutter;// r_wind_tree_flutter — crown flutter amp
 extern float ps_r_wind_tree_crown;  // r_wind_tree_crown — flutter fade-in height
 extern int   ps_r_vsm_tree_wind;      // r_vsm_tree_wind — near/far hybrid: near trees cast into the DYNAMIC atlas with live wind
 extern float ps_r_vsm_tree_wind_dist; // r_vsm_tree_wind_dist — near set radius (m)
-extern int   ps_r_vsm_tree_vrs;       // r_vsm_tree_vrs — 2x2 coarse shading on the dyn crown-shadow raster (A/B)
 extern int   ps_r_vsm_debug;          // r_vsm_debug — hybrid stats log
 extern int   ps_r_profiler;           // r_profiler — 2+ enables the Bins/* per-dispatch sub-zones
 extern int   ps_r_vsm_meshlet;        // r_vsm_meshlet — per-page meshlet cull of tree casters (Phase B)
 extern int   ps_r_vsm_hzb;            // r_vsm_hzb — shadow-HZB occlusion cull of tree casters (static pass)
 extern float ps_r_vsm_hzb_margin;     // r_vsm_hzb_margin — occluder depth slack (stale-sun safety)
-extern int   ps_r_vsm_rmask;          // r_vsm_rmask — receiver mask: dyn bins sub-page-cull vs sampled 8×8 cells
 extern int   ps_r_vsm_tree_impostor;       // r_vsm_tree_impostor — near crown mesh → baked sun-facing billboard in the dyn atlas
 extern float ps_r_vsm_tree_impostor_scale; // r_vsm_tree_impostor_scale — billboard size vs crown sphere (shadow footprint tuning)
 extern int   ps_r_vsm_tree_hull;           // r_vsm_tree_hull — caster LOD: near trees beyond _dist cast from a baked opaque crown hull
@@ -90,6 +92,22 @@ extern float ps_r_vsm_tree_hull_band;      // r_vsm_tree_hull_band — crown↔v
 extern float ps_r_tree_dist;               // r_tree_dist — forward draw distance for billboard-backed trees (0 = off)
 extern int   ps_r_tree_hzb;                // r_tree_hzb — Hi-Z occlusion cull of the forward tree set
 extern float ps_r_tree_shade_dist;         // r_tree_shade_dist — range past which tree.frag drops its subtle shading terms
+extern float ps_r_tree_vox_dist;           // r_tree_vox_dist — range past which the baked cube cloud replaces the crown mesh
+extern int   ps_r_tree_zwrite;             // r_tree_zwrite — 0 = colour pass tests depth but does not write it (early-Z vs the leaf discard)
+extern float ps_r_tree_sky_boost;         // nfs19 r_tree_sky_boost
+extern int   ps_r_tree_prepass;           // r_tree_prepass -- the crown crossfade needs it off (see the colour push)
+extern int   ps_r_hd_lods;
+extern int   ps_r_tree_swi;               // nfs21
+extern float ps_r_tree_swi_lod;           // nfs21
+extern float ps_r__GLOD_ssa_start, ps_r__GLOD_ssa_end;   // vk_console_min.cpp (r__ssa_glod_start/end)
+extern int   ps_r_tree_stats;              // r_tree_stats — tree ledger: 0 off, 1 cull+hardware counters, 2 + per-pass GPU zones
+
+extern int ps_r_tree_r1;        // r_tree_r1 (vk_console_min.cpp): 1 = R1 crown (tree_r1.vert/frag, light per vertex) when the world state allows
+extern int ps_r_tree_r1_dyn;    // r_tree_r1_dyn: the R1 crown lights the dynamic lights per vertex (else they force tree.frag)
+extern int ps_r_tree_r1_wet;    // r_tree_r1_wet: the R1 crown also in the rain (darkened per vertex; else the wet state forces tree.frag)
+extern int ps_r_tree_sky_push;  // r_tree_sky_push (vk_console_min.cpp): 1 = crown FS tree_skypush.frag.spv (sky term from the push), read at pipeline build
+
+#include "vk_foliage_rr.h"
 
 namespace VK
 {
@@ -99,14 +117,61 @@ namespace VK
 // pass drops, that tree writes depth with nothing shading it — black silhouettes
 // (the bug the frustum margin in tree_cull.comp already guards against). Reading
 // the cvar from two places invites exactly that drift, so both go through here.
+// nfs21: the R1-style LOD fields of the cull push -- the size-scaled cut and R4's sliding-window thresholds
+// (g_fSCREEN = W*H*(90/fov)^2*(EPS_S + r_tree_swi_lod), r_ssaGLOD_x = (r__ssa_glod_x / 3)^2 / g_fSCREEN).
+static void TreeLodPush(TreeCullPush& p)
+{
+    // nfs23: the GROUP-centre cut is the double-draw/hole fix and is always on; the sign says whether the size LOD
+    // scales it (> 0: k = flags bits 24..31, |value| = band) or not (< 0: k = 1, band 1 -- the billboard's own start).
+    p.size_lod = TreeLodSizeOn() ? TreeLodBand() : -1.f;
+    // The 256-byte push is full. max_dist is a shadow-only field; for both
+    // camera dispatches it instead holds the HD range (zero disables HD).
+    p.max_dist = ps_r_hd_lods ? 60.f : 0.f;
+    p.glod_start = p.glod_end = 0.f;
+    if (ps_r_tree_swi)
+    {
+        const float fov = (RV().fFOV > 1.f) ? RV().fFOV : 67.f;
+        const float scr = float(_max(RV().dwWidth, 1u)) * float(_max(RV().dwHeight, 1u)) * _sqr(90.f / fov) * (EPS_S + ps_r_tree_swi_lod);
+        p.glod_start = _sqr(ps_r__GLOD_ssa_start / 3.f) / scr;
+        p.glod_end   = _sqr(ps_r__GLOD_ssa_end / 3.f) / scr;
+    }
+}
+
+// nfs48: the sliding-window thresholds for a SHADOW cull, independent of r_tree_swi (the colour switch) -- k scales
+// them (the crown counts as k times smaller). Nothing else of TreeLodPush: size_lod would delete casters.
+static void TreeShadowLodPush(TreeCullPush& p, float k)
+{
+    const float fov = (RV().fFOV > 1.f) ? RV().fFOV : 67.f;
+    const float scr = float(_max(RV().dwWidth, 1u)) * float(_max(RV().dwHeight, 1u)) * _sqr(90.f / fov) * (EPS_S + ps_r_tree_swi_lod);
+    p.glod_start = _sqr(ps_r__GLOD_ssa_start / 3.f) / scr * k;
+    p.glod_end   = _sqr(ps_r__GLOD_ssa_end / 3.f) / scr * k;
+}
+
 float TreeFlodCutDist()
 {
     if (ps_r_tree_dist <= 0.0f) return 0.0f;            // cut disabled
-    // Never cut CLOSER than where the imposter starts drawing, whatever the cvar
-    // says — inside that range the mesh is the ONLY thing representing the tree,
-    // so an over-eager r_tree_dist would delete trees outright instead of
-    // de-duplicating them. Cutting later than the imposter is merely less saving.
-    return _max(ps_r_tree_dist, kImposterMinDist);
+    // The mesh ends exactly where the billboard starts. Earlier is a hole; later the flat picture,
+    // pulled half a radius toward the eye, covers the tree that is still drawn behind it.
+    return ImposterMinDist();
+}
+
+// Same single-source-of-truth contract for the VOXEL rung (r_tree_vox_dist): the
+// colour cull (tree_cull.comp), the camera depth prepass (RenderDepth) and the cube
+// draw that has to COVER what those two dropped all read the range through here.
+//
+// Clamped ABOVE by the FLOD cut, not below: past that range CLODManager already draws
+// a billboard for the whole container, so cubes out there would be a third copy of the
+// same crown rather than a cheaper one. With the FLOD cut off (r_tree_dist 0) the mesh
+// runs to infinity and so may the cubes — nothing further out is replacing them.
+float TreeVoxCutDist()
+{
+    if (ps_r_tree_vox_dist <= 0.0f) return 0.0f;        // tier disabled
+    // Nothing to hand over TO — keep the mesh. Asking the manager rather than
+    // trusting the cvar is what makes the prepass, the colour cull and the cube draw
+    // agree on a level whose cloud never got baked or uploaded.
+    if (!RImplementation.Trees || !RImplementation.Trees->VoxTierReady()) return 0.0f;
+    const float flod = TreeFlodCutDist();
+    return (flod > 0.0f) ? _min(ps_r_tree_vox_dist, flod) : ps_r_tree_vox_dist;
 }
 
 // Shorthands for the set-layout type lists handed to VK::MakeSetLayout — this
@@ -126,6 +191,19 @@ bool CTreeManager::IsReady() const
         && m_TreeDrawCountBuffer != nullptr
         && m_XformDescSet != VK_NULL_HANDLE
         && !m_Groups.empty();
+}
+
+// Everything the crown cube tier needs, in ONE place. The cut and the replacement must
+// live or die together: a frame that drops crowns from the mesh but cannot draw their
+// cubes renders a forest with holes in it, so every consumer of r_tree_vox_dist — the
+// colour cull, the camera depth prepass, the draw — routes through here.
+bool CTreeManager::VoxTierReady() const
+{
+    return m_VoxLodSpecies != 0
+        && m_VoxFwdPipe != VK_NULL_HANDLE
+        && m_VoxVB         && m_VoxVB->GetHandle()         != VK_NULL_HANDLE
+        && m_VoxDrawCmds   && m_VoxDrawCmds->GetHandle()   != VK_NULL_HANDLE
+        && m_VoxDrawParams && m_VoxDrawParams->GetHandle() != VK_NULL_HANDLE;
 }
 
 // ============================================================================
@@ -148,21 +226,64 @@ void CTreeManager::CreateCullPipeline()
     if (!g_ShaderManager) { Msg("![VK Trees] g_ShaderManager null — cull pipeline disabled"); return; }
     if (!m_TreeMetadataBuffer || !m_FrustumUBO || !m_TreeIndirectBuffer || !m_TreeDrawCountBuffer) return;
 
-    // 0=meta(SSBO) 1=frustum(UBO, legacy) 2=indirect(SSBO) 3=count(SSBO) 4=HZB(tex).
-    m_CullDescLayout = VK::MakeSetLayout({ kSSBO, kUBO, kSSBO, kSSBO, kTex },
+    // 0=meta(SSBO) 1=frustum(UBO, legacy) 2=indirect(SSBO) 3=count(SSBO) 4=HZB(tex)
+    // 5=voxel LOD table 6=cube draw cmds 7=cube draw params — the forward crown cube
+    // tier is selected by THIS shader on purpose: it then shares one frustum, one HZB
+    // pyramid and one distance with the mesh cull it is handing over from, so the two
+    // sets can never disagree about which crown belongs to which representation.
+    // 8 = the cull ledger (r_tree_stats). Declared unconditionally: a set layout is
+    // baked at load and the cvar is live, so making the binding conditional would mean
+    // rebuilding the pipeline to turn an instrument on. It costs 192 bytes and the
+    // shader never touches it while stats_on is 0.
+    // nfs21: + 9 = per-tree sliding-window table base, 10 = the windows (tree_cull_v2)
+    m_CullDescLayout = VK::MakeSetLayout({ kSSBO, kUBO, kSSBO, kSSBO, kTex, kSSBO, kSSBO, kSSBO, kSSBO, kSSBO, kSSBO },
                                          VK_SHADER_STAGE_COMPUTE_BIT, "Trees.Cull");
     if (m_CullDescLayout == VK_NULL_HANDLE) return;
 
-    m_CullDescPool = VK::MakeDescriptorPool({ kSSBO, kUBO, kSSBO, kSSBO, kTex }, 1, "Trees.Cull");
+    m_CullDescPool = VK::MakeDescriptorPool({ kSSBO, kUBO, kSSBO, kSSBO, kTex, kSSBO, kSSBO, kSSBO, kSSBO, kSSBO, kSSBO },
+                                            VK_FRAMES_IN_FLIGHT, "Trees.Cull");
     if (m_CullDescPool == VK_NULL_HANDLE) return;
-    if (!VK::AllocSets(m_CullDescPool, m_CullDescLayout, 1, &m_CullDescSet, "Trees.Cull")) return;
+    if (!VK::AllocSets(m_CullDescPool, m_CullDescLayout, VK_FRAMES_IN_FLIGHT, m_CullDescSet, "Trees.Cull")) return;
 
-    VK::DescriptorWriter(m_CullDescSet)
-        .StorageBuffer(0, m_TreeMetadataBuffer->GetHandle())
-        .UniformBuffer(1, m_FrustumUBO->GetHandle())
-        .StorageBuffer(2, m_TreeIndirectBuffer->GetHandle())
-        .StorageBuffer(3, m_TreeDrawCountBuffer->GetHandle())
-        .Flush();
+    // ⚠ Bindings 5-7 must point at a VALID buffer even when the tier is off: a
+    // declared-but-unbound descriptor is UB the moment the shader is dispatched, no
+    // matter that the branch reading it is never taken (the same rule the HZB dummy
+    // below follows). With no cube buffers, alias them onto the metadata buffer —
+    // the shader's vox_cut/vox_all gate keeps it from ever reading them.
+    VkBuffer inert = m_TreeMetadataBuffer->GetHandle();
+    VkBuffer lodT  = (m_VoxLodTable   && m_VoxLodTable->GetHandle())   ? m_VoxLodTable->GetHandle()   : inert;
+    VkBuffer cmdB  = (m_VoxDrawCmds   && m_VoxDrawCmds->GetHandle())   ? m_VoxDrawCmds->GetHandle()   : inert;
+    VkBuffer parB  = (m_VoxDrawParams && m_VoxDrawParams->GetHandle()) ? m_VoxDrawParams->GetHandle() : inert;
+
+    // Cull ledger (binding 8) + its host mirror. gpuOnly for the device side: the
+    // shader hammers it with atomics, and a HOST_VISIBLE allocation would put those
+    // atomics across PCIe — an instrument that changes what it measures.
+    {
+        const VkDeviceSize sz = (VkDeviceSize)kTreeStatCount * sizeof(u32);
+        m_CullStats = xr_new<CVulkanBuffer>();
+        m_CullStats->Create(sz, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT
+                              | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                            VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE, true /*gpuOnly*/);
+        m_CullStatsRB = xr_new<CVulkanBuffer>();
+        m_CullStatsRB->Create(sz, VK_BUFFER_USAGE_TRANSFER_DST_BIT, VMA_MEMORY_USAGE_AUTO_PREFER_HOST);
+        m_CullStatsPtr = (u32*)m_CullStatsRB->Map();
+        if (m_CullStatsPtr) memset(m_CullStatsPtr, 0, (size_t)sz);
+    }
+    VkBuffer statB = (m_CullStats && m_CullStats->GetHandle()) ? m_CullStats->GetHandle() : inert;
+
+    for (VkDescriptorSet set : m_CullDescSet)
+        VK::DescriptorWriter(set)
+            .StorageBuffer(0, m_TreeMetadataBuffer->GetHandle())
+            .UniformBuffer(1, m_FrustumUBO->GetHandle())
+            .StorageBuffer(2, m_TreeIndirectBuffer->GetHandle())
+            .StorageBuffer(3, m_TreeDrawCountBuffer->GetHandle())
+            .StorageBuffer(5, lodT)
+            .StorageBuffer(6, cmdB)
+            .StorageBuffer(7, parB)
+            .StorageBuffer(8, statB)
+            .StorageBuffer(9, (m_SwiInstBuffer && m_SwiInstBuffer->GetHandle()) ? m_SwiInstBuffer->GetHandle() : inert)
+            .StorageBuffer(10, (m_SwiWinBuffer && m_SwiWinBuffer->GetHandle()) ? m_SwiWinBuffer->GetHandle() : inert)
+            .Flush();
     // Binding 4 (HZB) is written per frame in Render() — the pyramid is created
     // and can be RECREATED on resize by CDetailManager, so a write here would go
     // stale. Until the first write it stays unbound, hence hzb_on gates on the
@@ -185,9 +306,93 @@ void CTreeManager::CreateCullPipeline()
     m_CullPipelineLayout = VK::MakePipelineLayout({ m_CullDescLayout }, sizeof(TreeCullPush));
     if (m_CullPipelineLayout == VK_NULL_HANDLE) return;
 
+    // nfs21/23: + group-centre cut, size LOD and sliding windows (bindings 9/10, 256 B push) -- one canonical .spv.
     m_CullPipeline = VK::CreateComputePipeline("tree_cull.comp.spv", m_CullPipelineLayout, "Trees.Cull");
     if (m_CullPipeline == VK_NULL_HANDLE) return;
     Msg("[VK Trees] Cull pipeline OK");
+}
+
+// ============================================================================
+// PER-TREE GI — THE PROBE FIELD, ONCE PER TREE INSTEAD OF ONCE PER VERTEX.
+//
+// vk_pipestats is what pointed here. Printing the crown pipelines side by side:
+//   crown SHIPPING              VS Register Count=56  Binary Size=20224  FS inputs=16
+//   crown TERMS 0x7DF (gi off)  VS Register Count=32  Binary Size= 5376  FS inputs=13
+// Clearing the gi bit does not merely drop a fragment term — the driver sees the
+// FS stop consuming vGI.rgb and deletes ddgiFieldWeighted from the VERTEX shader,
+// four fifths of that shader's code. THAT is the 0.45 ms the per-term sweep found,
+// and it explains why removing the screen-space gather tap (r_tree_gather 0) moved
+// the zone by 0.03 ms: the tap was never the cost.
+//
+// The vertex is simply the wrong RATE. ddgiSampleIrradiance walks eight probes at
+// two atlas taps each per cascade; a canopy draws on the order of a million
+// vertices. Probe spacing is metres and a crown is metres, so the answer barely
+// varies across one tree. This pass samples it twice per tree (crown bottom and
+// top, so tree.vert keeps its vertical gradient) and only for trees inside the
+// draw distance — ~10^3 lookups instead of ~10^6.
+//
+// Set 1 is EnvLight's own set, the same one the graphics path binds at set 2; the
+// shader defines ENV_SET 1 so the shared includes land on it. That is also why
+// EnvLight's DDGI bindings gained COMPUTE visibility (vk_env_light.cpp).
+// ============================================================================
+void CTreeManager::CreateGIPass()
+{
+    if (!m_TreeMetadataBuffer || !m_TreeGIBuffer || !m_TreeGIBuffer->GetHandle()) return;
+    VkDescriptorSetLayout envLayout = VK::EnvLight::GetSetLayout();
+    if (envLayout == VK_NULL_HANDLE) { Msg("![VK TreeGI] EnvLight layout not ready — per-tree GI disabled"); return; }
+
+    constexpr VkDescriptorType kSSBO = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    m_GIDescLayout = VK::MakeSetLayout({ kSSBO, kSSBO }, VK_SHADER_STAGE_COMPUTE_BIT, "Trees.GI");
+    m_GIDescPool   = VK::MakeDescriptorPool({ kSSBO, kSSBO }, 1, "Trees.GI");
+    if (!m_GIDescLayout || !m_GIDescPool) return;
+    if (!VK::AllocSets(m_GIDescPool, m_GIDescLayout, 1, &m_GIDescSet, "Trees.GI")) return;
+
+    VK::DescriptorWriter(m_GIDescSet)
+        .StorageBuffer(0, m_TreeMetadataBuffer->GetHandle())
+        .StorageBuffer(1, m_TreeGIBuffer->GetHandle())
+        .Flush();
+
+    m_GIPipelineLayout = VK::MakePipelineLayout({ m_GIDescLayout, envLayout }, sizeof(TreeGIPush));
+    if (m_GIPipelineLayout == VK_NULL_HANDLE) return;
+    m_GIPipeline = VK::CreateComputePipeline("tree_gi.comp.spv", m_GIPipelineLayout, "Trees.GI");
+    if (m_GIPipeline == VK_NULL_HANDLE) { Msg("![VK TreeGI] tree_gi.comp.spv missing — per-tree GI disabled"); return; }
+    Msg("[VK TreeGI] per-tree field pass OK");
+}
+
+// Runs once per frame, before the crown draws. Without the compute pipeline the
+// crown falls back to sampling the field in the vertex shader.
+void CTreeManager::DispatchTreeGI(VkCommandBuffer cmd)
+{
+    if (m_GIPipeline == VK_NULL_HANDLE || m_TotalCount == 0) return;
+    VkDescriptorSet envSet = VK::EnvLight::GetCurrentSet();
+    if (envSet == VK_NULL_HANDLE) return;
+
+    const int zGI = (ps_r_profiler >= 2) ? VK::Prof::ZoneBegin(cmd, "Trees/GI") : -1;
+
+    TreeGIPush push{};
+    push.count = m_TotalCount;
+    // Same window the cull uses, plus a margin: a tree whose field is missing draws
+    // BLACK, so the set that gets a field must be a superset of the set that draws.
+    push.maxDist = (ps_r_tree_dist > 0.0f ? ps_r_tree_dist : 250.0f) + 32.0f;
+
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_GIPipeline);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_GIPipelineLayout, 0, 1, &m_GIDescSet, 0, nullptr);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_GIPipelineLayout, 1, 1, &envSet, 0, nullptr);
+    vkCmdPushConstants(cmd, m_GIPipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
+    vkCmdDispatch(cmd, (m_TotalCount + 63u) / 64u, 1, 1);
+
+    // COMPUTE writes -> VERTEX reads. Without this the crown reads last frame's
+    // field at best and garbage at worst, and the failure mode (slightly wrong
+    // ambient) is exactly the kind that looks like "the approximation is bad"
+    // rather than like a missing barrier.
+    VkMemoryBarrier mb{};
+    mb.sType         = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+    mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+    mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_VERTEX_SHADER_BIT,
+                         0, 1, &mb, 0, nullptr, 0, nullptr);
+
+    if (zGI >= 0) VK::Prof::ZoneEnd(cmd, zGI);
 }
 
 // ============================================================================
@@ -222,20 +427,35 @@ void CTreeManager::CreateXformDescriptor()
     }
 
     // Set 0: binding 0 = transforms SSBO (vertex), binding 1 = s_waves (vertex).
-    VkDescriptorSetLayoutBinding b[3]{};
+    VkDescriptorSetLayoutBinding b[6]{};
     b[0].binding = 0; b[0].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
     b[0].descriptorCount = 1; b[0].stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
     b[1].binding = 1; b[1].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
     b[1].descriptorCount = 1; b[1].stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
-    b[2].binding = 2; b[2].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;   // visible-tree bitset (tree.frag diag)
-    b[2].descriptorCount = 1; b[2].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    // 2 = per-tree crossfade input (group centre + k, m_TreeLodCBuffer), read by tree.vert. Once the visible-tree
+    // bitset of tree.frag (its atomic cost the canopy early-Z), hence FRAGMENT too.
+    b[2].binding = 2; b[2].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    b[2].descriptorCount = 1; b[2].stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
+    // Forward crown cube tier (tree_vox.vert): 3 = the baked voxel cloud, 4 = the
+    // per-draw payload tree_cull.comp produced for it. Both ride set 0 so the tier
+    // needs no pipeline layout of its own — it draws inside the tree colour pass with
+    // the same TreeGfxPush (viewProj, sun/hemi, wind) the crown mesh uses.
+    b[3].binding = 3; b[3].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    b[3].descriptorCount = 1; b[3].stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
+    b[4].binding = 4; b[4].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    b[4].descriptorCount = 1; b[4].stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
+    // 5 = the per-tree probe field (r_tree_gi_inst). Declared unconditionally: a
+    // binding no shader reads costs nothing, and making the LAYOUT depend on a cvar
+    // would mean the pipeline layout differs between runs of the same build.
+    b[5].binding = 5; b[5].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    b[5].descriptorCount = 1; b[5].stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
     VkDescriptorSetLayoutCreateInfo lci{};
     lci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-    lci.bindingCount = 3; lci.pBindings = b;
+    lci.bindingCount = 6; lci.pBindings = b;
     vkCreateDescriptorSetLayout(VulkanHW.m_Device, &lci, nullptr, &m_XformDescLayout);
 
     VkDescriptorPoolSize ps[2] = {
-        { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2 },
+        { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 5 },
         { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1 } };
     VkDescriptorPoolCreateInfo pci{};
     pci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
@@ -248,31 +468,53 @@ void CTreeManager::CreateXformDescriptor()
     dai.pSetLayouts = &m_XformDescLayout;
     vkAllocateDescriptorSets(VulkanHW.m_Device, &dai, &m_XformDescSet);
 
-    // Visible-tree bitset (tree.frag marks; Render clears per frame + snapshots
-    // last frame's set to the host RB). Created here so the set write below can
-    // bind it — the layout requires a valid buffer at binding 2.
-    {
-        const u32 W = (m_TotalCount + 31u) / 32u;
-        xr_vector<u32> zero(W, 0u);
-        m_SeenBits = xr_new<CVulkanBuffer>();
-        m_SeenBits->Create((VkDeviceSize)W * sizeof(u32),
-                           VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-                           VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE, true);
-        m_SeenBits->Upload(zero.data(), (VkDeviceSize)W * sizeof(u32));
-        m_SeenBitsRB = xr_new<CVulkanBuffer>();
-        m_SeenBitsRB->Create((VkDeviceSize)W * sizeof(u32), VK_BUFFER_USAGE_TRANSFER_DST_BIT, VMA_MEMORY_USAGE_AUTO_PREFER_HOST);
-        m_SeenBitsPtr = (u32*)m_SeenBitsRB->Map();
-        if (m_SeenBitsPtr) memset(m_SeenBitsPtr, 0, (size_t)W * sizeof(u32));
-    }
-
     VK::DescriptorWriter dw(m_XformDescSet);
     dw.StorageBuffer(0, m_TreeTransformsBuffer->GetHandle())
-      .StorageBuffer(2, m_SeenBits->GetHandle());
+      // Binding 2: the crown crossfade input (group centre + k per tree). Falls back to the transforms SSBO if the
+      // upload failed -- a declared descriptor must resolve to a real buffer; the push then keeps lodBand at 0.
+      .StorageBuffer(2, (m_TreeLodCBuffer && m_TreeLodCBuffer->GetHandle()) ? m_TreeLodCBuffer->GetHandle()
+                                                                              : m_TreeTransformsBuffer->GetHandle());
+    // Cube tier (bindings 3/4). Same rule as the cull set: a declared descriptor must
+    // always resolve to a real buffer, so with the tier off they alias the transforms
+    // SSBO — the tier's pipeline is never bound in that case, and nothing reads them.
+    {
+        VkBuffer inert = m_TreeTransformsBuffer->GetHandle();
+        dw.StorageBuffer(3, (m_VoxVB && m_VoxVB->GetHandle()) ? m_VoxVB->GetHandle() : inert)
+          .StorageBuffer(4, (m_VoxDrawParams && m_VoxDrawParams->GetHandle())
+                            ? m_VoxDrawParams->GetHandle() : inert);
+    }
     // s_waves view — falling back to the SSBO-only case is unsafe (the shader
     // samples it), so bind the flow map; if it failed to load the tree still
     // draws (flat wind) and we simply skip the write rather than bind a null view.
     if (m_WaveTex)
         dw.ImageSampler(1, m_WaveTex->GetView(), m_WaveSampler);
+    // Per-tree probe field (binding 5). Created here rather than in CreateGIPass so
+    // this one descriptor write covers it: a declared binding must always resolve to
+    // a real buffer even when the per-tree GI pass is unavailable and nothing reads it.
+    {
+        VK::Vram::Scope _vram_gi("Trees");
+        const VkDeviceSize bytes = (VkDeviceSize)m_TotalCount * 3 * 16;   // 3 x vec4 per tree
+        m_TreeGIBuffer = xr_new<CVulkanBuffer>();
+        m_TreeGIBuffer->Create(bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                               VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE, true);   // Create() returns void
+        if (m_TreeGIBuffer->GetHandle() != VK_NULL_HANDLE) {
+            // ZEROED AT BIRTH. w == 0 is the documented "the field has nothing to
+            // say here" value, and every reader already falls back to the analytic
+            // sky fill on it — so a tree whose entry was never written comes out
+            // lit like the field is off, not lit by whatever was in that memory.
+            xr_vector<u8> zero((size_t)bytes, 0u);
+            m_TreeGIBuffer->Upload(zero.data(), bytes);
+        }
+        if (m_TreeGIBuffer->GetHandle() == VK_NULL_HANDLE) {
+            xr_delete(m_TreeGIBuffer);
+            Msg("![VK TreeGI] per-tree field buffer (%.1f MB) failed — per-tree GI unavailable",
+                bytes / (1024.0 * 1024.0));
+        } else {
+            Msg("[VK TreeGI] per-tree field buffer: %.1f MB for %u trees", bytes / (1024.0 * 1024.0), m_TotalCount);
+        }
+    }
+    dw.StorageBuffer(5, m_TreeGIBuffer && m_TreeGIBuffer->GetHandle()
+                        ? m_TreeGIBuffer->GetHandle() : m_TreeTransformsBuffer->GetHandle());
     dw.Flush();
 }
 
@@ -300,7 +542,12 @@ void CTreeManager::CreateGfxPipelines()
     vkCreatePipelineLayout(VulkanHW.m_Device, &plci, nullptr, &m_GfxPipelineLayout);
 
     VkShaderModule vs = g_ShaderManager->Load("tree.vert.spv");
-    VkShaderModule fs = g_ShaderManager->Load("tree.frag.spv");
+    // nfs18: r_tree_sky_push 1 (Switch preset) = tree_skypush.frag.spv (tree.frag -DTREE_SKY_PUSH: the up-facing sky
+    // term is one CPU value per frame in pc.vHemiColor instead of skyAmbientUp() per pixel). Read here, at level load:
+    // the per-world-state crown variants are all built from this one module. Missing twin = the full tree.frag.
+    VkShaderModule fs = ps_r_tree_sky_push ? g_ShaderManager->Load("tree_skypush.frag.spv") : VK_NULL_HANDLE;
+    if (fs == VK_NULL_HANDLE) fs = g_ShaderManager->Load("tree.frag.spv");
+    m_CrownVS = vs; m_CrownFS = fs;   // the variant selector picks modules, never names
     if (vs == VK_NULL_HANDLE || fs == VK_NULL_HANDLE) {
         Msg("![VK Trees] tree.{vert,frag}.spv load failed"); return;
     }
@@ -309,7 +556,7 @@ void CTreeManager::CreateGfxPipelines()
     // SHORT2 SSCALED UV @ tcOffset.
     auto createVariant = [&](u32 tcOffset, VkPipeline& out) -> bool
     {
-        out = VK::GfxPipelineBuilder(m_GfxPipelineLayout)
+        out = FoliageRR::Build(m_FoliageRR, VK::GfxPipelineBuilder(m_GfxPipelineLayout)
             .Vert(vs).Frag(fs)
             .Binding(0, 32)
             .Attr(0, 0, VK_FORMAT_R32G32B32_SFLOAT, 0)
@@ -317,15 +564,133 @@ void CTreeManager::CreateGfxPipelines()
             .Cull(VK_CULL_MODE_NONE)          // trees: double-sided leaves
             .Depth(true, true)
             .Color(VK::SceneColor::Format())
-            .DepthTarget(Swapchain.m_DepthFormat)
-            .Build("Trees gfx (tcOff=%u)", tcOffset);
+            .DepthTarget(Swapchain.m_DepthFormat), true, "Trees gfx (tcOff=%u)", tcOffset);
         return out != VK_NULL_HANDLE;
     };
 
     bool ok24 = createVariant(24, m_GfxPipeline24);
     bool ok28 = createVariant(28, m_GfxPipeline28);
+
+    // ---- r_tree_zwrite 0 twins: depth TEST but no depth WRITE ------------------
+    // ⭐⭐⭐ THE SAME SHAPE THE STATICS PATH ALREADY PAID FOR. From r_z_prepass in
+    // vk_console_min.cpp: "the world uber-FS statically contains `discard`, and
+    // discard + z-write ON disables early-Z entirely — the whole frustum's depth
+    // complexity was being shaded (10.8M FS inv vs ~3.5M visible)". tree.frag has a
+    // `discard` (the leaf alpha test) and this pipeline writes depth, so the tree pass
+    // has been in exactly that configuration all along — and it is the biggest zone in
+    // the frame (7.9 of 18.2 ms, ~45% counting its shadow/MV twins). A canopy is the
+    // worst possible case for it: layered alpha-tested cards, i.e. high depth complexity
+    // with almost nothing opaque to stop the shading.
+    //
+    // Writing depth here is redundant anyway: trees are drawn into the camera depth
+    // PREPASS (vk_pass_world.cpp), with the same VP, alpha ref and wind, so the depth
+    // is already final before this pass begins.
+    // ⚠ One asymmetry to keep in mind: the colour set is deliberately a SUPERSET of the
+    // prepass set (frustum margin, skipped near plane, radius-vs-centre in the distance
+    // cut). Those few edge trees have no prepass depth, so with writes off they no
+    // longer lay any down for LATER passes (grass, water, particles) to test against.
+    // That is the trade this cvar exists to measure before it is taken.
+    auto createVariantNoZW = [&](u32 tcOffset, VkPipeline& out) -> bool
+    {
+        out = FoliageRR::Build(m_FoliageRR, VK::GfxPipelineBuilder(m_GfxPipelineLayout)
+            .Vert(vs).Frag(fs)
+            .Binding(0, 32)
+            .Attr(0, 0, VK_FORMAT_R32G32B32_SFLOAT, 0)
+            .Attr(1, 0, VK_FORMAT_R16G16_SSCALED,   tcOffset)
+            .Cull(VK_CULL_MODE_NONE)
+            .Depth(true, false)               // test LEQUAL, NO write -> early-Z survives the discard
+            .Color(VK::SceneColor::Format())
+            .DepthTarget(Swapchain.m_DepthFormat), true, "Trees gfx no-zwrite (tcOff=%u)", tcOffset);
+        return out != VK_NULL_HANDLE;
+    };
+    createVariantNoZW(24, m_GfxPipeline24NoZW);
+    createVariantNoZW(28, m_GfxPipeline28NoZW);
+
+    // nfs31 R1 crown pair (r_tree_r1): same state as the default pair, VS/FS from tree.vert -DTREE_R1 (tree_r1.vert.spv:
+    // + nfs43 per-vertex live sun shadow, + nfs47 cascade z cut) / tree_r1.frag. Built only when r_tree_r1 is on at
+    // level load (a PC never pays the two pipelines); missing .spv = the full crown shader stays.
+    if (ps_r_tree_r1) {
+        VkShaderModule rvs = g_ShaderManager->Load("tree_r1.vert.spv");
+        VkShaderModule rfs = rvs ? g_ShaderManager->Load("tree_r1.frag.spv") : VK_NULL_HANDLE;
+        if (rvs && rfs) {
+            auto createVariantR1 = [&](u32 tcOffset, VkPipeline& out)
+            {
+                out = FoliageRR::Build(m_FoliageRR, VK::GfxPipelineBuilder(m_GfxPipelineLayout)
+                    .Vert(rvs).Frag(rfs)
+                    .Binding(0, 32)
+                    .Attr(0, 0, VK_FORMAT_R32G32B32_SFLOAT, 0)
+                    .Attr(1, 0, VK_FORMAT_R16G16_SSCALED,   tcOffset)
+                    .Cull(VK_CULL_MODE_NONE)
+                    .Depth(true, true)
+                    .Color(VK::SceneColor::Format())
+                    .DepthTarget(Swapchain.m_DepthFormat), false, "Trees gfx R1 crown (tcOff=%u)", tcOffset);
+            };
+            createVariantR1(24, m_GfxPipeline24R1);
+            createVariantR1(28, m_GfxPipeline28R1);
+        }
+        Msg("[VK Trees] R1 crown pipelines: %s", (m_GfxPipeline24R1 && m_GfxPipeline28R1) ? "OK" : "missing (full crown shader)");
+    }
+
+    // ---- per-tree-GI twins: same FS, VERTEX shader swapped for the one that
+    // reads the per-tree field buffer instead of walking the probe atlases. The VS
+    // is what this whole step is about, so the pair differs in nothing else.
+    if (VkShaderModule givs = g_ShaderManager->Load("tree_giinst.vert.spv")) {
+        m_CrownVSGI = givs;
+        auto createVariantGIInst = [&](u32 tcOffset, VkPipeline& out)
+        {
+            out = FoliageRR::Build(m_FoliageRR, VK::GfxPipelineBuilder(m_GfxPipelineLayout)
+                .Vert(givs).Frag(fs)
+                .Binding(0, 32)
+                .Attr(0, 0, VK_FORMAT_R32G32B32_SFLOAT, 0)
+                .Attr(1, 0, VK_FORMAT_R16G16_SSCALED,   tcOffset)
+                .Cull(VK_CULL_MODE_NONE)
+                .Depth(true, true)
+                .Color(VK::SceneColor::Format())
+                .DepthTarget(Swapchain.m_DepthFormat), true, "Trees gfx per-tree GI (tcOff=%u)", tcOffset);
+        };
+        createVariantGIInst(24, m_GfxPipeline24GIInst);
+        createVariantGIInst(28, m_GfxPipeline28GIInst);
+        Msg("[VK TreeGI] per-tree-GI crown pipelines: 24=%s 28=%s",
+            m_GfxPipeline24GIInst ? "ok" : "FAIL", m_GfxPipeline28GIInst ? "ok" : "FAIL");
+    } else {
+        Msg("![VK TreeGI] tree_giinst.vert.spv missing — the crown falls back to per-vertex GI");
+    }
+
+    // The world-state VARIANTS are not built here: BuildPermPipes drains one pair per
+    // frame instead. Enumerating them at load would mean guessing weather and lighting
+    // the level has not reported yet, and paying a dozen pipeline compiles out of the
+    // load time this project has spent months shortening — for masks most of which
+    // that level will never be in.
     Msg("[VK Trees] Gfx pipeline (stride=32, tcOff 24=%s 28=%s)",
         ok24 ? "ok" : "FAIL", ok28 ? "ok" : "FAIL");
+
+    // FORWARD CROWN CUBE TIER (tree_vox.{vert,frag}, r_tree_vox_dist) — the middle rung
+    // of the LOD ladder, so it belongs HERE next to the mesh it replaces, not in the
+    // VSM caster's resource block where the cloud's first consumer happened to live.
+    // ⚠ That placement was a real trap, not tidiness: CreateHullResources bails when the
+    // VSM caster path is not up, and the pipeline going missing while the CULL still cut
+    // crowns at r_tree_vox_dist would have deleted every distant crown under r_vsm 0.
+    //
+    // NO VERTEX INPUT: the cloud is read as an SSBO (set 0 b3) indexed by
+    // gl_VertexIndex/18 and the per-draw payload from set 0 b4 by gl_InstanceIndex —
+    // which is what lets the whole tier be ONE vkCmdDrawIndirectCount. A per-instance
+    // vertex stream would have pinned each draw to a CPU-known range per tree.
+    // OPAQUE with depth-write: the cubes ARE the crown out there and they are not in
+    // the depth prepass, so this pass is where their depth comes from.
+    if (m_VoxLodSpecies) {
+        VkShaderModule vvs = g_ShaderManager->Load("tree_vox.vert.spv");
+        VkShaderModule vfs = g_ShaderManager->Load("tree_vox.frag.spv");
+        if (vvs && vfs) {
+            m_VoxFwdPipe = FoliageRR::Build(m_FoliageRR, VK::GfxPipelineBuilder(m_GfxPipelineLayout)
+                .Vert(vvs).Frag(vfs)
+                .Cull(VK_CULL_MODE_NONE)
+                .Depth(true, true)
+                .Color(VK::SceneColor::Format())
+                .DepthTarget(Swapchain.m_DepthFormat), false, "Trees crown cube tier");
+        } else {
+            Msg("![VK Trees] tree_vox.{vert,frag}.spv missing — crown cube tier disabled");
+        }
+    }
 
     // Shadow caster variants: tree_depth.{vert,frag} (alpha-tested, depth-only
     // into the sun map's D32), same pipeline layout (push offset 0..72 used).
@@ -353,91 +718,924 @@ void CTreeManager::CreateGfxPipelines()
 }
 
 // ============================================================================
+// CROWN VARIANTS — the ubershader split by specialization (r_tree_perm).
+//
+// r_tree_flat priced the ubershader as a block (3.4 of 4.8 ms on the 780M) but
+// named no term. r_tree_terms named them, by folding a bit-per-term mask at
+// PIPELINE-creation time — so a term is dead-code-eliminated for real: taps,
+// ALU, registers, and (because the driver compiles VS and FS as a pair) the
+// vertex work behind any varying the FS stops reading.
+//
+// ⭐ A spec constant and not a uniform branch, deliberately: this pass costs per
+// WAVE (one surviving lane makes the whole wave execute the whole shader), so a
+// runtime `if` most lanes skip would price every term at zero. Same reason
+// r_tree_alpharef and a 17% cut in survivors moved this zone by nothing, and the
+// same reason `r_gather_light 0` returned 0.02 ms where compiling the identical
+// term out returned 0.45.
+//
+// So the probe became the shipping path: every frame the crown binds the
+// pipeline compiled with exactly the terms the world can still produce. In plain
+// dry summer daylight with no lamp in reach and no debug view open, that is
+// snow, wet, ssil, dyn, ptdbg and debug gone — six of twelve.
+//
+// Pipelines are built on first use and never destroyed until the level ends —
+// see the PermPipes comment in the header for why not the other way round.
+// ============================================================================
+const CTreeManager::PermPipes* CTreeManager::FindPermPipes(u32 mask, VkShaderModule vs, VkShaderModule fs) const
+{
+    for (const PermPipes& p : m_PermPipes)
+        if (p.mask == mask && p.vs == vs && p.fs == fs) return &p;
+    return nullptr;
+}
+
+// Names what the mask leaves OUT — "mask 0x7DF" tells nobody anything, "OFF:
+// snow,wet,dyn" is the state of the world in three words.
+void CTreeManager::DescribePermMask(u32 mask, char* out, size_t cap)
+{
+    static const char* kNames[12] = { "snow","sun","wet","ssil","sky","gi","ao","sheen","dyn","fog","ptdbg","debug" };
+    out[0] = 0;
+    for (int b = 0; b < 12; ++b)
+        if ((mask & (1u << b)) == 0) {
+            if (out[0]) xr_strcat(out, cap, ",");
+            xr_strcat(out, cap, kNames[b]);
+        }
+    if (!out[0]) xr_strcpy(out, cap, "nothing");
+}
+
+bool CTreeManager::BuildPermPipes(u32 mask, VkShaderModule vs, VkShaderModule fs)
+{
+    if (m_GfxPipelineLayout == VK_NULL_HANDLE || vs == VK_NULL_HANDLE || fs == VK_NULL_HANDLE) return false;
+    if (FindPermPipes(mask, vs, fs)) return true;
+    // The world only has so many states, and a sweep uses one mask per step. A
+    // hundred would mean something is flipping the mask per frame, and 200 leaked
+    // pipelines is worse than a lean crown.
+    if (m_PermPipes.size() >= 32) {
+        static bool warned = false;
+        if (!warned) { warned = true; Msg("![VK TreePerm] 32 variant pipelines built — refusing more (restart the level)"); }
+        return false;
+    }
+
+    const auto layout = m_GfxPipelineLayout;
+    const VkFormat color = VK::SceneColor::Format(), depth = Swapchain.m_DepthFormat;
+    const auto stats = PipeStats::CreateFlags();
+    if (!ps_r_prewarm_async)
+        return PublishPerm(CompilePerm(mask, vs, fs, layout, color, depth, stats));
+    // Only immutable handles and formats cross the thread boundary.
+    try {
+        m_PermBuild = std::async(std::launch::async, &CTreeManager::CompilePerm,
+            mask, vs, fs, layout, color, depth, stats);
+    } catch (const std::system_error&) {
+        Msg("![VK TreePerm] worker unavailable, keeping full crown");
+        return false;
+    }
+    return true;
+}
+
+CTreeManager::PermBuild CTreeManager::CompilePerm(u32 mask, VkShaderModule vs, VkShaderModule fs,
+    VkPipelineLayout layout, VkFormat color, VkFormat depth, VkPipelineCreateFlags stats)
+{
+    PermBuild result;
+    result.twins.reserve(2);
+    const int32_t maskVal = (int32_t)mask;
+    VkSpecializationMapEntry me{};
+    me.constantID = 0; me.offset = 0; me.size = sizeof(int32_t);
+    VkSpecializationInfo si{};
+    si.mapEntryCount = 1; si.pMapEntries = &me;
+    si.dataSize = sizeof(int32_t); si.pData = &maskVal;
+
+    // Same state as the default colour pair — the variant must differ in the
+    // specialization constant and in NOTHING else, or a delta is not the term.
+    auto build = [&](u32 tcOffset) -> VkPipeline {
+        return FoliageRR::Build(result.twins, VK::GfxPipelineBuilder(layout)
+            .FixedStats(stats).Vert(vs).Frag(fs, &si)
+            .Binding(0, 32)
+            .Attr(0, 0, VK_FORMAT_R32G32B32_SFLOAT, 0)
+            .Attr(1, 0, VK_FORMAT_R16G16_SSCALED,   tcOffset)
+            .Cull(VK_CULL_MODE_NONE)
+            .Depth(true, true)
+            .Color(color)
+            .DepthTarget(depth), true, "Trees gfx variant 0x%03X (tcOff=%u)", mask, tcOffset);
+    };
+    auto& pp = result.pipes;
+    pp.mask = mask; pp.vs = vs; pp.fs = fs;
+    pp.p24  = build(24);
+    pp.p28  = build(28);
+    return result;
+}
+
+void CTreeManager::FinishPermBuild()
+{
+    if (m_PermBuild.valid()) PublishPerm(m_PermBuild.get());
+}
+
+bool CTreeManager::PublishPerm(PermBuild result)
+{
+    auto& pp = result.pipes;
+    const u32 mask = pp.mask;
+    if (!pp.p24 || !pp.p28 || result.twins.size() != 2 || !result.twins[0].second || !result.twins[1].second) {
+        FoliageRR::Release(result.twins, VulkanHW.m_Device);
+        if (pp.p24) vkDestroyPipeline(VulkanHW.m_Device, pp.p24, nullptr);
+        if (pp.p28) vkDestroyPipeline(VulkanHW.m_Device, pp.p28, nullptr);
+        Msg("![VK TreePerm] pipeline build failed for mask 0x%03X", mask);
+        return false;
+    }
+    m_FoliageRR.insert(m_FoliageRR.end(), result.twins.begin(), result.twins.end());
+    m_PermPipes.push_back(pp);
+
+    string256 off; DescribePermMask(mask, off, sizeof(off));
+    Msg("[VK TreePerm] built crown variant 0x%03X — OFF: %s (%u cached)", mask, off, (u32)m_PermPipes.size());
+    return true;
+}
+
+// ============================================================================
+// GPU cull for the CAMERA depth prepass (r_tree_depth_gpu).
+// ============================================================================
+// Why this exists, in the numbers that produced it: the prepass was a CPU walk of
+// every instance on the level (193 471 scanned for 1 706 draws, 99.1% rejections)
+// ending in one vkCmdDrawIndexed per tree, and r_tree_depth_sort proved the zone is
+// DRAW-CALL bound rather than fill bound — cutting its fragments by 26% moved it by
+// nothing. So the fix is fewer draws and no walk, which is exactly what the colour
+// path already does. This reuses it: same tree_cull.comp (mode = CULL_PREPASS), one
+// dispatch per group, one indirect draw per group.
+//
+// ⚠ RECORDED OUTSIDE THE RENDER PASS. vkCmdDispatch inside one is illegal, so the
+// call site sits in Pass_World before the prepass begins.
+// Prefix sum of per-group mesh counts. Group g's commands live at
+// [m_GroupCmdBase[g], +meshCount) inside a slot, so a slot is m_TotalCount commands
+// (~3.9 MB), matching the packed colour buffer.
+void CTreeManager::EnsureGroupCmdBase()
+{
+    const u32 numGroups = (u32)m_Groups.size();
+    if ((u32)m_GroupCmdBase.size() == numGroups || !numGroups) return;
+    m_GroupCmdBase.resize(numGroups);
+    u32 base = 0;
+    for (u32 g = 0; g < numGroups; ++g) { m_GroupCmdBase[g] = base; base += m_Groups[g].meshCount; }
+    // The groups PARTITION [0, m_TotalCount) into consecutive runs (Build() seeds one and
+    // extends it while the vb/ib/stride/tcOffset/descSet tuple holds), so this sum is
+    // m_TotalCount by construction — which is what lets both aux arenas size a slot by
+    // m_TotalCount instead of carrying the sum around. Assert it rather than trust it:
+    // an undersized indirect buffer would not crash, it would silently drop the last
+    // group's trees.
+    VERIFY(base == m_TotalCount);
+}
+
+// A second set on the SHARED cull layout: bindings 2/3 point at this path's own
+// indirect/count buffers, every other binding is aliased onto the colour set's
+// resources. Aliasing is not laziness — a declared-but-unbound descriptor is UB the
+// moment the shader is dispatched, however unreachable the branch that would read it.
+bool CTreeManager::CreateAuxCullSet(VkBuffer indirect, VkBuffer count,
+                                    VkDescriptorPool& pool, VkDescriptorSet& set, const char* name)
+{
+    if (m_CullDescLayout == VK_NULL_HANDLE || !m_TreeMetadataBuffer || !m_FrustumUBO) return false;
+
+    constexpr VkDescriptorType kS = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    constexpr VkDescriptorType kU = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+    constexpr VkDescriptorType kT = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    pool = VK::MakeDescriptorPool({ kS, kU, kS, kS, kT, kS, kS, kS, kS, kS, kS }, 1, name);   // nfs21: + 9, 10
+    if (pool == VK_NULL_HANDLE) return false;
+    if (!VK::AllocSets(pool, m_CullDescLayout, 1, &set, name)) return false;
+
+    VkBuffer inert = m_TreeMetadataBuffer->GetHandle();
+    VkBuffer lodT  = (m_VoxLodTable   && m_VoxLodTable->GetHandle())   ? m_VoxLodTable->GetHandle()   : inert;
+    VkBuffer cmdB  = (m_VoxDrawCmds   && m_VoxDrawCmds->GetHandle())   ? m_VoxDrawCmds->GetHandle()   : inert;
+    VkBuffer parB  = (m_VoxDrawParams && m_VoxDrawParams->GetHandle()) ? m_VoxDrawParams->GetHandle() : inert;
+    VkBuffer statB = (m_CullStats     && m_CullStats->GetHandle())     ? m_CullStats->GetHandle()     : inert;
+    VK::DescriptorWriter(set)
+        .StorageBuffer(0, inert)
+        .UniformBuffer(1, m_FrustumUBO->GetHandle())
+        .StorageBuffer(2, indirect)
+        .StorageBuffer(3, count)
+        .StorageBuffer(5, lodT).StorageBuffer(6, cmdB).StorageBuffer(7, parB)
+        .StorageBuffer(8, statB)
+        .StorageBuffer(9, (m_SwiInstBuffer && m_SwiInstBuffer->GetHandle()) ? m_SwiInstBuffer->GetHandle() : inert)
+        .StorageBuffer(10, (m_SwiWinBuffer && m_SwiWinBuffer->GetHandle()) ? m_SwiWinBuffer->GetHandle() : inert)
+        .Flush();
+
+    // Binding 4 (HZB) — written once to the 1x1 dummy: neither aux path runs the
+    // occlusion test (the prepass IS the pyramid's source; a shadow map has no pyramid
+    // at all), but the descriptor still has to resolve to a real image or the dispatch
+    // is UB.
+    if (RImplementation.Details) {
+        if (VkImageView dummy = RImplementation.Details->DummyHZBView())
+            VK::DescriptorWriter(set)
+                // ⚠ SHADER_READ_ONLY_OPTIMAL, not GENERAL. The real Hi-Z pyramid lives
+                // in GENERAL (it is compute-written), the 1x1 dummy does not — it is
+                // created and left in SHADER_READ_ONLY_OPTIMAL, the way CDetailManager
+                // binds it. Writing the wrong layout here is not theoretical:
+                // validation flagged it 244 times in one run (VUID-vkCmdDraw-None-09600),
+                // because the layout a descriptor was written with must match the
+                // image's actual layout whenever the command could access it — and
+                // "the shader does not read it in this mode" is not an exemption.
+                .ImageSampler(4, dummy, RImplementation.Details->HZBSampler(),
+                              VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
+                .Flush();
+    }
+    return true;
+}
+
+bool CTreeManager::DispatchDepthCull(VkCommandBuffer cmd, const Fmatrix& viewProj)
+{
+    m_DepthCullValid = false;
+    if (!IsReady() || cmd == VK_NULL_HANDLE) return false;
+    if (m_CullPipeline == VK_NULL_HANDLE || m_CullPipelineLayout == VK_NULL_HANDLE) return false;
+
+    const u32 numGroups = (u32)m_Groups.size();
+    if (!numGroups) return false;
+
+    // ---- Lazy allocation. Prefix-summed sections: group g owns m_GroupCmdBase[g]
+    // .. +meshCount, so the whole buffer is m_TotalCount commands (~3.9 MB) instead of
+    // groups × maxGroupMesh (98 MB, which is what the colour buffer costs today).
+    if (!m_DepthIndirect)
+    {
+        EnsureGroupCmdBase();
+        if (m_GroupCmdBase.empty()) return false;
+        const u32 base = m_TotalCount;
+
+        m_DepthIndirect = xr_new<CVulkanBuffer>();
+        m_DepthIndirect->Create((VkDeviceSize)base * sizeof(VkDrawIndexedIndirectCommand),
+            VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
+            | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+            VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE, true /*gpuOnly*/);
+        m_DepthCount = xr_new<CVulkanBuffer>();
+        m_DepthCount->Create((VkDeviceSize)numGroups * sizeof(u32),
+            VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
+            | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+            VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE, true /*gpuOnly*/);
+        if (m_DepthIndirect->GetHandle() == VK_NULL_HANDLE || m_DepthCount->GetHandle() == VK_NULL_HANDLE) {
+            Msg("![VK Trees] no VRAM for the prepass indirect buffers (%u KB) — r_tree_depth_gpu inert",
+                (u32)((base * sizeof(VkDrawIndexedIndirectCommand) + numGroups * 4) >> 10));
+            return false;
+        }
+
+        if (!CreateAuxCullSet(m_DepthIndirect->GetHandle(), m_DepthCount->GetHandle(),
+                              m_DepthCullPool, m_DepthCullSet, "Trees.DepthCull"))
+            return false;
+        Msg("[VK Trees] prepass GPU cull ready: %u commands (%u KB), %u groups",
+            base, (u32)((base * sizeof(VkDrawIndexedIndirectCommand)) >> 10), numGroups);
+    }
+    if (m_DepthCullSet == VK_NULL_HANDLE) return false;
+
+    // ---- Push. Deliberately the same block the colour cull fills, with mode flipped:
+    // one struct, one shader, so the two sets cannot drift in anything except the
+    // asymmetry that keeps colour a superset.
+    TreeCullPush pc{};
+    VK::ExtractFrustumPlanes(viewProj, pc.planes);
+    pc.cut_dist = TreeFlodCutDist();
+    TreeLodPush(pc);   // nfs21
+    pc.vox_cut  = TreeVoxCutDist();
+    pc.eye_x = RV().vCameraPosition.x;
+    pc.eye_y = RV().vCameraPosition.y;
+    pc.eye_z = RV().vCameraPosition.z;
+    pc.viewProj = viewProj;
+    pc.hzb_on   = 0;                       // the prepass IS the pyramid's source
+    pc.hzb_focal = 1.0f / _max(0.05f, tanf(deg2rad(RV().fFOV) * 0.5f));
+    pc.scr_h    = (float)VK::LodScreenHeight();   // r_lod_render_res: this cull feeds the CAMERA prepass
+    pc.stats_on = 0;                       // the ledger counts the COLOUR cull, not this one
+    pc.mode     = TREE_CULL_PREPASS;
+    pc.vox_count = numGroups;              // unused in this mode (no cubes emitted)
+
+    // ---- Clear counts, barrier, dispatch. Same cross-frame WAR shape as the colour
+    // path: these buffers are single-buffered while frames are in flight, so the
+    // previous frame's indirect fetch must be ordered before this frame's fill.
+    {
+        VkMemoryBarrier b{ VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, 0,
+                           VK_ACCESS_TRANSFER_WRITE_BIT };
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                             0, 1, &b, 0, nullptr, 0, nullptr);
+    }
+    vkCmdFillBuffer(cmd, m_DepthCount->GetHandle(), 0, VK_WHOLE_SIZE, 0u);
+    {
+        VkMemoryBarrier b{ VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr,
+                           VK_ACCESS_TRANSFER_WRITE_BIT,
+                           VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT };
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                             0, 1, &b, 0, nullptr, 0, nullptr);
+    }
+
+    const bool zoneSub = ps_r_profiler >= 2;
+    const int  zDC = zoneSub ? VK::Prof::ZoneBegin(cmd, "Depth/TreeCull") : -1;
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_CullPipeline);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_CullPipelineLayout,
+                            0, 1, &m_DepthCullSet, 0, nullptr);
+    for (u32 g = 0; g < numGroups; ++g) {
+        const TreeIndirectGroup& grp = m_Groups[g];
+        pc.mesh_count  = grp.meshCount;
+        pc.mesh_offset = grp.meshOffset;
+        pc.output_base = m_GroupCmdBase[g];
+        pc.count_index = g;
+        vkCmdPushConstants(cmd, m_CullPipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
+        vkCmdDispatch(cmd, (grp.meshCount + 255) / 256, 1, 1);
+    }
+    if (zDC >= 0) VK::Prof::ZoneEnd(cmd, zDC);
+
+    {
+        VkMemoryBarrier b{ VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr,
+                           VK_ACCESS_SHADER_WRITE_BIT,
+                           VK_ACCESS_INDIRECT_COMMAND_READ_BIT };
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                             VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT, 0, 1, &b, 0, nullptr, 0, nullptr);
+    }
+
+    m_DepthCullValid = true;
+    return true;
+}
+
+// ============================================================================
+// GPU cull for SHADOW targets (r_tree_shadow_gpu).
+// ============================================================================
+// The prepass walk this mirrors was ONE scan of the level per frame. The shadow maps
+// are five more on any frame that misses a shadow cache: 967 k - 1.2 M instances
+// tested to issue ~10 000 vkCmdDrawIndexed, on the main thread, inside CPU_RECORD
+// where it reads as "recording". Per unit of work it is the same win the prepass got,
+// five times over — with one honest caveat, measured BEFORE this was written and worth
+// keeping next to the code: with a still camera and the shadow caches holding, those
+// five walks fire on roughly one sampled frame in ten, not on every frame. What this
+// removes is a recurring SPIKE (and the reason to keep those caches lazy), not a
+// steady per-frame tax. `[VK TreeCPU]` is where that ratio is read off.
+//
+// The predicate differs from BOTH camera modes and comes straight from the CPU test it
+// replaces (ShadowMap::SphereVisible / CascadeSphereVisible / RainSphereVisible): six
+// planes of the light's box, +radius, no slack, plus the camera-distance band that
+// splits a cascade's cached far layer from its per-frame near one. See the CULL_SHADOW
+// notes in tree_cull.comp.glsl.
+//
+// ⚠ RECORDED OUTSIDE ANY RENDER PASS — vkCmdDispatch inside one is illegal. Callers
+// batch every target the frame is about to draw into ONE call, so the frame pays one
+// clear and one barrier pair in total rather than per target.
+u32 CTreeManager::DispatchShadowCull(VkCommandBuffer cmd, const TreeShadowJob* jobs, u32 n)
+{
+    if (!jobs || !n || cmd == VK_NULL_HANDLE) return 0;
+    if (!IsReady() || m_ShadowCullFailed) return 0;
+    if (m_CullPipeline == VK_NULL_HANDLE || m_CullPipelineLayout == VK_NULL_HANDLE) return 0;
+
+    const u32 numGroups = (u32)m_Groups.size();
+    if (!numGroups || !m_TotalCount) return 0;
+
+    // ---- Lazy allocation of the whole arena, on the first shadow dispatch. A level
+    // where the shadow path never runs (VSM owning the sun, or night) must not pay for
+    // slots nothing fills, and this is not a rounding error: TREE_SH_COUNT sections of
+    // m_TotalCount commands is ~23 MB at 193 k trees. One allocation and one descriptor
+    // set, because a slot is nothing but an OFFSET into both buffers.
+    if (!m_ShadowIndirect)
+    {
+        EnsureGroupCmdBase();
+        if (m_GroupCmdBase.empty()) { m_ShadowCullFailed = true; return 0; }
+
+        const VkDeviceSize cmds = (VkDeviceSize)TREE_SH_COUNT * m_TotalCount;
+        m_ShadowIndirect = xr_new<CVulkanBuffer>();
+        m_ShadowIndirect->Create(cmds * sizeof(VkDrawIndexedIndirectCommand),
+            VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
+            | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+            VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE, true /*gpuOnly*/);
+        m_ShadowCount = xr_new<CVulkanBuffer>();
+        m_ShadowCount->Create((VkDeviceSize)TREE_SH_COUNT * numGroups * sizeof(u32),
+            VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
+            | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+            VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE, true /*gpuOnly*/);
+        if (m_ShadowIndirect->GetHandle() == VK_NULL_HANDLE || m_ShadowCount->GetHandle() == VK_NULL_HANDLE
+            || !CreateAuxCullSet(m_ShadowIndirect->GetHandle(), m_ShadowCount->GetHandle(),
+                                 m_ShadowCullPool, m_ShadowCullSet, "Trees.ShadowCull"))
+        {
+            // ⚠ Latched, not retried. Without the latch a VRAM-starved level would
+            // attempt a 23 MB allocation again on every shadow frame, forever.
+            Msg("![VK Trees] no VRAM for the shadow indirect arena (%u MB) — r_tree_shadow_gpu inert",
+                (u32)((cmds * sizeof(VkDrawIndexedIndirectCommand)) >> 20));
+            m_ShadowCullFailed = true;
+            return 0;
+        }
+        Msg("[VK Trees] shadow GPU cull ready: %u slots x %u commands = %u MB, %u groups",
+            (u32)TREE_SH_COUNT, m_TotalCount,
+            (u32)((cmds * sizeof(VkDrawIndexedIndirectCommand)) >> 20), numGroups);
+    }
+    if (m_ShadowCullSet == VK_NULL_HANDLE) return 0;
+
+    // ---- Clear only the slots in THIS batch. A slot left out keeps last frame's
+    // commands, which is harmless — its validity bit stays clear and its call site
+    // falls back to the CPU walk — but wiping it would cost a fill for nothing. The
+    // leading barrier is the same cross-frame WAR the prepass needs: these buffers are
+    // single-buffered while frames are in flight, so the previous frame's indirect
+    // FETCH has to be ordered before this frame's fill.
+    {
+        VkMemoryBarrier b{ VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, 0,
+                           VK_ACCESS_TRANSFER_WRITE_BIT };
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                             0, 1, &b, 0, nullptr, 0, nullptr);
+    }
+    u32 wanted = 0;
+    for (u32 i = 0; i < n; ++i) {
+        const u32 t = jobs[i].target;
+        if (t >= TREE_SH_COUNT || (wanted & (1u << t))) continue;   // ignore junk + duplicates
+        wanted |= (1u << t);
+        vkCmdFillBuffer(cmd, m_ShadowCount->GetHandle(),
+                        (VkDeviceSize)t * numGroups * sizeof(u32),
+                        (VkDeviceSize)numGroups * sizeof(u32), 0u);
+    }
+    if (!wanted) return 0;
+    {
+        VkMemoryBarrier b{ VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr,
+                           VK_ACCESS_TRANSFER_WRITE_BIT,
+                           VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT };
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                             0, 1, &b, 0, nullptr, 0, nullptr);
+    }
+
+    const bool zoneSub = ps_r_profiler >= 2;
+    const int  zSC = zoneSub ? VK::Prof::ZoneBegin(cmd, "Shadow/TreeCull") : -1;
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_CullPipeline);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_CullPipelineLayout,
+                            0, 1, &m_ShadowCullSet, 0, nullptr);
+
+    u32 done = 0;
+    for (u32 i = 0; i < n; ++i)
+    {
+        const TreeShadowJob& job = jobs[i];
+        if (job.target >= TREE_SH_COUNT || (m_ShadowCullValid & (1u << job.target))) continue;
+
+        TreeCullPush pc{};
+        VK::ExtractFrustumPlanes(job.vp, pc.planes);
+        pc.viewProj = job.vp;
+        // ⚠ The EYE stays the CAMERA even though the projection is the light's: the
+        // layer band is a camera distance (near crowns sway, far ones sit cached), and
+        // that is exactly what the CPU walk compared.
+        const Fvector& bandEye = job.useEye ? job.eye : RV().vCameraPosition;   // nfs47: the layer's band centre
+        pc.eye_x = bandEye.x;
+        pc.eye_y = bandEye.y;
+        pc.eye_z = bandEye.z;
+        pc.min_dist = job.minDist;
+        pc.max_dist = job.maxDist;
+        if (job.lodScale > 0.0f) TreeShadowLodPush(pc, job.lodScale);   // nfs48: cached layers
+        // Everything the camera modes do and a shadow map must NOT:
+        //  - cut_dist / vox_cut = 0. A caster has no billboard or cube stand-in inside a
+        //    shadow map, so dropping it past a distance simply deletes its shadow. The
+        //    CPU shadow call sites passed 0 for that same reason.
+        //  - hzb_on = 0. The Hi-Z pyramid is the CAMERA's depth; testing a caster the
+        //    LIGHT sees against occluders the CAMERA sees answers a different question.
+        //  - stats_on = 0. The ledger describes the colour cull; folding five more
+        //    dispatches into its 48 counters would make every field a sum of unrelated
+        //    passes.
+        pc.cut_dist  = 0.0f;
+        pc.vox_cut   = 0.0f;
+        pc.hzb_on    = 0;
+        pc.hzb_focal = 1.0f / _max(0.05f, tanf(deg2rad(RV().fFOV) * 0.5f));
+        pc.scr_h     = (float)RV().dwHeight;
+        pc.stats_on  = 0;
+        pc.mode      = TREE_CULL_SHADOW;
+        pc.vox_count = numGroups;          // unused in this mode (no cubes emitted)
+
+        const u32 cmdSlot = job.target * m_TotalCount;
+        const u32 cntSlot = job.target * numGroups;
+        for (u32 g = 0; g < numGroups; ++g) {
+            const TreeIndirectGroup& grp = m_Groups[g];
+            pc.mesh_count  = grp.meshCount;
+            pc.mesh_offset = grp.meshOffset;
+            pc.output_base = cmdSlot + m_GroupCmdBase[g];
+            pc.count_index = cntSlot + g;
+            vkCmdPushConstants(cmd, m_CullPipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
+            vkCmdDispatch(cmd, (grp.meshCount + 255) / 256, 1, 1);
+        }
+        m_ShadowCullValid |= (1u << job.target);
+        ++done;
+    }
+    if (zSC >= 0) VK::Prof::ZoneEnd(cmd, zSC);
+
+    {
+        VkMemoryBarrier b{ VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr,
+                           VK_ACCESS_SHADER_WRITE_BIT,
+                           VK_ACCESS_INDIRECT_COMMAND_READ_BIT };
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                             VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT, 0, 1, &b, 0, nullptr, 0, nullptr);
+    }
+    return done;
+}
+
+// ============================================================================
 // Shadow caster path — depth-only alpha-tested draws of trees inside the sun
-// ortho box. CPU-culled per tree (runs only on sun static-map redraws, so the
-// metadata walk + per-tree draws are off the per-frame path).
+// ortho box. GPU-culled when the call site claimed a slot (r_tree_shadow_gpu),
+// otherwise a CPU walk over every instance on the level, once per target.
 // ============================================================================
 void CTreeManager::RenderDepth(VkCommandBuffer cmd, const Fmatrix& lightVP, s32 cascade,
-                               const CFrustum* frustum, float minDist, float maxDist, float flodCut)
+                               const CFrustum* frustum, float minDist, float maxDist,
+                               float flodCut, float voxCut, u32 sortBuckets, bool gpuCulled,
+                               s32 gpuShadowTarget, bool mvTarget, const Fvector* bandEye, int windPose, bool cameraDepth)
 {
+    const Fvector& bandP = bandEye ? *bandEye : RV().vCameraPosition;   // nfs47: centre of the distance band
     if (!m_bBuilt || m_MetaCPU.empty()) return;
     if (m_XformDescSet == VK_NULL_HANDLE || m_GfxPipelineLayout == VK_NULL_HANDLE) return;
     if (m_DepthPipeline24 == VK_NULL_HANDLE && m_DepthPipeline28 == VK_NULL_HANDLE) return;
 
-    // Push: light view·proj + tree UV quant + leaf alpha cutoff (first 72 B of
-    // the TreeGfxPush range; sun/hemi tail unused by the depth shaders).
-    TreeGfxPush pc{};
-    pc.mViewProj = lightVP;
-    pc.uvScale   = 1.0f / 2048.0f;
-    pc.alphaRef  = 200.0f / 255.0f;
-    // Same wind as the forward pass — the shadow caster must bend with the trees,
-    // else a swaying trunk self-shadows (black band). See tree_depth.vert.
-    pc.wsetup_trees.set(ps_r_wind_tree_anim, ps_r_wind_tree_trunk, ps_r_wind_tree_bend, 0.1f);
-    if (g_pGamePersistent) {
-        const Fvector3 wa = g_pGamePersistent->Environment().wind_anim;
-        pc.wind_anim.set(wa.x, wa.y, wa.z, ps_r_wind_tree_flutter);
-        if (auto* E = g_pGamePersistent->Environment().CurrentEnv)
-            pc.wind_params.set(E->wind_direction, E->wind_velocity, 0.0f, 0.0f);
+    // ---- r_mv_prepass: draw with the MOTION pair instead of the depth pair --------
+    // Same geometry, same alpha-test, same clip z/w — but the fragment also states
+    // this crown's screen motion, which is what removes the separate overlay raster.
+    // Built lazily like the overlay's (needs the xform/tex layouts from Build).
+    if (mvTarget) CreateMotionPipelines();
+    const bool mvOn = mvTarget && m_MotionPipelineLayout != VK_NULL_HANDLE
+                   && m_MvDepthPipeline24 != VK_NULL_HANDLE && m_MvDepthPipeline28 != VK_NULL_HANDLE;
+    // ⚠ The scope's attachment list is decided by the CALLER (Pass_World hangs the
+    // motion target on the prepass only when MotionVec handed it a view). If the
+    // twins failed to build we must NOT silently fall back to the depth pair — its
+    // pipelines declare no colour attachment and the scope has one. Pass_World gates
+    // mvTarget on the same MotionVec state, so this can only diverge on a build
+    // failure; say so once rather than drawing into a mismatched scope.
+    if (mvTarget && !mvOn) {
+        static bool s_warned = false;
+        if (!s_warned) { s_warned = true; Msg("![VK Trees] MV prepass pipelines unavailable — canopy skipped in the motion-carrying prepass"); }
+        return;
     }
-    pc.wind_params.w = ps_r_wind_tree_crown;   // flutter height gate — must match the forward pass
-    vkCmdPushConstants(cmd, m_GfxPipelineLayout,
-                       VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
-                       0, sizeof(pc), &pc);
-    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_GfxPipelineLayout,
+    VkPipelineLayout drawLayout = mvOn ? m_MotionPipelineLayout : m_GfxPipelineLayout;
+    VkPipeline       pipe24 = mvOn ? m_MvDepthPipeline24 : m_DepthPipeline24;
+    VkPipeline       pipe28 = mvOn ? m_MvDepthPipeline28 : m_DepthPipeline28;
+
+    // Wind, built the same way in both branches — the shadow caster must bend with
+    // the trees (a rigid shadow on a bent trunk shows a black self-shadow band), and
+    // the motion pass needs the same pose to reproject.
+    Fvector4 windParams{}, wsetup{}, windAnim{};
+    wsetup.set(ps_r_wind_tree_anim, ps_r_wind_tree_trunk, ps_r_wind_tree_bend, 0.1f);
+    if (g_pGamePersistent) {
+        const Fvector3 wa = ES().wind_anim;
+        windAnim.set(wa.x, wa.y, wa.z, ps_r_wind_tree_flutter);
+        if (auto* E = ES().CurrentEnv)
+            windParams.set(E->wind_direction, E->wind_velocity, 0.0f, 0.0f);
+    }
+    windParams.w = ps_r_wind_tree_crown;   // flutter height gate — must match the forward pass
+    // nfs47: caster pose chosen by the caller. 1 = REST: no trunk bend (wsetup.z) and no flutter (windAnim.w) -> zero
+    // displacement, so a CACHED layer looks the same whenever it is redrawn. 2 = bend only (a live layer rebuilt at a
+    // cadence > 1: the flutter is too fast for it and jumps -- nfs45).
+    if (!mvOn && windPose == 1) { wsetup.z = 0.0f; windAnim.w = 0.0f; }
+    if (!mvOn && windPose == 2) windAnim.w = 0.0f;
+
+    if (mvOn) {
+        // The camera prepass is now the frame's FIRST tree raster, so it is where the
+        // wind history rolls (idempotent — the forward pass finds it stamped).
+        RollMvWind(windParams, wsetup, windAnim);
+        float jx = 0.0f, jy = 0.0f;
+        VK::MotionVec::FrameJitter(jx, jy);
+        TreeMotionPush mp{};
+        mp.curVP             = VK::MotionVec::CurVP();    // UNJITTERED — jitter-free MV
+        mp.prevVP            = VK::MotionVec::PrevVP();
+        mp.uvScale           = 1.0f / 2048.0f;
+        mp.alphaRef          = kTreeAlphaRef;
+        mp.jitterX           = jx;                        // re-applied to gl_Position only
+        mp.jitterY           = jy;
+        mp.wind_params       = m_MvWindParams;
+        mp.wsetup_trees      = m_MvWsetup;
+        mp.wind_anim         = m_MvWindAnim;
+        mp.wind_params_prev  = m_MvWindParamsPrev;
+        mp.wsetup_trees_prev = m_MvWsetupPrev;
+        mp.wind_anim_prev    = m_MvWindAnimPrev;
+        vkCmdPushConstants(cmd, drawLayout,
+                           VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                           0, sizeof(mp), &mp);
+    } else {
+        // Push: light view·proj + tree UV quant + leaf alpha cutoff (first 72 B of
+        // the TreeGfxPush range; sun/hemi tail unused by the depth shaders).
+        TreeGfxPush pc{};
+        pc.mViewProj    = lightVP;
+        pc.uvScale      = 1.0f / 2048.0f;
+        pc.alphaRef     = kTreeAlphaRef;
+        pc.wsetup_trees = wsetup;
+        pc.wind_anim    = windAnim;
+        pc.wind_params  = windParams;
+        vkCmdPushConstants(cmd, drawLayout,
+                           VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                           0, sizeof(pc), &pc);
+    }
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, drawLayout,
                             0, 1, &m_XformDescSet, 0, nullptr);
 
     VkPipeline      lastPipe = VK_NULL_HANDLE;
     VkDescriptorSet lastTex  = VK_NULL_HANDLE;
     u32 nDraw = 0;
+    u32 nSeen = 0;
+    u32 nBind = 0;   // ledger: state changes, the price this sort pays
+    u32 nSkip = 0;   // groups the bound rejected before any bind (GPU-culled paths)
+
+    // ⚠⚠ THE CALLER SAYS SO, EXPLICITLY, AND IT MUST. My first version inferred "this
+    // is the camera prepass" from the arguments — frustum set, cascade < 0, no wind
+    // distance band — and the FLASHLIGHT SPOT ATLAS matches every one of those
+    // (vk_pass_shadow.cpp passes a CFrustum with cascade -1). It would have drawn the
+    // spot tiles from the camera's indirect buffer: the wrong tree set, culled against
+    // the wrong frustum, into a shadow map. Nothing about the argument list can
+    // distinguish those two call sites, so the call site declares itself.
+    // m_DepthCullValid additionally proves the dispatch ran THIS frame — without it a
+    // toggled cvar would leave the last frame's commands to be drawn again.
+    const bool useGpuCull = gpuCulled && m_DepthCullValid && m_DepthIndirect && m_DepthCount
+                         && !m_GroupCmdBase.empty();
+
+    // Same declaration-by-the-call-site rule for shadow targets, and the slot number
+    // carries it: DispatchShadowCull culled THIS target against THIS light's box, so
+    // there is no way to end up drawing one map's tree list into another's. The
+    // validity BIT (not a bool) proves the dispatch ran this frame for this slot —
+    // toggling r_tree_shadow_gpu off skips the dispatch, and a flag left standing would
+    // redraw the previous frame's commands into a map that moved.
+    const bool useGpuShadow = gpuShadowTarget >= 0
+                           && ShadowCullReady((u32)gpuShadowTarget)
+                           && m_ShadowIndirect && m_ShadowCount && !m_GroupCmdBase.empty();
+
+    // ---- Where the indirect draw below reads from. The two GPU-culled paths differ
+    // only in the buffer pair and a slot offset; the loop that consumes them is one
+    // piece of code, which is the point — the prepass and five shadow maps cannot
+    // drift apart in how they bind, batch or count.
+    VkBuffer     giCmds = VK_NULL_HANDLE, giCounts = VK_NULL_HANDLE;
+    VkDeviceSize giCmdBase = 0, giCntBase = 0;
+    if (useGpuShadow) {
+        giCmds    = m_ShadowIndirect->GetHandle();
+        giCounts  = m_ShadowCount->GetHandle();
+        giCmdBase = (VkDeviceSize)(u32)gpuShadowTarget * m_TotalCount;
+        giCntBase = (VkDeviceSize)(u32)gpuShadowTarget * (u32)m_Groups.size();
+    } else if (useGpuCull) {
+        giCmds   = m_DepthIndirect->GetHandle();
+        giCounts = m_DepthCount->GetHandle();
+    }
+
+    // ---- The per-tree tests, in ONE place so both draw orders below apply exactly
+    // the same set. The SET must not depend on the ORDER: the whole safety argument
+    // for sorting is that it only permutes draws, so the colour-superset-of-prepass
+    // invariant and the final depth buffer are untouched.
+    auto drawTree = [&](const GpuTreeMeta& m, u32 gi) {
+        u32 first = m.ib_first, count = m.index_count;
+        if (cameraDepth && ps_r_hd_lods && (m.flags & TREE_HD_WINDOWS)) {
+            const auto it = m_HdWindows.find(gi);
+            if (it != m_HdWindows.end()) {
+                const auto& hd = it->second;
+                const auto& eye = RV().vCameraPosition;
+                const float d2 = _sqr(eye.x - hd.x) + _sqr(eye.z - hd.z);
+                if (d2 < 60.f * 60.f) {
+                    const u32 j = d2 < 9.f * 9.f ? 0 : d2 < 25.f * 25.f ? 1 : 2;
+                    first = hd.first[j];
+                    count = hd.count[j];
+                }
+            }
+        }
+        vkCmdDrawIndexed(cmd, count, 1, first, (s32)m.first_vertex, gi);
+    };
+    auto passes = [&](const GpuTreeMeta& m) -> bool
+    {
+        // Distance split (wind shadows): keep near trees in the per-frame
+        // dynamic layer and far trees in the cached static layer.
+        if (minDist > 0.0f || maxDist < 1e9f) {
+            const float d = bandP.distance_to(m.sphere_P);
+            if (d < minDist || d >= maxDist) return false;
+        }
+        // r_tree_dist twin of the colour cull (camera prepass only — callers
+        // pass flodCut == 0 everywhere else). CENTRE distance, no radius slack,
+        // so this set is strictly SMALLER than what tree_cull.comp keeps
+        // (it subtracts sphere_R): colour ⊇ prepass holds by construction, and
+        // FP differences between the two code paths can't invert it.
+        if (flodCut > 0.0f && (m.flags & TREE_FLOD_BACKED) != 0u) {
+            // nfs21: the same size-scaled cut as tree_cull (centre distance here, so still a subset)
+            float k = 1.f;
+            Fvector ref = m.sphere_P;
+            // nfs23: the group-centre metric is always on (tree_cull: size_lod < 0 = k 1); the size LOD only scales it.
+            if ((m.flags >> 24) & 255u) {   // VOX-backed too: k has its own bits (vk_TreeManager.h)
+                const float kq = TreeLodSizeOn() ? float((m.flags >> 24) & 255u) / 64.f : 1.f;
+                k = kq * TreeLodBand() * 0.98f;   // a hair inside colour
+                const size_t ti = size_t(&m - m_MetaCPU.data());
+                if (ti < m_TreeGroupC.size()) ref = m_TreeGroupC[ti];
+            }
+            if (RV().vCameraPosition.distance_to(ref) > flodCut * k) return false;
+        }
+        // r_tree_vox_dist twin, identical construction: CENTRE distance here, near
+        // side of the sphere in tree_cull.comp, so this crown set stays strictly
+        // SMALLER than the colour one. Only crowns with cubes on the GPU qualify;
+        // trunks (never voxelized) and unbaked species fall through untouched.
+        if (voxCut > 0.0f && (m.flags & TREE_VOX_BACKED) != 0u) {
+            if (RV().vCameraPosition.distance_to(m.sphere_P) > voxCut) return false;
+        }
+        if (frustum) return frustum->testSphere_dirty(m.sphere_P, m.sphere_R);
+        return cascade >= 0 ? ShadowMap::CascadeSphereVisible((u32)cascade, m.sphere_P, m.sphere_R)
+                            : ShadowMap::SphereVisible(m.sphere_P, m.sphere_R);
+    };
+
+    // ========================================================================
+    // GPU-CULLED PATH — one indirect draw per GROUP.
+    // ========================================================================
+    // 1 706 vkCmdDrawIndexed become ~92 vkCmdDrawIndexedIndirectCount, and the CPU
+    // walk over 193 471 instances disappears entirely: the cull dispatch already
+    // decided the set on the GPU, using the same shader as the colour cull.
+    // ⭐ ONE LOOP FOR THE CAMERA PREPASS (r_tree_depth_gpu) AND FOR EVERY SHADOW MAP
+    // (r_tree_shadow_gpu). Which buffers it reads was settled above; the batching,
+    // the state binds and the ledger are shared, so six call sites cannot drift into
+    // six slightly different draw loops the way the CPU walk's copies were starting to.
+    // ⚠ The SPOT tiles still fall through to the CPU walk: perspective cones that
+    // refresh on light movement, not per frame, and each would cost another full
+    // command section. They are a separate, later question.
+    if (useGpuCull || useGpuShadow)
+    {
+        // ---- Group-level reject, the counterpart to the per-instance walk the GPU cull
+        // removed. An indirect draw is issued per group because the survivor count lives
+        // on the device — so a target with ~100 survivors was paying 161 zero-count draws
+        // plus their vertex/index binds, and that measured LARGER than the cull it was
+        // feeding (+1.6 ms of gpu_total against 0.19 ms of compute, three targets).
+        // ⚠ CONSERVATIVE BY CONSTRUCTION, and it has to be: grp.bsR encloses every member
+        // tree's own sphere, so a group this rejects cannot contain a tree the GPU kept.
+        // Each clause below is the group-radius-widened form of the per-tree test in
+        // passes() — widened OUTWARD, never inward.
+        auto groupVisible = [&](const TreeIndirectGroup& grp) -> bool
+        {
+            if (grp.bsR <= 0.f) return true;             // no bound computed → never skip
+            const float d = RV().vCameraPosition.distance_to(grp.bsP);
+            // Layer band: keep the group if ANY point of it can fall inside [min, max).
+            const float dB = bandP.distance_to(grp.bsP);   // nfs47: band around bandEye
+            if (minDist > 0.0f && dB + grp.bsR < minDist) return false;
+            if (maxDist < 1e9f && dB - grp.bsR >= maxDist) return false;
+            // The prepass distance cuts, measured to the group's NEAR side.
+            if (flodCut > 0.0f && d - grp.bsR > flodCut) return false;
+            if (voxCut  > 0.0f && d - grp.bsR > voxCut)  return false;
+            // ⚠ A METRE OF SLACK ON THE BOX TESTS, and it is not superstition. The GPU
+            // culls against the planes of the SNAPPED cascade VP (ComputeCascadeVP shifts
+            // the projection onto the texel lattice), while CascadeSphereVisible measures
+            // the UNSNAPPED kCascadeBox. The two boxes differ by up to one texel — about
+            // 3 cm at 60 m over 2048 — and on that sliver this reject could in principle
+            // drop a group the GPU kept. A metre buys the whole discrepancy back at the
+            // cost of occasionally issuing a draw that turns out empty, which is the
+            // direction this test is allowed to be wrong in.
+            constexpr float kSlack = 1.0f;
+            if (frustum) return frustum->testSphere_dirty(grp.bsP, grp.bsR + kSlack);
+            return cascade >= 0 ? ShadowMap::CascadeSphereVisible((u32)cascade, grp.bsP, grp.bsR, kSlack)
+                                : ShadowMap::SphereVisible(grp.bsP, grp.bsR + kSlack);
+        };
+        // ⚠ The FLOD/vox clauses above only fire for the camera prepass (every other
+        // caller passes 0), which is correct: a shadow caster has no billboard stand-in.
+        // ⚠ The rain target reaches the `cascade < 0` branch, i.e. the FAR SUN box, not
+        // the rain box — same mismatch the old CPU walk had. Here it is harmless in the
+        // safe direction only if the sun box contains the rain one; it does not in
+        // general, so rain skips this reject entirely (see the guard below).
+        const bool groupReject = !(useGpuShadow && gpuShadowTarget == (s32)TREE_SH_RAIN);
+
+        for (u32 g = 0; g < (u32)m_Groups.size(); ++g)
+        {
+            const TreeIndirectGroup& grp = m_Groups[g];
+            VkPipeline pipe = (grp.tcOffset == 24) ? pipe24 : pipe28;
+            if (pipe == VK_NULL_HANDLE) continue;
+            if (groupReject && !groupVisible(grp)) { ++nSkip; continue; }
+            if (pipe != lastPipe) { vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe); lastPipe = pipe; ++nBind; }
+            if (grp.descSetIdx < m_TexDescSets.size() && m_TexDescSets[grp.descSetIdx] != lastTex) {
+                vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, drawLayout,
+                                        1, 1, &m_TexDescSets[grp.descSetIdx], 0, nullptr);
+                lastTex = m_TexDescSets[grp.descSetIdx];
+                ++nBind;
+            }
+            VkDeviceSize vbOff = 0;
+            vkCmdBindVertexBuffers(cmd, 0, 1, &grp.vb, &vbOff);
+            vkCmdBindIndexBuffer(cmd, grp.ib, 0, VK_INDEX_TYPE_UINT16);
+            nBind += 2;
+
+            vkCmdDrawIndexedIndirectCount(cmd,
+                giCmds,
+                (giCmdBase + m_GroupCmdBase[g]) * sizeof(VkDrawIndexedIndirectCommand),
+                giCounts, (giCntBase + g) * sizeof(u32),
+                grp.meshCount, sizeof(VkDrawIndexedIndirectCommand));
+            ++nDraw;
+        }
+        // seen = 0: there IS no walk any more, and that is the point of the line.
+        StatsNoteDepthWalk(0, nDraw, nBind);
+        // Two latches, not one: the prepass and the shadow targets take this loop with
+        // very different group-skip ratios, and a shared latch would print whichever ran
+        // first and hide the other — which is the half the bound was added for.
+        static bool s_diagGpu[2] = { false, false };
+        const u32 which = useGpuShadow ? 1u : 0u;
+        if (!s_diagGpu[which]) { s_diagGpu[which] = true;
+            Msg("[VK Trees] %s drawn GPU-culled: %u indirect draws, %u of %u groups skipped by bound",
+                useGpuShadow ? "shadow target" : "prepass", nDraw, nSkip, (u32)m_Groups.size()); }
+        return;
+    }
+
+    // ========================================================================
+    // FRONT-TO-BACK ORDER (r_tree_depth_sort) — the prepass's own early-Z.
+    // ========================================================================
+    // ⭐ WHY THIS PASS AND NOT THE COLOUR ONE. The colour pass already draws onto
+    // finished depth, so its order cannot matter. The PREPASS is the one that
+    // BUILDS that depth: nothing shields it, and the tree ledger measured it
+    // running 34 M fragment shader invocations to cover ~3.7 M pixels. It draws
+    // grouped by TEXTURE, which is an arbitrary order in depth — so a near crown
+    // frequently arrives after the far ones it would have occluded, and their
+    // alpha-tested fragments are shaded for nothing.
+    //
+    // Sorting strictly by distance would maximise the rejection and destroy the
+    // batching: every draw could then need its own vertex/index buffer and
+    // descriptor bind. So the order is BUCKETED — depth slabs near→far, and
+    // within a slab the original group order, which keeps whole groups batched.
+    // A handful of slabs captures most of the occlusion; the cvar is the slab
+    // count so the trade can be swept rather than guessed.
+    //
+    // ⚠ SAFETY: this only permutes draws. Depth is written with LEQUAL, so the
+    // resulting buffer is the per-pixel minimum either way — bit-identical, in
+    // any order. What changes is how many fragments are shaded on the way there.
+    // ⚠ Applies to the CAMERA prepass only: "front to back" is measured from the
+    // camera, which is meaningless for a shadow caster (there it would have to be
+    // distance along the light). Shadow call sites pass sortBuckets = 0.
+    if (sortBuckets > 1)
+    {
+        m_DepthSortKeys.clear();
+        if (m_DepthSortKeys.capacity() < 4096) m_DepthSortKeys.reserve(4096);
+        // Slab edges are linear in distance out to the cut — equal depth slabs are
+        // what the occlusion argument wants. flodCut is the natural far edge (past
+        // it the mesh is not drawn at all); without it, fall back to a generous range.
+        const float maxD = (flodCut > 0.0f) ? flodCut : 1000.0f;
+        const u32   nB   = _min(sortBuckets, 64u);
+        const float kB   = (float)nB / _max(1.0f, maxD);
+
+        for (u32 g = 0; g < (u32)m_Groups.size(); ++g)
+        {
+            const TreeIndirectGroup& grp = m_Groups[g];
+            if (((grp.tcOffset == 24) ? pipe24 : pipe28) == VK_NULL_HANDLE) continue;
+            nSeen += grp.meshCount;
+            for (u32 i = 0; i < grp.meshCount; ++i)
+            {
+                const u32 gi = grp.meshOffset + i;
+                const GpuTreeMeta& m = m_MetaCPU[gi];
+                if (!passes(m)) continue;
+                const float d = RV().vCameraPosition.distance_to(m.sphere_P);
+                u32 b = (u32)_max(0.0f, d * kB);
+                if (b >= nB) b = nB - 1;
+                // Sort key: slab (near first) | group (keeps a slab's draws batched)
+                // | global tree index. 18 bits of index covers 262 144 trees, which is
+                // the same ceiling the VSM caster pack already imposes.
+                m_DepthSortKeys.push_back(((u64)b << 48) | ((u64)g << 32) | (u64)gi);
+            }
+        }
+        std::sort(m_DepthSortKeys.begin(), m_DepthSortKeys.end());
+
+        u32 curGroup = ~0u;
+        for (const u64 key : m_DepthSortKeys)
+        {
+            const u32 g  = (u32)((key >> 32) & 0xFFFFu);
+            const u32 gi = (u32)(key & 0xFFFFFFFFu);
+            const TreeIndirectGroup& grp = m_Groups[g];
+            if (g != curGroup) {
+                curGroup = g;
+                VkPipeline pipe = (grp.tcOffset == 24) ? pipe24 : pipe28;
+                if (pipe != lastPipe) { vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe); lastPipe = pipe; ++nBind; }
+                if (grp.descSetIdx < m_TexDescSets.size() && m_TexDescSets[grp.descSetIdx] != lastTex) {
+                    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, drawLayout,
+                                            1, 1, &m_TexDescSets[grp.descSetIdx], 0, nullptr);
+                    lastTex = m_TexDescSets[grp.descSetIdx];
+                    ++nBind;
+                }
+                VkDeviceSize vbOff = 0;
+                vkCmdBindVertexBuffers(cmd, 0, 1, &grp.vb, &vbOff);
+                vkCmdBindIndexBuffer(cmd, grp.ib, 0, VK_INDEX_TYPE_UINT16);
+                nBind += 2;
+            }
+            const GpuTreeMeta& m = m_MetaCPU[gi];
+            drawTree(m, gi);
+            ++nDraw;
+        }
+
+        StatsNoteDepthWalk(nSeen, nDraw, nBind);
+        static bool s_diagSort = false;
+        if (!s_diagSort && nDraw) {
+            s_diagSort = true;
+            Msg("[VK Trees] depth prepass sorted front-to-back: %u slabs, %u draws, %u state binds", nB, nDraw, nBind);
+        }
+        return;
+    }
 
     for (const TreeIndirectGroup& grp : m_Groups)
     {
-        VkPipeline pipe = (grp.tcOffset == 24) ? m_DepthPipeline24 : m_DepthPipeline28;
+        VkPipeline pipe = (grp.tcOffset == 24) ? pipe24 : pipe28;
         if (pipe == VK_NULL_HANDLE) continue;
 
         bool boundGroup = false;
+        nSeen += grp.meshCount;   // ledger: this walk is O(instances on the level)
         for (u32 i = 0; i < grp.meshCount; ++i)
         {
             const GpuTreeMeta& m = m_MetaCPU[grp.meshOffset + i];
-            // Distance split (wind shadows): keep near trees in the per-frame
-            // dynamic layer and far trees in the cached static layer.
-            if (minDist > 0.0f || maxDist < 1e9f) {
-                const float d = Device.vCameraPosition.distance_to(m.sphere_P);
-                if (d < minDist || d >= maxDist) continue;
-            }
-            // r_tree_dist twin of the colour cull (camera prepass only — callers
-            // pass flodCut == 0 everywhere else). CENTRE distance, no radius slack,
-            // so this set is strictly SMALLER than what tree_cull.comp keeps
-            // (it subtracts sphere_R): colour ⊇ prepass holds by construction, and
-            // FP differences between the two code paths can't invert it.
-            if (flodCut > 0.0f && (m.flags & TREE_FLOD_BACKED) != 0u) {
-                if (Device.vCameraPosition.distance_to(m.sphere_P) > flodCut) continue;
-            }
-            if (frustum) {
-                if (!frustum->testSphere_dirty(m.sphere_P, m.sphere_R)) continue;
-            } else if (cascade >= 0 ? !ShadowMap::CascadeSphereVisible((u32)cascade, m.sphere_P, m.sphere_R)
-                                    : !ShadowMap::SphereVisible(m.sphere_P, m.sphere_R)) continue;
+            if (!passes(m)) continue;
 
             if (!boundGroup) {
                 if (pipe != lastPipe) {
                     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
                     lastPipe = pipe;
+                    ++nBind;
                 }
                 if (grp.descSetIdx < m_TexDescSets.size() && m_TexDescSets[grp.descSetIdx] != lastTex) {
-                    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_GfxPipelineLayout,
+                    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, drawLayout,
                                             1, 1, &m_TexDescSets[grp.descSetIdx], 0, nullptr);
                     lastTex = m_TexDescSets[grp.descSetIdx];
+                    ++nBind;
                 }
                 VkDeviceSize vbOff = 0;
                 vkCmdBindVertexBuffers(cmd, 0, 1, &grp.vb, &vbOff);
                 vkCmdBindIndexBuffer(cmd, grp.ib, 0, VK_INDEX_TYPE_UINT16);
+                nBind += 2;
                 boundGroup = true;
             }
             // firstInstance = global tree index → gl_InstanceIndex picks the xform.
-            vkCmdDrawIndexed(cmd, m.index_count, 1, m.ib_first, (s32)m.first_vertex, grp.meshOffset + i);
+            drawTree(m, grp.meshOffset + i);
             ++nDraw;
         }
     }
+
+    // ⚠ THE COST THIS RECORDS IS CPU, NOT GPU, AND NOTHING ELSE BILLS IT. This is the
+    // fallback walk: it scans m_MetaCPU end to end, once per target that did not get a
+    // GPU slot. At ~193 k instances it was over a million distance tests per frame
+    // across the camera prepass, two cascade layers, rain and each spot tile, all of it
+    // inside CPU_RECORD where it reads as "recording". r_tree_depth_gpu took the prepass
+    // off it and r_tree_shadow_gpu the sun/rain maps; what is left here is the SPOT
+    // tiles, plus whatever either cvar is switched off. A climbing number now means one
+    // of those two, and `walks` says which.
+    StatsNoteDepthWalk(nSeen, nDraw, nBind);
 
     static bool s_diag = false;
     if (!s_diag && nDraw) { s_diag = true; Msg("[VK Trees] first shadow render: %u trees in the sun box", nDraw); }
@@ -446,6 +1644,27 @@ void CTreeManager::RenderDepth(VkCommandBuffer cmd, const Fmatrix& lightVP, s32 
 // ============================================================================
 // Per-frame render.
 // ============================================================================
+static void TreeWindParams(Fvector4& params, Fvector4& setup, Fvector4& anim)
+{
+    setup.set(ps_r_wind_tree_anim, ps_r_wind_tree_trunk, ps_r_wind_tree_bend, 0.1f);
+    if (g_pGamePersistent) {
+        const Fvector3 wa = ES().wind_anim;
+        anim.set(wa.x, wa.y, wa.z, ps_r_wind_tree_flutter);
+        if (auto* E = ES().CurrentEnv)
+            params.set(E->wind_direction, E->wind_velocity, 0.f, 0.f);
+    }
+    params.w = ps_r_wind_tree_crown;
+}
+
+bool CTreeManager::SunWind(Fvector4& params, Fvector4& setup, Fvector4& anim, VkImageView& flow, VkSampler& sampler) const
+{
+    if (!m_WaveTex || !m_WaveSampler) return false;
+    flow = m_WaveTex->GetView();
+    sampler = m_WaveSampler;
+    TreeWindParams(params, setup, anim);
+    return flow != VK_NULL_HANDLE;
+}
+
 void CTreeManager::Render(VK::FrameContext& ctx)
 {
     VK::Vram::Scope _vram_scope("Trees");
@@ -462,14 +1681,51 @@ void CTreeManager::Render(VK::FrameContext& ctx)
     // buffered UBO did, producing black tree silhouettes at the screen edge).
     TreeCullPush cullPush{};
     VK::ExtractFrustumPlanes(vp, cullPush.planes);
+    // Everything the crown cube tier needs, in one place: the per-species LOD table
+    // (baked + uploaded), both GPU buffers, and the pipeline. See the gate below.
+    const bool voxReady = VoxTierReady();
     // Distance cut for billboard-backed trees (r_tree_dist). The prepass applies
     // the SAME value via RenderDepth(..., flodCut) but on centre distance, so this
     // one — measured from the sphere's near side — always keeps a superset. See
     // tree_cull.comp.glsl.
     cullPush.cut_dist = TreeFlodCutDist();
-    cullPush.eye_x = Device.vCameraPosition.x;
-    cullPush.eye_y = Device.vCameraPosition.y;
-    cullPush.eye_z = Device.vCameraPosition.z;
+    TreeLodPush(cullPush);   // nfs21
+    // r_tree_vox_dist — the voxel rung. Same near-side-of-the-sphere measurement as
+    // cut_dist, and the prepass twin in RenderDepth uses centre distance, so the
+    // colour set stays a superset of the prepass set here too.
+    cullPush.vox_cut  = TreeVoxCutDist();
+    // Cube-size curve for that rung, pre-folded into two coefficients (see TreeCullPush):
+    // FOV, render height and the live LOD bias enter HERE and nowhere else, so neither
+    // the cull shader nor the cube VS has to know what a pixel is. The curve itself is
+    // Nanite's screen-error cut — a cube's projected size stays near r_..._vox_px, with
+    // _vox_far letting far crowns read deliberately chunkier.
+    {
+        const float pxAt1m = 2.f * tanf(deg2rad(RV().fFOV) * 0.5f) / (float)_max(1u, RV().dwHeight);
+        const float bias   = powf(2.f, (float)ps_r_vsm_tree_hull_lod);
+        cullPush.vox_k0    = pxAt1m * _max(1.f, ps_r_vsm_tree_hull_vox_px) * bias;
+        cullPush.vox_k1    = pxAt1m * ps_r_vsm_tree_hull_vox_far * 0.01f * bias;
+        cullPush.vox_fade  = ps_r_vsm_tree_hull_vox_fade;
+        // r_vsm_tree_hull_debug keeps its old job: cube EVERY backed crown at any range,
+        // which with r_tree_vox_dist 0 draws them OVER the mesh — that is how the tier's
+        // cost was measured before it replaced anything, and it stays available.
+        cullPush.vox_all   = (ps_r_vsm_tree_hull_debug != 0) ? 1u : 0u;
+        cullPush.vox_count = numGroups;   // the spare slot appended in CreateIndirectBuffers
+        // ⚠ ONE gate, checked BEFORE the cut reaches the shader. The cut and the
+        // replacement must live or die together: a frame that cuts crowns from the mesh
+        // and cannot draw their cubes renders a forest with holes in it. Anything that
+        // can be missing — the species table, the buffers, the pipeline — zeroes the cut.
+        if (!voxReady) { cullPush.vox_cut = 0.f; cullPush.vox_all = 0u; }
+    }
+    const bool voxActive = voxReady && (cullPush.vox_cut > 0.f || cullPush.vox_all != 0u);
+    cullPush.eye_x = RV().vCameraPosition.x;
+    cullPush.eye_y = RV().vCameraPosition.y;
+    cullPush.eye_z = RV().vCameraPosition.z;
+    // Tree ledger (r_tree_stats). scr_h + the hzb_focal already in the push are what
+    // turn a bounding sphere into a SCREEN SIZE, which is the axis the LOD question
+    // is actually asked on — distance only stands in for it at a fixed FOV.
+    const bool statsOn = StatsEnabled() && m_CullStats != nullptr;
+    cullPush.scr_h    = (float)VK::LodScreenHeight();   // r_lod_render_res: colour cull rasterises into the scene extent
+    cullPush.stats_on = statsOn ? 1u : 0u;
 
     // ----- 1b) Hi-Z occlusion (r_tree_hzb). We deliberately do NOT build the
     // pyramid ourselves: Pass_World builds it from the finished prepass depth
@@ -480,7 +1736,7 @@ void CTreeManager::Render(VK::FrameContext& ctx)
     // pyramid's source. See the argument in tree_cull.comp.glsl for why culling
     // only the colour set cannot leave unshaded pixels here.
     cullPush.viewProj  = vp;
-    cullPush.hzb_focal = 1.0f / _max(0.05f, tanf(deg2rad(Device.fFOV) * 0.5f));
+    cullPush.hzb_focal = 1.0f / _max(0.05f, tanf(deg2rad(RV().fFOV) * 0.5f));
     cullPush.hzb_on    = 0;
     VkImageView hzbView = VK_NULL_HANDLE;
     if (ps_r_tree_hzb && RImplementation.Details
@@ -498,20 +1754,25 @@ void CTreeManager::Render(VK::FrameContext& ctx)
     // hand back the same numeric VkImageView, and a handle-only check would then keep
     // a descriptor bound to the destroyed object.
     const u32 hzbGen = RImplementation.Details ? RImplementation.Details->HZBGeneration() : 0u;
+    const u32 cullSlot = CommandManager.GetCurrentFrame() % VK_FRAMES_IN_FLIGHT;
     if (hzbView == VK_NULL_HANDLE) {
         cullPush.hzb_on = 0;                       // no pyramid, no dummy — never sample
-    } else if (hzbView != m_CullHzbView || hzbGen != m_CullHzbGen) {
-        // ⚠ ONLY on change. m_CullDescSet is a SINGLE set while kFramesInFlight
-        // frames are in flight, so rewriting it every frame would update a set
-        // that an executing command buffer still references (UB — the same trap
-        // the VSM cascade rebind documents). The view changes only when
-        // CDetailManager recreates the pyramid (resize), and the device is idle
-        // across that, so a write here is safe.
-        VK::DescriptorWriter(m_CullDescSet)
-            .ImageSampler(4, hzbView, RImplementation.Details->HZBSampler(), VK_IMAGE_LAYOUT_GENERAL)
+    } else if (hzbView != m_CullHzbView[cullSlot] || hzbGen != m_CullHzbGen[cullSlot]) {
+        // This slot's own set: the view goes to the dummy and back whenever a frame
+        // has no pyramid (the first one after a preset change), while the frames
+        // before it are still in flight.
+        // ⚠ The layout depends on WHICH image this is. The real pyramid is compute-
+        // written and sits in GENERAL; the 1x1 dummy bound when the test is off sits in
+        // SHADER_READ_ONLY_OPTIMAL. This used to write GENERAL unconditionally, which
+        // was correct only because the dummy path had never been run under validation
+        // — see the same fix in the prepass cull set (VUID-vkCmdDraw-None-09600).
+        const bool isDummy = RImplementation.Details && hzbView == RImplementation.Details->DummyHZBView();
+        VK::DescriptorWriter(m_CullDescSet[cullSlot])
+            .ImageSampler(4, hzbView, RImplementation.Details->HZBSampler(),
+                          isDummy ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL)
             .Flush();
-        m_CullHzbView = hzbView;
-        m_CullHzbGen  = hzbGen;
+        m_CullHzbView[cullSlot] = hzbView;
+        m_CullHzbGen[cullSlot]  = hzbGen;
     }
 
     // ----- 2) Clear per-group draw counts; barrier transfer→compute. ----------
@@ -529,25 +1790,15 @@ void CTreeManager::Render(VK::FrameContext& ctx)
             VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
             0, 1, &b, 0, nullptr, 0, nullptr);
     }
-    // Visible-tree bitset (r_profiler diag): snapshot LAST frame's marks to the
-    // host RB, then clear for this frame's fragments. Last frame's fragment
-    // writes are ordered before this copy by the queue + the barrier below.
-    const bool treeStats = ps_r_profiler > 0 && m_SeenBits && m_SeenBitsPtr;
-    if (treeStats) {
-        VkMemoryBarrier fb{ VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr,
-                            VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT };
-        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                             0, 1, &fb, 0, nullptr, 0, nullptr);
-        VkBufferCopy sc{ 0, 0, m_SeenBits->GetSize() };
-        vkCmdCopyBuffer(cmd, m_SeenBits->GetHandle(), m_SeenBitsRB->GetHandle(), 1, &sc);
-        VkMemoryBarrier tb{ VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr,
-                            VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT };
-        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                             0, 1, &tb, 0, nullptr, 0, nullptr);   // copy(read) before the clear(write) below
-    }
+    // ⚠ A per-frame readback of the visible-tree bitset used to sit here: two
+    // pipeline barriers, a buffer copy and a fill, every frame the profiler was on —
+    // to snapshot a buffer nothing had written since the marking atomic was taken
+    // out of tree.frag. It paid GPU work in exactly the mode the numbers come from.
     vkCmdFillBuffer(cmd, m_TreeDrawCountBuffer->GetHandle(), 0, VK_WHOLE_SIZE, 0u);
-    if (treeStats)
-        vkCmdFillBuffer(cmd, m_SeenBits->GetHandle(), 0, VK_WHOLE_SIZE, 0u);
+    // The cull ledger is a PER-FRAME tally, so it is zeroed here and read after the
+    // dispatch — the same transfer→compute barrier below covers both.
+    if (statsOn)
+        vkCmdFillBuffer(cmd, m_CullStats->GetHandle(), 0, VK_WHOLE_SIZE, 0u);
     {
         VkMemoryBarrier b{};
         b.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
@@ -559,9 +1810,13 @@ void CTreeManager::Render(VK::FrameContext& ctx)
     }
 
     // ----- 3) Cull dispatch per group. ----------------------------------------
+    // Own zone at r_profiler 2: the `Trees` zone has always billed the cull compute
+    // and the raster as one number, and they answer to completely different knobs.
+    const bool zoneSub = ps_r_profiler >= 2;
+    const int  zCull   = zoneSub ? VK::Prof::ZoneBegin(cmd, "Trees/Cull") : -1;
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_CullPipeline);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_CullPipelineLayout,
-                            0, 1, &m_CullDescSet, 0, nullptr);
+                            0, 1, &m_CullDescSet[cullSlot], 0, nullptr);
     for (u32 g = 0; g < numGroups; ++g)
     {
         const TreeIndirectGroup& grp = m_Groups[g];
@@ -570,22 +1825,42 @@ void CTreeManager::Render(VK::FrameContext& ctx)
         // here every group — it now carries cut_dist, so leave it alone.
         cullPush.mesh_count  = grp.meshCount;
         cullPush.mesh_offset = grp.meshOffset;
-        cullPush.output_base = g * m_MaxGroupMeshCount;
+        cullPush.output_base = grp.meshOffset;
         cullPush.count_index = g;
         vkCmdPushConstants(cmd, m_CullPipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT,
                            0, sizeof(cullPush), &cullPush);
         vkCmdDispatch(cmd, (grp.meshCount + 255) / 256, 1, 1);
     }
+    if (zCull >= 0) VK::Prof::ZoneEnd(cmd, zCull);
+
+    // ----- 3b) Per-tree probe field (r_tree_gi_inst). Recorded here because this is
+    // already outside the render pass and already the compute part of the frame; it
+    // reads only the metadata buffer, so it is independent of the cull above and the
+    // two can overlap. Its own barrier (COMPUTE -> VERTEX) is inside DispatchTreeGI.
+    DispatchTreeGI(cmd);
 
     // ----- 4) Barrier compute→draw-indirect (+transfer for the count readback).
     {
         VkMemoryBarrier b{};
         b.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
         b.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
-        b.dstAccessMask = VK_ACCESS_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT;
+        // SHADER_READ|VERTEX too: the cube tier's per-draw payload (m_VoxDrawParams)
+        // is written by this same dispatch and read in tree_vox.vert, so the indirect
+        // fetch is not the only consumer that has to be ordered after it.
+        b.dstAccessMask = VK_ACCESS_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT
+                        | VK_ACCESS_SHADER_READ_BIT;
         vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                             VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
+                             VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT
+                             | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT,
                              0, 1, &b, 0, nullptr, 0, nullptr);
+    }
+
+    // ----- 4a) Cull ledger readback (r_tree_stats). Same "no fence, read it stale"
+    // contract as the draw counts below: this is steady-state telemetry, and stalling
+    // the frame to make it current would change the thing being measured.
+    if (statsOn && m_CullStatsRB) {
+        VkBufferCopy sc{ 0, 0, (VkDeviceSize)kTreeStatCount * sizeof(u32) };
+        vkCmdCopyBuffer(cmd, m_CullStats->GetHandle(), m_CullStatsRB->GetHandle(), 1, &sc);
     }
 
     // ----- 4b) Forward drawn-count readback (r_profiler): mirror this frame's
@@ -594,41 +1869,58 @@ void CTreeManager::Render(VK::FrameContext& ctx)
     // the VSM-epic backlog asked for. Only the main-view cull above writes these
     // counts (the shadow paths draw per-mesh on the CPU), so this is main-view.
     if (ps_r_profiler > 0) {
+        // numGroups + 1: the last slot is the cube tier's draw count, so the A/B of
+        // r_tree_vox_dist reads BOTH halves of the handover off one line — how many
+        // crowns left the mesh and how many arrived as cubes.
         if (!m_FwdCountRB) {
             m_FwdCountRB = xr_new<CVulkanBuffer>();
-            m_FwdCountRB->Create((VkDeviceSize)numGroups * sizeof(u32),
+            m_FwdCountRB->Create((VkDeviceSize)(numGroups + 2) * sizeof(u32),
                                  VK_BUFFER_USAGE_TRANSFER_DST_BIT, VMA_MEMORY_USAGE_AUTO_PREFER_HOST);
             m_FwdCountPtr = (u32*)m_FwdCountRB->Map();
-            if (m_FwdCountPtr) memset(m_FwdCountPtr, 0, (size_t)numGroups * sizeof(u32));
+            if (m_FwdCountPtr) memset(m_FwdCountPtr, 0, (size_t)(numGroups + 2) * sizeof(u32));
         }
         if (m_FwdCountPtr) {
-            VkBufferCopy rc{ 0, 0, (VkDeviceSize)numGroups * sizeof(u32) };
+            VkBufferCopy rc{ 0, 0, (VkDeviceSize)(numGroups + 2) * sizeof(u32) };
             vkCmdCopyBuffer(cmd, m_TreeDrawCountBuffer->GetHandle(), m_FwdCountRB->GetHandle(), 1, &rc);
-            if (Device.dwTimeGlobal > m_FwdLastLog + 2000) {
-                m_FwdLastLog = Device.dwTimeGlobal;
+            // ⚠ dwTimeContinual, NOT dwTimeGlobal. Every sweep this instrument exists to
+            // serve runs with `time_factor 0.001` (the scene must not animate between
+            // steps), and the GAME clock is frozen there — this line simply stopped
+            // printing at the exact moment it was needed. Same fix, same reason, as the
+            // one [VK Perf] already had to make.
+            if (RV().dwTimeContinual > m_FwdLastLog + 2000) {
+                m_FwdLastLog = RV().dwTimeContinual;
                 u64 drawn = 0; u32 nonEmpty = 0, maxGrp = 0;
                 for (u32 g = 0; g < numGroups; ++g) {
                     const u32 c = m_FwdCountPtr[g];
                     drawn += c;
                     if (c) { ++nonEmpty; maxGrp = _max(maxGrp, c); }
                 }
-                // visible = trees whose fragments survived alpha + early-Z last frame
-                // (tree.frag bitset) — the honest "on screen" count vs the frustum cut.
-                u32 vis = 0;
-                if (m_SeenBitsPtr)
-                    for (u32 i = 0; i < (m_TotalCount + 31u) / 32u; ++i) vis += (u32)std::popcount(m_SeenBitsPtr[i]);
                 // cut= is stamped into the line on purpose: an A/B of r_tree_dist
                 // compares two logs, and "which mode was this run in" must be IN
                 // the measurement, not remembered alongside it.
-                Msg("[VK Trees] forward drawn: %llu of %u instances (visible %u) | %u/%u groups, max group %u | cut=%.0fm flod-backed=%u shade=%.0fm hzb=%d",
-                    (unsigned long long)drawn, m_TotalCount, vis, nonEmpty, numGroups, maxGrp,
-                    TreeFlodCutDist(), m_FlodBackedCount, ps_r_tree_shade_dist, ps_r_tree_hzb);
+                m_VoxFwdDraws = m_FwdCountPtr[numGroups];
+                m_VoxFwdCubes = m_FwdCountPtr[numGroups + 1];
+                // ⚠ There is no `visible` count here any more, and that is deliberate:
+                // it came from a per-tree bitset tree.frag marked with an atomicOr, and
+                // a storage write in a fragment shader costs the pass its EARLY DEPTH
+                // TEST — decided at pipeline compile time, so no runtime gate saves it.
+                // Measured, same scene, same 890 k surviving samples: 20.1 M fragment
+                // invocations at 2.81 ms with the atomic, 6.2 M at 1.25 ms without.
+                // The instrument cost more than most things it was used to hunt. The
+                // honest replacement is the hardware counters in `vk_trees`.
+                Msg("[VK Trees] forward drawn: %llu of %u instances | %u/%u groups, max group %u | cut=%.0fm flod-backed=%u shade=%.0fm hzb=%d | CUBES vox=%.0fm draws=%u cubes=%u backed=%u",
+                    (unsigned long long)drawn, m_TotalCount, nonEmpty, numGroups, maxGrp,
+                    TreeFlodCutDist(), m_FlodBackedCount, ps_r_tree_shade_dist, ps_r_tree_hzb,
+                    TreeVoxCutDist(), m_VoxFwdDraws, m_VoxFwdCubes, m_VoxBackedCount);
             }
         }
     }
 
     // ----- 5) Begin dynamic-rendering pass (LOAD color + depth from world). ----
-    VK::BeginOverlayRendering(cmd, ctx);   // shared overlay begin — see vk_pass_context.h
+    // Publish both formats together, before Begin chooses the attachment set.
+    if (m_PermBuild.valid() && m_PermBuild.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
+        FinishPermBuild();
+    const bool foliageRR = FoliageRR::Begin(cmd, ctx, m_FoliageRR);   // shared overlay begin — see vk_pass_context.h
 
     // Push constants + transforms (set 0) once — shared across both variants.
     TreeGfxPush pc{};
@@ -636,8 +1928,10 @@ void CTreeManager::Render(VK::FrameContext& ctx)
     // Tree UVs are quantized with FTreeVisual_quant = 32768/16 = 2048
     // (FTreeVisual.cpp tree_data consts.xy), NOT the static-geometry 1/1024.
     pc.uvScale   = 1.0f / 2048.0f;
-    pc.alphaRef  = 200.0f / 255.0f;
-    pc.statsOn   = treeStats ? 1.0f : 0.0f;   // tree.frag: mark the visible-tree bitset
+    pc.alphaRef  = kTreeAlphaRef;
+    // R1 crossfade of the crown (was the reserved statsOn slot -- same offset, so the depth caster and the hull debug
+    // view that share this block are untouched; they zero it). Set below, after the sun boost scales vSunColor.
+    pc.lodBand   = 0.0f;
     // r_tree_shade_dist — ONLY the forward colour pass gets this. The depth caster
     // and the hull debug view share this push block but have no shading to drop, and
     // the shadow passes must not thin out by camera distance at all.
@@ -649,35 +1943,52 @@ void CTreeManager::Render(VK::FrameContext& ctx)
     // SSFX trunk wind (screenspace_wind.h): direction/velocity drive the sway,
     // drift from the shared Environment.wind_anim. Defaults match SSFX "10 - Wind"
     // (branches 11.0, trunk 0.15, bend 0.5, min wind speed 0.1).
-    pc.wsetup_trees.set(ps_r_wind_tree_anim, ps_r_wind_tree_trunk, ps_r_wind_tree_bend, 0.1f);
+    TreeWindParams(pc.wind_params, pc.wsetup_trees, pc.wind_anim);
     if (g_pGamePersistent) {
-        auto& envMgr = g_pGamePersistent->Environment();
-        const Fvector3 wa = envMgr.wind_anim;
-        pc.wind_anim.set(wa.x, wa.y, wa.z, ps_r_wind_tree_flutter);   // w = crown flutter amplitude
-        if (auto* E = envMgr.CurrentEnv) {
+        if (auto* E = ES().CurrentEnv) {
             pc.vSunColor.set(E->sun_color.x, E->sun_color.y, E->sun_color.z, 0.0f);
             pc.vHemiColor.set(E->hemi_color.x, E->hemi_color.y, E->hemi_color.z, 0.0f);
-            pc.wind_params.set(E->wind_direction, E->wind_velocity, 0.0f, 0.0f);
         }
     }
-    pc.wind_params.w = ps_r_wind_tree_crown;   // leaf-flutter fade-in height (gate the low trunk)
     // Linearise before the boost (see vk_env_light / vk_DetailManager_Render): trees,
     // like grass, take their env colours by push constant and never see the LightUBO.
-    VK::ColorSpace::LinearizeRGB(pc.vSunColor);
+    const auto beam = VK::EnvLight::AuxiliarySunRadiance(pc.vSunColor.x, pc.vSunColor.y, pc.vSunColor.z);
+    pc.vSunColor.set(beam.x, beam.y, beam.z, 0.f);
     VK::ColorSpace::LinearizeRGB(pc.vHemiColor);
-    // Same global sun boost as the world (vk_env_light premultiplies it into
-    // the LightUBO; the tree sun colour travels via push constants).
-    pc.vSunColor.mul(ps_r_sun_boost);
+    // nfs18: pc.vHemiColor is read by no tree shader except tree_skypush.frag (TREE_SKY_PUSH) and tree_r1.vert
+    // (TREE_R1), which take its .rgb as the up-facing sky irradiance: the CPU-evaluated SH value (already linear) once
+    // it exists, the linearised env hemi colour -- R1's L_hemi_color -- before that. The full tree.frag/tree.vert
+    // never read it, so on the default path this block changes nothing on screen.
+    {
+        Fvector up;
+        if (VK::EnvLight::SkyAmbientUpCPU(up)) pc.vHemiColor.set(up.x, up.y, up.z, 1.f);
+        pc.vHemiColor.x *= ps_r_tree_sky_boost; pc.vHemiColor.y *= ps_r_tree_sky_boost; pc.vHemiColor.z *= ps_r_tree_sky_boost;
+#ifdef __SWITCH__
+        static u32 s_skyLog = 0;   // nfs19: the scale of the term, to calibrate r_tree_sky_boost against what the eye prefers
+        if ((++s_skyLog % 600) == 1)
+            Msg("[nx tree] crown sky fill (%.3f %.3f %.3f) %s x%.2f | mesh cut %.0f m, billboards from %.0f m", pc.vHemiColor.x,
+                pc.vHemiColor.y, pc.vHemiColor.z, pc.vHemiColor.w > 0.5f ? "SH-up" : "env-hemi", ps_r_tree_sky_boost,
+                TreeFlodCutDist(), ImposterMinDist());
+#endif
+    }
 
-    // Roll wind history for the MV overlay: this frame's wind → cur, last frame's
-    // cur → prev (the sway delta). First frame → prev == cur (zero sway motion).
-    m_MvWindParamsPrev = m_MvWindValid ? m_MvWindParams : pc.wind_params;
-    m_MvWsetupPrev     = m_MvWindValid ? m_MvWsetup     : pc.wsetup_trees;
-    m_MvWindAnimPrev   = m_MvWindValid ? m_MvWindAnim   : pc.wind_anim;
-    m_MvWindParams = pc.wind_params;
-    m_MvWsetup     = pc.wsetup_trees;
-    m_MvWindAnim   = pc.wind_anim;
-    m_MvWindValid  = true;
+
+    // R1 crossfade (r_tree_lod_size 1 + r_tree_lod_band > 1, the Switch preset). Over [D_A, D_A*band] of its group
+    // (D_A = r_tree_mesh_dist * k, the GROUP centre) the billboard dithers IN (lod_imposter*.frag) while tree_cull
+    // still draws the mesh to D_A*band -- so without this the swaying crown stood fully drawn inside an almost
+    // opaque static billboard. The crown now dithers OUT with the same noise: each pixel shows one of the two.
+    // ⚠Off with the tree depth prepass: its depth would still hold the discarded pixels and hide the billboard.
+    if (TreeLodSizeOn() && TreeLodBand() > 1.0001f && TreeFlodCutDist() > 0.f && !ps_r_tree_prepass
+        && m_TreeLodCBuffer && m_TreeLodCBuffer->GetHandle() != VK_NULL_HANDLE)
+    {
+        pc.lodBand     = TreeLodBand();
+        pc.vSunColor.w = ImposterMinDist();   // the billboard's own D_A base, not r_tree_dist
+    }
+
+    // Roll wind history for the MV pass: this frame's wind → cur, last frame's cur →
+    // prev (the sway delta). First frame → prev == cur (zero sway motion). Idempotent
+    // per frame — under r_mv_prepass the prepass already rolled it (see RollMvWind).
+    RollMvWind(pc.wind_params, pc.wsetup_trees, pc.wind_anim);
 
     vkCmdPushConstants(cmd, m_GfxPipelineLayout,
                        VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
@@ -690,16 +2001,153 @@ void CTreeManager::Render(VK::FrameContext& ctx)
                                 2, 1, &envSet, 0, nullptr);
 
     // ----- 6) Per-group indirect draw. ----------------------------------------
+    // The ledger brackets the MESH draws only — the cube tier gets its own slot below.
+    // A query around the whole pass would merge two representations whose entire
+    // reason for existing is that they cost differently.
+    // ---- CROWN VARIANT ---------------------------------------------------------
+    // Pick the crown compiled with exactly the terms this frame's world can still
+    // produce. Decided ONCE, before the group loop: vkCreateGraphicsPipelines
+    // during recording is legal, but a build belongs at one point in the frame,
+    // not once per group.
+    //
+    // ⚠ The cache is keyed on the VS/FS modules as well as the mask, because the
+    // per-tree-GI VS falls back to the plain one while its pipeline or its feeder is
+    // missing. Keyed on the mask alone, the cache would hand back a variant built
+    // from the other shader.
+    const bool giInst = (m_GfxPipeline24GIInst != VK_NULL_HANDLE && m_GIPipeline != VK_NULL_HANDLE);
+    VkShaderModule permVS = giInst ? m_CrownVSGI : m_CrownVS;   // resolved at load, not by name per frame
+    VkShaderModule permFS = m_CrownFS;
+
+    u32 wantMask = VK::EnvLight::TreeSpecMask() & TS_ALL;
+    // T_SUN is decided HERE and not in the UBO, because the crown's sun is
+    // pc.vSunColor — a push constant this pass filled in a few lines ago — and
+    // not L.sun_color. The two disagree the moment r_sky_sun_from_atmo replaces
+    // the UBO's sun with atmospheric transmittance. The FS gate is
+    // `dot(vSunLit, vSunLit) > 0` and vSunLit is this colour times a hemi factor
+    // clamped to [0.3, 1.5], so a black push constant is exactly the case where
+    // the shadow tap can never change a pixel.
+    if (pc.vSunColor.x + pc.vSunColor.y + pc.vSunColor.z > 0.001f) wantMask |= TS_SUN;
+    else                                                          wantMask &= ~(u32)TS_SUN;
+
+    VkPipeline permP24 = VK_NULL_HANDLE, permP28 = VK_NULL_HANDLE;
+    if (wantMask != TS_ALL) {
+        if (const PermPipes* pp = FindPermPipes(wantMask, permVS, permFS)) {
+            permP24 = pp->p24; permP28 = pp->p28;
+        }
+    }
+    // Keep drawing the full crown until the specialized pair is ready.
+    if (permVS && permFS) {
+        auto queue = [&](u32 m) {
+            if (m == TS_ALL || FindPermPipes(m, permVS, permFS)) return;
+            for (u32 q : m_PermPending) if (q == m) return;
+            m_PermPending.push_back(m);
+        };
+        // ⚠ BUILD ON A MASK THAT HAS HELD STILL, NOT ON EVERY CHANGE. Measured
+        // 26-08: a level settling walks the mask through 0x212 -> 0x216 -> 0x213 ->
+        // ... -> 0x37E in about a second and a half as AO ramps, the probe volume
+        // goes live and lights arrive. Building each step, with four prewarm flips
+        // apiece, filled 15 of the 32 cache slots with states nobody would be in
+        // again — and the slot after the last one is where the crown silently
+        // reverts to the full shader for the rest of the level.
+        constexpr u32 kPermSettle  = 30;    // ~0.5 s: build the live mask
+        constexpr u32 kPermPrewarm = 120;   // ~2 s:   then the flips it may take next
+        if (wantMask != m_PermLastWant) {
+            m_PermLastWant  = wantMask;
+            m_PermStable    = 0;
+            m_PermPrewarmed = false;
+            // Anything queued for the state we just left is work for a mask nobody
+            // is in. The one we ARE in gets queued below, on its own schedule.
+            m_PermPending.clear();
+        } else if (++m_PermStable == kPermSettle) {
+            queue(wantMask);
+        } else if (m_PermStable == kPermPrewarm && !m_PermPrewarmed) {
+            m_PermPrewarmed = true;
+            // PREWARM the bits that flip DURING play, so "it started raining" and
+            // "a lamp came into reach" cost a pipeline build that already happened.
+            // The world pass prewarms exactly the same weather flips for terrain.
+            // Combinations are deliberately NOT enumerated: 2^4 masks to save the
+            // rarer transitions a frame of full crown is not a trade worth 32
+            // pipelines. Single flips cover what actually happens minute to minute.
+            queue(wantMask ^ TS_WET);
+            queue(wantMask ^ TS_SNOW);
+            queue(wantMask ^ TS_DYN);
+            queue(wantMask ^ TS_SUN);
+        }
+        // FRONT, not back: the mask actually wanted was queued first and must be
+        // built first — prewarming the flips ahead of the live one would leave the
+        // crown on the full shader while the cache filled with states nobody is in.
+        if (!m_PermBuild.valid() && !m_PermPending.empty()) {
+            const u32 m = m_PermPending.front();
+            m_PermPending.erase(m_PermPending.begin());
+            BuildPermPipes(m, permVS, permFS);
+        }
+    }
+
+    // ⚠ WHICH CROWN IS ACTUALLY BOUND — printed once per change, never per frame.
+    // Every twin here falls back to the shipping pipeline when its .spv is missing or
+    // its build failed; this line is what tells a null delta from an unbound pipeline.
+    {
+        static int s_lastFS = -999;
+        int fs = 0;                                                    // 0 = shipping
+        if (giInst)                                                    fs = 2;
+        if (permP24 != VK_NULL_HANDLE)                                 fs = 100 + (int)wantMask;
+        if (fs != s_lastFS) {
+            s_lastFS = fs;
+            if      (fs == 0)   Msg("[VK Trees] crown FS: FULL (tree.frag, every term)");
+            else if (fs == 2)   Msg("[VK Trees] crown VS: PER-TREE GI");
+            else {
+                string256 off; DescribePermMask(wantMask, off, sizeof(off));
+                Msg("[VK Trees] crown FS: VARIANT 0x%03X — OFF: %s", wantMask, off);
+            }
+        }
+    }
+
+    // nfs31 (r_tree_r1, Switch preset): the R1 crown reproduces the sun + sky + fog variant, light per vertex (nfs43:
+    // it samples the cascades/far map itself). Anything else the world asks for (wet, snow, dyn lights, ...) or a VSM
+    // mask -> the full crown shader. Off by default: the PC keeps the per-pixel crown.
+    // 10-09: + the dynamic lights (tree_r1.vert, per vertex, unshadowed) -- the torch used to send every crown to the
+    // full shader. r_tree_r1_dyn 0 = the old fallback, for the A/B.
+    // 10-10: + the wet state (r_tree_r1_wet): rain sent every crown to the full shader, 0.45 -> 1.5-3.6 units.
+    const u32  r1Terms = (u32)(TS_SUN | TS_SKY | TS_FOG) | (ps_r_tree_r1_dyn ? (u32)TS_DYN : 0u) | (ps_r_tree_r1_wet ? (u32)TS_WET : 0u);
+    bool r1Crown = ps_r_tree_r1 != 0 && m_GfxPipeline24R1 != VK_NULL_HANDLE && m_GfxPipeline28R1 != VK_NULL_HANDLE
+        && ps_r_tree_zwrite != 0
+        && (wantMask & ~r1Terms) == 0 && (wantMask & TS_SKY) && (wantMask & TS_FOG)
+        && !VK::VSM::MaskReady();
+#ifdef __SWITCH__
+    {
+        static int s_lastR1 = -1;
+        if (int(r1Crown) != s_lastR1) {
+            s_lastR1 = int(r1Crown);
+            Msg("[nx tree] crown shader: %s (mask 0x%03X)", r1Crown ? "R1 (light per vertex)" : "full tree.frag", wantMask);
+        }
+    }
+#endif
+    const int zMesh = zoneSub ? VK::Prof::ZoneBegin(cmd, "Trees/Mesh") : -1;
+    StatsBeginPass(cmd, TP_COLOR);
     VkPipeline      lastPipe = VK_NULL_HANDLE;
     VkDescriptorSet lastTex  = VK_NULL_HANDLE;
     for (u32 g = 0; g < numGroups; ++g)
     {
         const TreeIndirectGroup& grp = m_Groups[g];
-        VkPipeline pipe = (grp.tcOffset == 24) ? m_GfxPipeline24 : m_GfxPipeline28;
+        // r_tree_zwrite 0 selects the no-depth-write twin, live (both are built at load).
+        const bool zw = ps_r_tree_zwrite != 0;
+        VkPipeline pipe = (grp.tcOffset == 24) ? (zw ? m_GfxPipeline24 : m_GfxPipeline24NoZW)
+                                               : (zw ? m_GfxPipeline28 : m_GfxPipeline28NoZW);
+        // The per-tree-GI crown: its VS reads the precomputed per-tree field.
+        if (giInst)
+            pipe = (grp.tcOffset == 24) ? m_GfxPipeline24GIInst : m_GfxPipeline28GIInst;
+        // The crown VARIANT for this frame's world state. Same state as the pair it
+        // replaces — it differs in the specialization constant and nothing else.
+        // ⚠ zwrite-on state only: r_tree_zwrite 0 is a probe of the depth-write
+        // trade, and a probe must not silently also change which terms are compiled.
+        if (permP24 != VK_NULL_HANDLE && zw)
+            pipe = (grp.tcOffset == 24) ? permP24 : permP28;
+        if (r1Crown) pipe = (grp.tcOffset == 24) ? m_GfxPipeline24R1 : m_GfxPipeline28R1;
+        if (pipe == VK_NULL_HANDLE) pipe = (grp.tcOffset == 24) ? m_GfxPipeline24 : m_GfxPipeline28;
         if (pipe == VK_NULL_HANDLE) continue;
 
         if (pipe != lastPipe) {
-            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, FoliageRR::Pick(m_FoliageRR,pipe,foliageRR));
             lastPipe = pipe;
         }
         if (grp.descSetIdx < m_TexDescSets.size()) {
@@ -715,151 +2163,59 @@ void CTreeManager::Render(VK::FrameContext& ctx)
         vkCmdBindVertexBuffers(cmd, 0, 1, &grp.vb, &vbOff);
         vkCmdBindIndexBuffer(cmd, grp.ib, 0, VK_INDEX_TYPE_UINT16);
 
-        const VkDeviceSize cmdOff = (VkDeviceSize)g * m_MaxGroupMeshCount * sizeof(VkDrawIndexedIndirectCommand);
+        const VkDeviceSize cmdOff = (VkDeviceSize)grp.meshOffset * sizeof(VkDrawIndexedIndirectCommand);
         const VkDeviceSize cntOff = (VkDeviceSize)g * sizeof(u32);
         vkCmdDrawIndexedIndirectCount(cmd,
             m_TreeIndirectBuffer->GetHandle(), cmdOff,
             m_TreeDrawCountBuffer->GetHandle(), cntOff,
-            m_MaxGroupMeshCount, sizeof(VkDrawIndexedIndirectCommand));
+            grp.meshCount, sizeof(VkDrawIndexedIndirectCommand));
+    }
+    StatsEndPass(cmd, TP_COLOR);
+    if (zMesh >= 0) VK::Prof::ZoneEnd(cmd, zMesh);
+
+    // ----- 7) CROWN VOXEL TIER (r_tree_vox_dist) — the middle rung of the tree LOD
+    // ladder: mesh → baked cube cloud → FLOD billboard. tree_cull.comp already picked
+    // the crowns and their LOD level in the same dispatch that culled the mesh, so this
+    // is one indirect draw over its output, with the count sharing the mesh count
+    // buffer's spare last slot. The cubes are OPAQUE and sample nothing — that, not the
+    // triangle count, is where the saving comes from on a fill-bound pass.
+    //
+    // The cube VS/FS ride this pass's own pipeline layout and TreeGfxPush (viewProj,
+    // sun/hemi, wind), so no state beyond the pipeline changes here.
+    //
+    // ⚠ This draw MUST cover exactly what the mesh cull dropped. Both sides read
+    // VK::TreeVoxCutDist() and both measure from the sphere's near side, in the same
+    // shader — see the vox_cut block in tree_cull.comp.glsl.
+    if (voxActive) {
+        const int zVox = zoneSub ? VK::Prof::ZoneBegin(cmd, "Trees/Vox") : -1;
+        StatsBeginPass(cmd, TP_VOX);
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, FoliageRR::Pick(m_FoliageRR,m_VoxFwdPipe,foliageRR));
+        vkCmdDrawIndirectCount(cmd, m_VoxDrawCmds->GetHandle(), 0,
+                               m_TreeDrawCountBuffer->GetHandle(),
+                               (VkDeviceSize)numGroups * sizeof(u32),
+                               kVoxDrawCap, sizeof(VkDrawIndirectCommand));
+        StatsEndPass(cmd, TP_VOX);
+        if (zVox >= 0) VK::Prof::ZoneEnd(cmd, zVox);
     }
 
-    // ----- 7) Crown VOXEL-cloud viewmode (r_vsm_tree_hull_debug): the UE Nanite-foliage
-    // look — every hulled crown drawn as individual colored cubes, instanced from m_VoxVB
-    // (per-INSTANCE vertex stream; the cube's 36 corners come from gl_VertexIndex). The
-    // LOD level per tree keeps the PROJECTED voxel size roughly constant at
-    // r_vsm_tree_hull_vox_px pixels (voxel edge doubles per level) — Nanite's screen-
-    // error cut: fine cubes near, big cubes far, smooth density across the treeline.
-    // mode 1 = hull-TIER trees only (shows the _dist boundary); mode 2 = EVERY hulled
-    // tree, so you can walk up to a near crown and inspect its voxels.
-    if (ps_r_vsm_tree_hull_debug && m_MetaCPU.size() == m_TotalCount &&
-        m_VsmNearCPU.size() == m_TotalCount)
+    // Hull/lobe overlay — the r_vsm_tree_hull_debug view for levels baked WITHOUT a
+    // voxel cloud (r_vsm_tree_hull_vox 0). With a cloud the cube tier above already
+    // shows the crowns, so this only fires when there is nothing else to show.
+    if (ps_r_vsm_tree_hull_debug && !voxActive && m_HullDebugPipe != VK_NULL_HANDLE
+        && m_HullVB && m_HullIB && m_HullInfoCPU.size() == m_TotalCount
+        && m_VsmNearCPU.size() == m_TotalCount)
     {
-        const bool    allHulls = ps_r_vsm_tree_hull_debug >= 2;
-        const Fvector camPos   = Device.vCameraPosition;
-        const int     bias     = ps_r_vsm_tree_hull_lod;   // live coarseness tuning (+/-)
-        if (m_VoxDebugPipe != VK_NULL_HANDLE && m_VoxVB && m_VoxTotal &&
-            m_VoxLodInfoCPU.size() == (size_t)m_TotalCount * kHullLods)
-        {
-            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_VoxDebugPipe);
-            VkDeviceSize vbOff = 0;
-            VkBuffer vvb = m_VoxVB->GetHandle();
-            vkCmdBindVertexBuffers(cmd, 0, 1, &vvb, &vbOff);
-            // World meters one screen pixel spans at 1 m distance. The per-tree target
-            // cube edge is T = dist × pxAt1m × px(dist), where px(dist) GROWS with
-            // distance (vox_px base + vox_px_far per 100 m) — so voxels read small near
-            // and VISIBLY chunky far, a continuous gradient rather than constant screen
-            // size. The live LOD bias folds in as a ×2-per-step multiplier.
-            const float pxAt1m  = 2.f * tanf(deg2rad(Device.fFOV) * 0.5f) / (float)(std::max)(1u, Device.dwHeight);
-            const float biasMul = powf(2.f, (float)bias);
-            const float pxBase  = (std::max)(1.f, ps_r_vsm_tree_hull_vox_px);
-            const float pxFar   = ps_r_vsm_tree_hull_vox_far;
-            const float fadeBand = ps_r_vsm_tree_hull_vox_fade;   // crossfade width, fraction of the handover size (0 = hard cut)
-            // Telemetry (~2 s cadence while the viewmode is on): per-level draw counts,
-            // instance totals, and one probe tree per doubling distance band — enough to
-            // read the size-vs-distance curve straight from the log.
-            static u32 s_voxLogT = 0;
-            const bool doLog = (Device.dwTimeGlobal - s_voxLogT > 2000);
-            if (doLog) s_voxLogT = Device.dwTimeGlobal;
-            u32 lvlDraws[kHullLods] = {}; u32 fadePairs = 0, treesDrawn = 0; u64 instTotal = 0;
-            struct VoxProbe { float dist, T, size, fade; int lvl; u32 cnt; bool used; };
-            VoxProbe probes[9] = {};   // bands: <16, 16-32, ..., >2048 m
-            // Per-draw payload → the uvScale/alphaRef/_pad slots of TreeGfxPush (offset 64;
-            // the voxel shaders never read the tree UV fields). fade: 0 = solid, >0 = this
-            // draw dissolves OUT by that fraction, <0 = dissolves IN (screen-door in the FS).
-            struct VoxPush { float fade; float density; u32 idx; float size; };
-            float instEff = 0.f;   // telemetry: expected cubes after density thinning
-            auto drawLod = [&](const TreeVoxLod& l, u32 tree, float fade, float cubeSize) {
-                // Density thinning: as the rendered cube outgrows this grid's cell, cull a
-                // matching fraction of instances in the VS — (cell/cube)² keeps the crown's
-                // covered area constant, so the cube COUNT is continuous in distance (25%
-                // of the fine grid ≈ 100% of the next, ~4x-sparser grid at the handover).
-                const float r = l.size / (std::max)(cubeSize, 1e-4f);
-                const float density = (std::min)(1.f, r * r);
-                const VoxPush vp{ fade, density, tree, cubeSize };
-                vkCmdPushConstants(cmd, m_GfxPipelineLayout,
-                                   VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
-                                   (u32)offsetof(TreeGfxPush, uvScale), sizeof(vp), &vp);
-                vkCmdDraw(cmd, 36, l.count, 0, l.first);
-                instEff += density * (float)l.count;
-            };
-            for (u32 i = 0; i < m_TotalCount; ++i) {
-                if (!allHulls && (m_VsmNearCPU[i] & 6) == 0) continue;   // bit1 = near hull, bit2 = far hull (mode 2)
-                const TreeVoxLod* lods = &m_VoxLodInfoCPU[(size_t)i * kHullLods];
-                if (lods[0].count == 0) continue;
-                const float dist = (std::max)(camPos.distance_to(m_MetaCPU[i].sphere_P), 1.f);
-                // CONTINUOUS voxel size: the rendered cube edge grows smoothly with every
-                // meter (no size steps at all; near trees clamp to the finest baked cell,
-                // the far end keeps growing unbounded — huge cubes for far crowns). The
-                // baked grids only supply POSITIONS/density: use the coarsest level whose
-                // cell fits under the current cube size (cubes span 1–2 grid cells → no
-                // gaps), so a grid swap changes positions but never the cube size — and
-                // the dither crossfade hides the position swap itself.
-                const float pxT = (pxBase + pxFar * dist * 0.01f) * biasMul;   // target px at this dist
-                float T = dist * pxAt1m * pxT;                                 // target cube edge (m)
-                // Cap the growth at ~the crown extent (coarsest cell ≈ ext/4): the far end
-                // converges to one crown-sized block instead of a comically oversized cube.
-                const float sLast = lods[kHullLods - 1].count ? lods[kHullLods - 1].size : lods[0].size;
-                T = (std::min)(T, 4.f * sLast);
-                int lvl = 0;
-                while (lvl + 1 < (int)kHullLods && lods[lvl + 1].size <= T && lods[lvl + 1].count) ++lvl;
-                const float cubeSize = (std::max)(T, lods[0].size);
-                // DITHERED CROSSFADE to the next-coarser grid, computed in SIZE space
-                // (T vs the next cell S) so it stays exact for any px(dist) curve: the
-                // band ENDS at T == S — fade hits 1.0 the moment the grids swap.
-                float f = 0.f;
-                if (fadeBand > 0.001f && lvl + 1 < (int)kHullLods && lods[lvl + 1].count) {
-                    const float S = lods[lvl + 1].size;
-                    f = (T - S * (1.f - fadeBand)) / (S * fadeBand);
-                    f = (std::min)(1.f, (std::max)(0.f, f));
-                }
-                if (f > 0.004f) {
-                    drawLod(lods[lvl],     i,  f, cubeSize);   // fine grid dissolves OUT
-                    drawLod(lods[lvl + 1], i, -f, cubeSize);   // coarse grid dissolves IN (same cube size!)
-                    ++fadePairs; instTotal += (u64)lods[lvl].count + lods[lvl + 1].count;
-                } else {
-                    drawLod(lods[lvl], i, 0.f, cubeSize);
-                    instTotal += lods[lvl].count;
-                }
-                ++treesDrawn; ++lvlDraws[lvl];
-                if (doLog) {
-                    int band = 0; float edge = 16.f;
-                    while (band < 8 && dist > edge) { edge *= 2.f; ++band; }
-                    if (!probes[band].used) {
-                        const float pr = lods[lvl].size / cubeSize;
-                        const u32 effN = (u32)((float)lods[lvl].count * (std::min)(1.f, pr * pr) + 0.5f);
-                        probes[band] = VoxProbe{ dist, T, cubeSize, f, lvl, effN, true };
-                    }
-                }
-            }
-            if (doLog && treesDrawn) {
-                Msg("[VK VoxLOD] fov=%.1f h=%u pxAt1m=%.6f px=%.1f+%.2f/100m biasx%.2f fade=%.2f | trees=%u inst=%u eff=%u fading=%u | lvl: %u/%u/%u/%u/%u | SHADOW voxcast=%u band=%u slice=%u",
-                    Device.fFOV, Device.dwHeight, pxAt1m, pxBase, pxFar, biasMul, fadeBand,
-                    treesDrawn, (u32)instTotal, (u32)instEff, fadePairs,
-                    lvlDraws[0], lvlDraws[1], lvlDraws[2], lvlDraws[3], lvlDraws[4],
-                    m_VoxCastCount, m_VoxBandCount, m_VoxCastSlice);
-                for (int b = 0; b < 9; ++b)
-                    if (probes[b].used)
-                        Msg("[VK VoxLOD]   probe d=%6.1fm T=%.3f cube=%.3fm (%.1fpx) lvl=%d fade=%.2f n=%u",
-                            probes[b].dist, probes[b].T, probes[b].size,
-                            probes[b].size / (std::max)(probes[b].dist * pxAt1m, 1e-6f),
-                            probes[b].lvl, probes[b].fade, probes[b].cnt);
-            }
-        }
-        else if (m_HullDebugPipe != VK_NULL_HANDLE && m_HullVB && m_HullIB &&
-                 m_HullInfoCPU.size() == m_TotalCount)
-        {
-            // Fallback (r_vsm_tree_hull_vox 0 → no cloud baked): shaded hull/lobe overlay.
-            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_HullDebugPipe);
-            VkDeviceSize vbOff = 0;
-            VkBuffer hvb = m_HullVB->GetHandle();
-            vkCmdBindVertexBuffers(cmd, 0, 1, &hvb, &vbOff);
-            vkCmdBindIndexBuffer(cmd, m_HullIB->GetHandle(), 0, VK_INDEX_TYPE_UINT16);
-            for (u32 i = 0; i < m_TotalCount; ++i) {
-                if (!allHulls && (m_VsmNearCPU[i] & 6) == 0) continue;
-                const GpuTreeHullInfo& h = m_HullInfoCPU[i];
-                if (h.ib_count == 0) continue;
-                vkCmdDrawIndexed(cmd, h.ib_count, 1, h.ib_first, (s32)h.vb_first, i);
-            }
+        const bool allHulls = ps_r_vsm_tree_hull_debug >= 2;
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, FoliageRR::Pick(m_FoliageRR,m_HullDebugPipe,foliageRR));
+        VkDeviceSize vbOff = 0;
+        VkBuffer hvb = m_HullVB->GetHandle();
+        vkCmdBindVertexBuffers(cmd, 0, 1, &hvb, &vbOff);
+        vkCmdBindIndexBuffer(cmd, m_HullIB->GetHandle(), 0, VK_INDEX_TYPE_UINT16);
+        for (u32 i = 0; i < m_TotalCount; ++i) {
+            if (!allHulls && (m_VsmNearCPU[i] & 6) == 0) continue;
+            const GpuTreeHullInfo& h = m_HullInfoCPU[i];
+            if (h.ib_count == 0) continue;
+            vkCmdDrawIndexed(cmd, h.ib_count, 1, h.ib_first, (s32)h.vb_first, i);
         }
     }
 
@@ -870,6 +2226,19 @@ void CTreeManager::Render(VK::FrameContext& ctx)
         Msg("[VK Trees] First Render: %u trees in %u groups (maxGroupMesh=%u)",
             m_TotalCount, numGroups, m_MaxGroupMeshCount);
         s_diag = true;
+    }
+
+    // ----- 8) The ledger (r_tree_stats / `vk_trees`). Printed from here because this
+    // is the one place per frame that is guaranteed to run after every tree pass has
+    // recorded — the shadow casters, the prepass and the MV overlay all report into
+    // counters this call then reads.
+    // ⚠ dwTimeContinual, NOT dwTimeGlobal: every sweep this exists to serve runs with
+    // `time_factor 0.001`, and the game clock is frozen there — the instrument would
+    // go silent at exactly the moment it is needed. Same fix [VK Perf] already made.
+    if (StatsEnabled() && (m_StatMark || RV().dwTimeContinual > m_StatLastLog + 5000)) {
+        m_StatLastLog = RV().dwTimeContinual;
+        m_StatMark    = false;
+        StatsReport();
     }
 }
 
@@ -920,7 +2289,56 @@ void CTreeManager::CreateMotionPipelines()
     };
     createVariant(24, m_MotionPipeline24);
     createVariant(28, m_MotionPipeline28);
-    Msg("[VK Trees] MV overlay pipelines OK (wind-sway motion vectors)");
+
+    // r_mv_prepass twins: SAME shaders, same layout, same cull — depth WRITE on and
+    // no bias, because here the pass is not an overlay onto finished depth, it IS the
+    // depth prepass. The crowns' clip z/w is bit-identical to what tree_depth.vert
+    // produced (the jitter re-applied to gl_Position only translates clip.xy), so the
+    // forward tree pass's LEQUAL and everything else that tests this depth is unmoved.
+    auto createDepthVariant = [&](u32 tcOffset, VkPipeline& out)
+    {
+        out = VK::GfxPipelineBuilder(m_MotionPipelineLayout)
+            .Vert(vs).Frag(fs)
+            .Binding(0, 32)
+            .Attr(0, 0, VK_FORMAT_R32G32B32_SFLOAT, 0)
+            .Attr(1, 0, VK_FORMAT_R16G16_SSCALED,   tcOffset)
+            .Cull(VK_CULL_MODE_NONE)
+            .Depth(true, true)                   // THIS raster lays the canopy depth
+            .Color(VK::MotionVec::Format(), VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT)
+            .DepthTarget(Swapchain.m_DepthFormat)
+            .Build("Trees MV prepass (tcOff=%u)", tcOffset);
+    };
+    createDepthVariant(24, m_MvDepthPipeline24);
+    createDepthVariant(28, m_MvDepthPipeline28);
+    Msg("[VK Trees] MV pipelines OK (overlay + prepass twins: 24=%s 28=%s)",
+        m_MvDepthPipeline24 ? "ok" : "FAIL", m_MvDepthPipeline28 ? "ok" : "FAIL");
+}
+
+// Roll the wind history ONCE per frame. Under r_mv_prepass the depth prepass asks
+// first (it now needs the prev pose to write motion); the forward pass then finds
+// the frame already stamped and reuses what was rolled, instead of rolling again
+// and setting prev := cur — which would zero the sway motion silently.
+void CTreeManager::RollMvWind(const Fvector4& windParams, const Fvector4& wsetup, const Fvector4& windAnim)
+{
+    if (m_MvWindFrame == RV().frameIndex) return;
+    m_MvWindParamsPrev = m_MvWindValid ? m_MvWindParams : windParams;
+    m_MvWsetupPrev     = m_MvWindValid ? m_MvWsetup     : wsetup;
+    m_MvWindAnimPrev   = m_MvWindValid ? m_MvWindAnim   : windAnim;
+    m_MvWindParams = windParams;
+    m_MvWsetup     = wsetup;
+    m_MvWindAnim   = windAnim;
+    m_MvWindValid  = true;
+    m_MvWindFrame  = RV().frameIndex;
+}
+
+// The bound of ssfxBranches (ssfx_tree_wind.glsl): every texture and cosine there
+// at its extreme. The trunk sway it leaves out is an order smaller.
+float CTreeManager::WindReach() const
+{
+    if (!m_MvWindValid) return 0.f;
+    const float speed = _max(m_MvWsetup.w, _min(1.f, _max(0.f, m_MvWindParams.y * 0.001f)));
+    const float trunk = _min(1.f, 0.5f + 0.75f * m_MvWsetup.z);
+    return speed * m_MvWindAnim.w * (1.f + 2.5f * trunk);
 }
 
 void CTreeManager::DestroyMotionPipelines()
@@ -929,6 +2347,8 @@ void CTreeManager::DestroyMotionPipelines()
     VkDevice dev = VulkanHW.m_Device;
     if (m_MotionPipeline24)     { vkDestroyPipeline(dev, m_MotionPipeline24, nullptr); m_MotionPipeline24 = VK_NULL_HANDLE; }
     if (m_MotionPipeline28)     { vkDestroyPipeline(dev, m_MotionPipeline28, nullptr); m_MotionPipeline28 = VK_NULL_HANDLE; }
+    if (m_MvDepthPipeline24)    { vkDestroyPipeline(dev, m_MvDepthPipeline24, nullptr); m_MvDepthPipeline24 = VK_NULL_HANDLE; }
+    if (m_MvDepthPipeline28)    { vkDestroyPipeline(dev, m_MvDepthPipeline28, nullptr); m_MvDepthPipeline28 = VK_NULL_HANDLE; }
     if (m_MotionPipelineLayout) { vkDestroyPipelineLayout(dev, m_MotionPipelineLayout, nullptr); m_MotionPipelineLayout = VK_NULL_HANDLE; }
 }
 
@@ -955,7 +2375,7 @@ void CTreeManager::RenderMotion(const VK::FrameContext& ctx, const Fmatrix& curV
     pc.curVP             = curVP;
     pc.prevVP            = prevVP;
     pc.uvScale           = 1.0f / 2048.0f;          // matches the forward tree pass
-    pc.alphaRef          = 200.0f / 255.0f;
+    pc.alphaRef          = kTreeAlphaRef;
     pc.jitterX           = jitterNdcX;              // re-applied to gl_Position (jitter-free MV)
     pc.jitterY           = jitterNdcY;
     pc.wind_params       = m_MvWindParams;
@@ -992,12 +2412,12 @@ void CTreeManager::RenderMotion(const VK::FrameContext& ctx, const Fmatrix& curV
         vkCmdBindVertexBuffers(cmd, 0, 1, &grp.vb, &vbOff);
         vkCmdBindIndexBuffer(cmd, grp.ib, 0, VK_INDEX_TYPE_UINT16);
 
-        const VkDeviceSize cmdOff = (VkDeviceSize)g * m_MaxGroupMeshCount * sizeof(VkDrawIndexedIndirectCommand);
+        const VkDeviceSize cmdOff = (VkDeviceSize)grp.meshOffset * sizeof(VkDrawIndexedIndirectCommand);
         const VkDeviceSize cntOff = (VkDeviceSize)g * sizeof(u32);
         vkCmdDrawIndexedIndirectCount(cmd,
             m_TreeIndirectBuffer->GetHandle(), cmdOff,
             m_TreeDrawCountBuffer->GetHandle(), cntOff,
-            m_MaxGroupMeshCount, sizeof(VkDrawIndexedIndirectCommand));
+            grp.meshCount, sizeof(VkDrawIndexedIndirectCommand));
     }
 
     static bool s_diagMv = false;
@@ -1009,15 +2429,38 @@ void CTreeManager::RenderMotion(const VK::FrameContext& ctx, const Fmatrix& curV
 // ============================================================================
 void CTreeManager::DestroySessionB()
 {
+    FinishPermBuild();
     if (VulkanHW.m_Device == VK_NULL_HANDLE) return;
     VkDevice dev = VulkanHW.m_Device;
 
+    FoliageRR::Release(m_FoliageRR,dev);
     DestroyMotionPipelines();   // MV overlay — built on the xform/tex layouts, free first
     if (m_GfxPipeline24)     { vkDestroyPipeline(dev, m_GfxPipeline24, nullptr); m_GfxPipeline24 = VK_NULL_HANDLE; }
+    if (m_GfxPipeline24NoZW) { vkDestroyPipeline(dev, m_GfxPipeline24NoZW, nullptr); m_GfxPipeline24NoZW = VK_NULL_HANDLE; }
+    if (m_GfxPipeline28NoZW) { vkDestroyPipeline(dev, m_GfxPipeline28NoZW, nullptr); m_GfxPipeline28NoZW = VK_NULL_HANDLE; }
     if (m_GfxPipeline28)     { vkDestroyPipeline(dev, m_GfxPipeline28, nullptr); m_GfxPipeline28 = VK_NULL_HANDLE; }
+    if (m_GfxPipeline24R1)   { vkDestroyPipeline(dev, m_GfxPipeline24R1, nullptr);   m_GfxPipeline24R1 = VK_NULL_HANDLE; }
+    if (m_GfxPipeline28R1)   { vkDestroyPipeline(dev, m_GfxPipeline28R1, nullptr);   m_GfxPipeline28R1 = VK_NULL_HANDLE; }
+    if (m_GfxPipeline24GIInst) { vkDestroyPipeline(dev, m_GfxPipeline24GIInst, nullptr); m_GfxPipeline24GIInst = VK_NULL_HANDLE; }
+    if (m_GfxPipeline28GIInst) { vkDestroyPipeline(dev, m_GfxPipeline28GIInst, nullptr); m_GfxPipeline28GIInst = VK_NULL_HANDLE; }
+    if (m_GIPipeline)       { vkDestroyPipeline(dev, m_GIPipeline, nullptr);       m_GIPipeline = VK_NULL_HANDLE; }
+    if (m_GIPipelineLayout) { vkDestroyPipelineLayout(dev, m_GIPipelineLayout, nullptr); m_GIPipelineLayout = VK_NULL_HANDLE; }
+    if (m_GIDescPool)       { vkDestroyDescriptorPool(dev, m_GIDescPool, nullptr); m_GIDescPool = VK_NULL_HANDLE; }
+    m_GIDescSet = VK_NULL_HANDLE;   // the pool owned it
+    if (m_GIDescLayout)     { vkDestroyDescriptorSetLayout(dev, m_GIDescLayout, nullptr); m_GIDescLayout = VK_NULL_HANDLE; }
+    for (PermPipes& t : m_PermPipes) {          // crown world-state variants
+        if (t.p24) vkDestroyPipeline(dev, t.p24, nullptr);
+        if (t.p28) vkDestroyPipeline(dev, t.p28, nullptr);
+    }
+    m_PermPipes.clear();                // the VS/FS modules belong to the shader manager
+    m_PermPending.clear();
+    m_PermLastWant  = 0xFFFFFFFFu;      // a new level re-queues from scratch
+    m_PermStable    = 0;
+    m_PermPrewarmed = false;
     if (m_DepthPipeline24)   { vkDestroyPipeline(dev, m_DepthPipeline24, nullptr); m_DepthPipeline24 = VK_NULL_HANDLE; }
     if (m_DepthPipeline28)   { vkDestroyPipeline(dev, m_DepthPipeline28, nullptr); m_DepthPipeline28 = VK_NULL_HANDLE; }
     m_MetaCPU.clear();
+    m_HdWindows.clear();
     if (m_GfxPipelineLayout) { vkDestroyPipelineLayout(dev, m_GfxPipelineLayout, nullptr); m_GfxPipelineLayout = VK_NULL_HANDLE; }
 
     if (m_XformDescPool)   { vkDestroyDescriptorPool(dev, m_XformDescPool, nullptr); m_XformDescPool = VK_NULL_HANDLE; m_XformDescSet = VK_NULL_HANDLE; }
@@ -1027,7 +2470,8 @@ void CTreeManager::DestroySessionB()
 
     if (m_CullPipeline)       { vkDestroyPipeline(dev, m_CullPipeline, nullptr); m_CullPipeline = VK_NULL_HANDLE; }
     if (m_CullPipelineLayout) { vkDestroyPipelineLayout(dev, m_CullPipelineLayout, nullptr); m_CullPipelineLayout = VK_NULL_HANDLE; }
-    if (m_CullDescPool)       { vkDestroyDescriptorPool(dev, m_CullDescPool, nullptr); m_CullDescPool = VK_NULL_HANDLE; m_CullDescSet = VK_NULL_HANDLE; }
+    if (m_CullDescPool)       { vkDestroyDescriptorPool(dev, m_CullDescPool, nullptr); m_CullDescPool = VK_NULL_HANDLE;
+                                for (u32 i = 0; i < VK_FRAMES_IN_FLIGHT; ++i) { m_CullDescSet[i] = VK_NULL_HANDLE; m_CullHzbView[i] = VK_NULL_HANDLE; } }
     if (m_CullDescLayout)     { vkDestroyDescriptorSetLayout(dev, m_CullDescLayout, nullptr); m_CullDescLayout = VK_NULL_HANDLE; }
 
     if (m_FrustumUBO) { m_FrustumUBO->Destroy(); xr_delete(m_FrustumUBO); }
@@ -1195,8 +2639,8 @@ void CTreeManager::CreateVsmResources()
 
     // Page set layout (3 bindings: pageList, casterPages, clipmap UBO) + N static + N dynamic sets.
     {
-        m_VsmPageSetL = VK::MakeSetLayout({ kSSBO, kSSBO, kUBO },
-                                          VK_SHADER_STAGE_VERTEX_BIT, "Trees.VsmPage");
+        m_VsmPageSetL = VK::MakeSetLayout({ kSSBO, kSSBO, kUBO, kSSBO },
+                                          VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, "Trees.VsmPage");
         if (m_VsmPageSetL == VK_NULL_HANDLE) return;
         if (!VK::AllocSets(m_VsmDescPool, m_VsmPageSetL, N, m_VsmPageSet,    "Trees.VsmPage.static")) return;
         if (!VK::AllocSets(m_VsmDescPool, m_VsmPageSetL, N, m_VsmDynPageSet, "Trees.VsmPage.dyn")) return;
@@ -1210,9 +2654,10 @@ void CTreeManager::CreateVsmResources()
     if (m_VsmPageLayout == VK_NULL_HANDLE) return;
 
     // Page pipelines (tcOffset 24 / 28 × static/dynamic VS) — depth-only into the D16 atlas, alpha-test FS.
+    auto thinFS = g_ShaderManager->Load("tree_vsm_leaf.frag.spv");
     auto createPageVariant = [&](VkShaderModule vs, u32 tcOffset, VkPipeline& out, bool wantFsr) {
         VK::GfxPipelineBuilder b(m_VsmPageLayout);
-        b.Vert(vs).Frag(pfs)
+        b.Vert(vs).Frag(wantFsr && thinFS ? thinFS : pfs)
          .Binding(0, 32)
          .Attr(0, 0, VK_FORMAT_R32G32B32_SFLOAT, 0)
          .Attr(1, 0, VK_FORMAT_R16G16_SSCALED,   tcOffset)
@@ -1428,13 +2873,13 @@ void CTreeManager::DrawMeshlets(VkCommandBuffer cmd, u32 mode, VkDescriptorSet p
         float    uvScale, alphaRef; u32 cap, pad;
         Fvector4 wind_params, wsetup_trees, wind_anim;
     } pc{};
-    pc.uvScale = 1.0f / 2048.0f; pc.alphaRef = 200.0f / 255.0f; pc.cap = kVsmTreeCap;
+    pc.uvScale = 1.0f / 2048.0f; pc.alphaRef = kTreeAlphaRef; pc.cap = kVsmTreeCap;
     if (wind) {
         pc.wsetup_trees.set(ps_r_wind_tree_anim, ps_r_wind_tree_trunk, ps_r_wind_tree_bend, 0.1f);
         if (g_pGamePersistent) {
-            const Fvector3 wa = g_pGamePersistent->Environment().wind_anim;
+            const Fvector3 wa = ES().wind_anim;
             pc.wind_anim.set(wa.x, wa.y, wa.z, ps_r_wind_tree_flutter);
-            if (auto* E = g_pGamePersistent->Environment().CurrentEnv)
+            if (auto* E = ES().CurrentEnv)
                 pc.wind_params.set(E->wind_direction, E->wind_velocity, 0.0f, 0.0f);
         }
         pc.wind_params.w = ps_r_wind_tree_crown;   // flutter height gate — must match the forward pass
@@ -1471,7 +2916,7 @@ void CTreeManager::DrawMeshlets(VkCommandBuffer cmd, u32 mode, VkDescriptorSet p
 // stops boundary flapping; every crossing queues an invalidation sphere so the residency
 // pass re-renders the tree's STATIC pages the same frame (no ghost doubling). Call
 // BEFORE the residency dispatch (vk_vsm) with this frame's sun view.
-void CTreeManager::VsmUpdateNearSet(const Fmatrix& sunView)
+void CTreeManager::VsmUpdateNearSet(const Fmatrix& sunView, bool sunRays)
 {
     if (m_TotalCount == 0 || m_MetaCPU.size() < m_TotalCount) return;
     VK_CPU_PROBE("TreeNearSet");   // O(total trees) walk, every non-skip frame
@@ -1493,8 +2938,9 @@ void CTreeManager::VsmUpdateNearSet(const Fmatrix& sunView)
     const bool  farHullOn = hullOn && ps_r_vsm_tree_hull >= 2;   // mode 2: far/static foliage too
     const float hd     = hullOn ? ps_r_vsm_tree_hull_dist : 0.f;
     const float hdIn2  = hd * hd,                    hdOut2 = (hd * 1.1f) * (hd * 1.1f);
-    const Fvector cam = Device.vCameraPosition;
+    const Fvector cam = RV().vCameraPosition;
     Fvector camL; sunView.transform_tiny(camL, cam);  // camera in light space
+    m_SunCount = 0;
     u32 nearCount = 0, hullCount = 0, farHullCount = 0;
     // Voxel-cloud caster CHOICE (r_vsm_tree_hull_vox): per tree, the camera-distance LOD
     // (same continuous cube-size/density math as the visual viewmode — shadow and view
@@ -1547,10 +2993,24 @@ void CTreeManager::VsmUpdateNearSet(const Fmatrix& sunView)
         // shell path (the shell has no per-brick wind story).
         const bool voxRigid  = voxWpo && crown && hullSide &&
                                m_BrickLodInfoCPU[(size_t)i * kHullLods].count != 0;
-        const bool isNear  = !voxRigid && (nd > 0.f) && (m.sphere_R >= kWindMinRadius)
+        // Keep the wind corridor beyond the ray sphere, especially at sunrise.
+        const bool ray = sunRays && dw2 < VSM::SunRadius * VSM::SunRadius;
+        const bool corridor = (nd > 0.f) && (m.sphere_R >= kWindMinRadius)
                            && (wasNear ? (dxy2 < ndOut2 && dw2 < wdOut2)
                                        : (dxy2 < ndIn2  && dw2 < wdIn2));
-        const bool isHull    = isNear && crown && hullSide;
+        // Reuse the hull fade outside the ray sphere. At handover the atlas
+        // should cast the same moving leaves, not a solid crown.
+        float radialFade = 1.f;
+        if (sunRays && !ray && voxOn && crown && (corridor || farHullOn) &&
+            hd > 0.f && m_BrickLodInfoCPU[(size_t)i * kHullLods].count) {
+            const float width = (std::min)(m.sphere_R, hd - bandIn);
+            if (width > 0.f)
+                radialFade = (sqrtf(dw2) - VSM::SunRadius) / width;
+        }
+        const bool blend = radialFade < 1.f;
+        const bool isNear = ray || blend || (!voxRigid && corridor);
+        if (ray) ++m_SunCount;
+        const bool isHull    = !ray && !blend && isNear && crown && hullSide;
         const bool isFarHull = !isNear && farHullOn && crown && hullSide;
         if (isNear) ++nearCount;
         if (isHull) ++hullCount;
@@ -1564,7 +3024,7 @@ void CTreeManager::VsmUpdateNearSet(const Fmatrix& sunView)
             // below already invalidates the pages, and a stale anchor would fire a
             // duplicate circle on re-entry.
             if (!isFarHull) m_VoxLodSizeCPU[i] = 0.f;
-            if (crown && (isNear || isHull || isFarHull)) {
+            if (!ray && crown && (isNear || isHull || isFarHull)) {
                 const float dxy = sqrtf(dxy2);
                 float fade = 1.f;
                 if (!isHull && !isFarHull)   // near-set band: dissolve in toward hd
@@ -1574,6 +3034,7 @@ void CTreeManager::VsmUpdateNearSet(const Fmatrix& sunView)
                 // mask in the FS — the slice count here is BRICKS, ~×14-50 fewer units
                 // than cubes, each costing 6 verts.
                 const TreeVoxLod* lods = &m_BrickLodInfoCPU[(size_t)i * kHullLods];
+                fade = (std::min)(fade, radialFade);
                 if (fade > 0.004f && lods[0].count) {
                     fade = (std::min)(fade, 1.f);
                     // Voxel LOD from the SHADOW VIEW, not the camera (UE: the same
@@ -1639,7 +3100,7 @@ void CTreeManager::VsmUpdateNearSet(const Fmatrix& sunView)
                 }
             }
         }
-        const u8 v = u8((isNear ? 1 : 0) | (isHull ? 2 : 0) | (isFarHull ? 4 : 0));
+        const u8 v = u8((isNear ? 1 : 0) | (isHull ? 2 : 0) | (isFarHull ? 4 : 0) | (ray ? 8 : 0));
         if (v == m_VsmNearCPU[i]) continue;
         m_VsmNearCPU[i] = v;
         // Static pages must redraw when the tree's STATIC representation changes:
@@ -1734,9 +3195,7 @@ void CTreeManager::VsmBin(VkCommandBuffer cmd, VkBuffer pageTable, VkBuffer slot
     // upload timeline). Empty/mismatched CPU set → keep the slot's previous flags (it was
     // zero-filled at create; sizes only mismatch across a rebuild).
     if (m_VsmNearFlags[slot] && m_VsmNearCPU.size() == m_TotalCount) {
-        if (m_VsmNearU32.size() != m_TotalCount) m_VsmNearU32.resize(m_TotalCount);
-        for (u32 i = 0; i < m_TotalCount; ++i) m_VsmNearU32[i] = m_VsmNearCPU[i];   // u8 truth -> the shader's u32 flags
-        m_VsmNearFlags[slot]->Upload(m_VsmNearU32.data(), (VkDeviceSize)m_TotalCount * sizeof(u32));
+        m_VsmNearFlags[slot]->Upload(m_VsmNearCPU.data(), (VkDeviceSize)m_TotalCount * sizeof(u32));
     }
     // Voxel-caster choice ring (same cadence: vsm_hull_cmd consumes it this VSM frame).
     if (u32* chp = (u32*)m_VoxChoicePtr[slot]) {
@@ -1801,7 +3260,7 @@ void CTreeManager::VsmBinDyn(VkCommandBuffer cmd, VkBuffer dynPageTable, VkBuffe
     const u32 slot = m_VsmSlot;
 
     VkBuffer rmask = VK::VSM::GetRMaskHandle();
-    const bool rmaskOn = ps_r_vsm_rmask && rmask != VK_NULL_HANDLE;
+    const bool rmaskOn = rmask != VK_NULL_HANDLE;
     if (rmask == VK_NULL_HANDLE) rmask = dynPageTable;   // layout parity when off
     VK::DescriptorWriter(m_VsmDynBinSet[slot])
         .StorageBuffer(0,  m_TreeMetadataBuffer->GetHandle())
@@ -1827,7 +3286,10 @@ void CTreeManager::VsmBinDyn(VkCommandBuffer cmd, VkBuffer dynPageTable, VkBuffe
         castN, kVsmTreeArena, 1u, (u32)(hzb ? 1 : 0), ps_r_vsm_hzb_margin, (u32)(rmaskOn ? 1 : 0),
         (m_TotalCount + 31u) / 32u };
     vkCmdPushConstants(cmd, m_VsmBinLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
-    vkCmdDispatch(cmd, (castN + 63) / 64, 1, 1);
+    // mode 1 = one WORKGROUP per tree (vsm_tree_bin.comp groupMain): the few near trees'
+    // page walks are split over 64 lanes instead of running serially in one. 2D grid:
+    // x stays within the guaranteed 65535 limit.
+    vkCmdDispatch(cmd, _min(castN, 65535u), (castN + 65534u) / 65535u, 1);
 
     // Crown-hull path (r_vsm_tree_hull): swap hull-tier trees' crown cmds for hull cmds and
     // zero the crown ones (the meshlet stage-2, which reads instanceCount, then skips them too —
@@ -1900,8 +3362,8 @@ void CTreeManager::VsmBinMeshlets(VkCommandBuffer cmd, bool dyn, VkBuffer pageLi
             VkBufferCopy bc{ 0, 0, m_VsmTreeBits->GetSize() };
             vkCmdCopyBuffer(cmd, m_VsmTreeBits->GetHandle(), m_VsmTreeBitsRB->GetHandle(), 1, &bc);
         }
-        if (m_VsmStatsPtr && Device.dwTimeGlobal > m_VsmLastLog + 2000) {
-            m_VsmLastLog = Device.dwTimeGlobal;
+        if (m_VsmStatsPtr && RV().dwTimeGlobal > m_VsmLastLog + 2000) {
+            m_VsmLastLog = RV().dwTimeGlobal;
             if (ps_r_vsm_hzb)
                 Msg("[VK Trees] VSM shadow-HZB: culled (tree,page) pairs = %u", m_VsmStatsPtr[4]);
             // instStatic/instDyn: what the STATIC (cached, dirty-pages-only) vs DYNAMIC
@@ -1930,7 +3392,7 @@ void CTreeManager::VsmBinMeshlets(VkCommandBuffer cmd, bool dyn, VkBuffer pageLi
         if (m_VoxCullActive && m_VoxCullStatsRB && m_VoxCullStatsPtr) {
             VkBufferCopy vc{ 0, 0, 8 * sizeof(u32) };
             vkCmdCopyBuffer(cmd, m_VoxCullStats->GetHandle(), m_VoxCullStatsRB->GetHandle(), 1, &vc);
-            if (Device.dwTimeGlobal == m_VsmLastLog)   // logged this tick above (stale by a frame — fine)
+            if (RV().dwTimeGlobal == m_VsmLastLog)   // logged this tick above (stale by a frame — fine)
                 Msg("[VK Trees] vox-cull: trees=%u cmdD=%u cmdS=%u list=%u/%u overflow=%u hzbCulled=%u rmaskCulled=%u",
                     m_VoxCullTreeN,
                     m_VoxCullStatsPtr[0], m_VoxCullStatsPtr[1], m_VoxCullStatsPtr[2], kVoxCullListCap,
@@ -1940,7 +3402,7 @@ void CTreeManager::VsmBinMeshlets(VkCommandBuffer cmd, bool dyn, VkBuffer pageLi
         if (IsMeshletMode() && m_MeshletStatsRB && m_MeshletStatsPtr) {
             VkBufferCopy mc{ 0, 0, 4 * sizeof(u32) };
             vkCmdCopyBuffer(cmd, m_MeshletStats->GetHandle(), m_MeshletStatsRB->GetHandle(), 1, &mc);
-            if (Device.dwTimeGlobal == m_VsmLastLog)   // logged this tick above
+            if (RV().dwTimeGlobal == m_VsmLastLog)   // logged this tick above
                 Msg("[VK Trees] VSM meshlet: cmds=%u overflow=%u (clusters=%u, %u cmd/tree)%s",
                     m_MeshletStatsPtr[0], m_MeshletStatsPtr[1], m_MeshletTotal, kCmdPerTree,
                     m_MeshletStatsPtr[1] ? " [TRUNCATED!]" : "");
@@ -1980,7 +3442,7 @@ void CTreeManager::VsmRender(VkCommandBuffer cmd, VkBuffer pageList, VkBuffer cl
         float    uvScale, alphaRef; u32 cap, pad;
         Fvector4 wind_params, wsetup_trees, wind_anim;
     } pc{};
-    pc.uvScale = 1.0f / 2048.0f; pc.alphaRef = 200.0f / 255.0f; pc.cap = kVsmTreeCap;
+    pc.uvScale = 1.0f / 2048.0f; pc.alphaRef = kTreeAlphaRef; pc.cap = kVsmTreeCap;
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_VsmPageLayout, 0, 1, &m_XformDescSet, 0, nullptr);       // set0 transforms
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_VsmPageLayout, 2, 1, &m_VsmPageSet[slot], 0, nullptr);   // set2 page data
     vkCmdPushConstants(cmd, m_VsmPageLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
@@ -2019,6 +3481,7 @@ void CTreeManager::VsmRenderDyn(VkCommandBuffer cmd, VkBuffer dynPageList, VkBuf
 
     VK::DescriptorWriter(m_VsmDynPageSet[slot])
         .StorageBuffer(0, dynPageList)
+        .StorageBuffer(3, VK::VSM::GetDynPageTableHandle())
         .StorageBuffer(1, m_VsmCasterPages->GetHandle())
         .UniformBuffer(2, clipmapUBO)
         .Flush();
@@ -2041,13 +3504,13 @@ void CTreeManager::VsmRenderDyn(VkCommandBuffer cmd, VkBuffer dynPageList, VkBuf
             u32 cap, numMeshes; float alphaRef; u32 facetCount;
         } pc{};
         Fvector sd; sd.set(0.f, -1.f, 0.f);
-        if (g_pGamePersistent) if (auto* E = g_pGamePersistent->Environment().CurrentEnv) sd = E->sun_dir;
+        if (g_pGamePersistent) if (auto* E = ES().CurrentEnv) sd = E->sun_dir;
         pc.sunDir.set(sd.x, sd.y, sd.z, ps_r_vsm_tree_impostor_scale);
         pc.wsetup_trees.set(ps_r_wind_tree_anim, ps_r_wind_tree_trunk, ps_r_wind_tree_bend, 0.1f);
         if (g_pGamePersistent) {
-            const Fvector3 wa = g_pGamePersistent->Environment().wind_anim;
+            const Fvector3 wa = ES().wind_anim;
             pc.wind_anim.set(wa.x, wa.y, wa.z, ps_r_wind_tree_flutter);
-            if (auto* E = g_pGamePersistent->Environment().CurrentEnv)
+            if (auto* E = ES().CurrentEnv)
                 pc.wind_params.set(E->wind_direction, E->wind_velocity, 0.0f, 0.0f);
         }
         pc.wind_params.w = ps_r_wind_tree_crown;   // flutter height gate — must match the crown pass
@@ -2070,12 +3533,12 @@ void CTreeManager::VsmRenderDyn(VkCommandBuffer cmd, VkBuffer dynPageList, VkBuf
         float    uvScale, alphaRef; u32 cap, pad;
         Fvector4 wind_params, wsetup_trees, wind_anim;
     } pc{};
-    pc.uvScale = 1.0f / 2048.0f; pc.alphaRef = 200.0f / 255.0f; pc.cap = kVsmTreeCap;
+    pc.uvScale = 1.0f / 2048.0f; pc.alphaRef = kTreeAlphaRef; pc.cap = kVsmTreeCap;
     pc.wsetup_trees.set(ps_r_wind_tree_anim, ps_r_wind_tree_trunk, ps_r_wind_tree_bend, 0.1f);
     if (g_pGamePersistent) {
-        const Fvector3 wa = g_pGamePersistent->Environment().wind_anim;
+        const Fvector3 wa = ES().wind_anim;
         pc.wind_anim.set(wa.x, wa.y, wa.z, ps_r_wind_tree_flutter);
-        if (auto* E = g_pGamePersistent->Environment().CurrentEnv)
+        if (auto* E = ES().CurrentEnv)
             pc.wind_params.set(E->wind_direction, E->wind_velocity, 0.0f, 0.0f);
     }
     pc.wind_params.w = ps_r_wind_tree_crown;   // flutter height gate — must match the forward pass
@@ -2083,12 +3546,10 @@ void CTreeManager::VsmRenderDyn(VkCommandBuffer cmd, VkBuffer dynPageList, VkBuf
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_VsmPageLayout, 2, 1, &m_VsmDynPageSet[slot], 0, nullptr);   // set2 page data (dyn)
     vkCmdPushConstants(cmd, m_VsmPageLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
 
-    // VRS: 2x2 coarse shading of the crown-shadow fill (A/B via r_vsm_tree_vrs). The dyn
-    // pipelines carry a FRAGMENT_SHADING_RATE dynamic state (HW pipeline-rate), so the rate
-    // MUST be set before the draws; reset to 1x1 after so nothing downstream inherits it.
-    // No-op when HW lacks pipeline-rate VRS. Attacks the fill-bound cost that survives WIND.
-    const u32 tvrs = (ps_r_vsm_tree_vrs && VulkanHW.m_bVRSPipelineSupported) ? 2u : 1u;
-    VK::VRS::CmdSetPipelineRate(cmd, tvrs, tvrs);
+    // The dyn pipelines carry a FRAGMENT_SHADING_RATE dynamic state (HW pipeline-rate), so
+    // the rate MUST be set before the draws (1x1: the 2x2 coarse crown-shadow fill was an
+    // A/B that did not ship); reset after so nothing downstream inherits it.
+    VK::VRS::CmdSetPipelineRate(cmd, 1u, 1u);
 
     VkPipeline lastPipe = VK_NULL_HANDLE; VkDescriptorSet lastTex = VK_NULL_HANDLE;
     for (const TreeIndirectGroup& grp : m_Groups) {
@@ -2239,7 +3700,7 @@ void CTreeManager::BuildImpostorAtlas(const xr_vector<vkFTreeVisual*>& trees,
             Fvector up; up.set(0.f, 1.f, 0.f);
             Fmatrix view; view.build_camera_dir(eye, look, up);
             Fmatrix proj; proj.build_projection_ortho(2.0f * R, 2.0f * R, 0.05f, 4.0f * R);
-            BakePush bp{}; bp.mvp.mul(proj, view); bp.uvScale = 1.0f / 2048.0f; bp.alphaRef = 200.0f / 255.0f;
+            BakePush bp{}; bp.mvp.mul(proj, view); bp.uvScale = 1.0f / 2048.0f; bp.alphaRef = kTreeAlphaRef;
             VkViewport vpc{ float(f * kImpCell), float(s * kImpCell), float(kImpCell), float(kImpCell), 0.f, 1.f };
             VkRect2D scc{ { int(f * kImpCell), int(s * kImpCell) }, { kImpCell, kImpCell } };
             vkCmdSetViewport(cmd, 0, 1, &vpc); vkCmdSetScissor(cmd, 0, 1, &scc);
@@ -2541,35 +4002,14 @@ void CTreeManager::CreateHullResources()
         VkShaderModule dvs = g_ShaderManager->Load("tree_hull_debug.vert.spv");
         VkShaderModule dfs = g_ShaderManager->Load("tree_hull_debug.frag.spv");
         if (dvs && dfs) {
-            m_HullDebugPipe = VK::GfxPipelineBuilder(m_GfxPipelineLayout)
+            m_HullDebugPipe = FoliageRR::Build(m_FoliageRR, VK::GfxPipelineBuilder(m_GfxPipelineLayout)
                 .Vert(dvs).Frag(dfs)
                 .Binding(0, 12)
                 .Attr(0, 0, VK_FORMAT_R32G32B32_SFLOAT, 0)
                 .Cull(VK_CULL_MODE_NONE)
                 .Depth(true, false)
                 .Color(VK::SceneColor::Format()).BlendAlpha()
-                .DepthTarget(Swapchain.m_DepthFormat)
-                .Build("Trees crown-hull debug");
-        }
-
-        // Voxel-CLOUD viewmode pipeline (tree_voxel_debug.{vert,frag}) — individual colored
-        // cubes, instanced: binding 0 is the GpuTreeVoxel stream at PER-INSTANCE rate
-        // (center vec3 + packed color uint), no per-vertex attributes (corners from
-        // gl_VertexIndex). OPAQUE with depth-write — cubes are solid geometry replacing the
-        // crown visually, and blending unsorted instances would z-fight anyway.
-        VkShaderModule vvs = g_ShaderManager->Load("tree_voxel_debug.vert.spv");
-        VkShaderModule vfs = g_ShaderManager->Load("tree_voxel_debug.frag.spv");
-        if (vvs && vfs) {
-            m_VoxDebugPipe = VK::GfxPipelineBuilder(m_GfxPipelineLayout)
-                .Vert(vvs).Frag(vfs)
-                .Binding(0, (u32)sizeof(GpuTreeVoxel), VK_VERTEX_INPUT_RATE_INSTANCE)
-                .Attr(0, 0, VK_FORMAT_R32G32B32_SFLOAT, 0)    // aCenter
-                .Attr(1, 0, VK_FORMAT_R32_UINT,        12)    // aColor
-                .Cull(VK_CULL_MODE_NONE)
-                .Depth(true, true)
-                .Color(VK::SceneColor::Format())
-                .DepthTarget(Swapchain.m_DepthFormat)
-                .Build("Trees crown voxel-cloud");
+                .DepthTarget(Swapchain.m_DepthFormat), false, "Trees crown-hull debug");
         }
     }
 
@@ -2638,7 +4078,7 @@ void CTreeManager::DispatchVoxCull(VkCommandBuffer cmd, VkBuffer pageListDyn, Vk
     if (staticPT == VK_NULL_HANDLE)   staticPT   = m_VoxCullStats->GetHandle();
     const u32 slot = m_VsmSlot;
     VkBuffer rmask = VK::VSM::GetRMaskHandle();
-    const bool rmaskOn = ps_r_vsm_rmask && rmask != VK_NULL_HANDLE;
+    const bool rmaskOn = rmask != VK_NULL_HANDLE;
     if (rmask == VK_NULL_HANDLE) rmask = m_VoxCullStats->GetHandle();   // layout parity when off
     VK::DescriptorWriter(m_VoxCullSet[slot])
         .StorageBuffer(0,  m_VsmVoxIndirect->GetHandle())
@@ -2688,13 +4128,13 @@ void CTreeManager::DrawHulls(VkCommandBuffer cmd, u32 slot, bool staticPass)
         float    uvScale, alphaRef; u32 cap, pad;
         Fvector4 wind_params, wsetup_trees, wind_anim;
     } pc{};
-    pc.uvScale = 1.0f / 2048.0f; pc.alphaRef = 200.0f / 255.0f; pc.cap = kVsmTreeCap;
+    pc.uvScale = 1.0f / 2048.0f; pc.alphaRef = kTreeAlphaRef; pc.cap = kVsmTreeCap;
     if (!staticPass) {
         pc.wsetup_trees.set(ps_r_wind_tree_anim, ps_r_wind_tree_trunk, ps_r_wind_tree_bend, 0.1f);
         if (g_pGamePersistent) {
-            const Fvector3 wa = g_pGamePersistent->Environment().wind_anim;
+            const Fvector3 wa = ES().wind_anim;
             pc.wind_anim.set(wa.x, wa.y, wa.z, ps_r_wind_tree_flutter);
-            if (auto* E = g_pGamePersistent->Environment().CurrentEnv)
+            if (auto* E = ES().CurrentEnv)
                 pc.wind_params.set(E->wind_direction, E->wind_velocity, 0.0f, 0.0f);
         }
         pc.wind_params.w = ps_r_wind_tree_crown;   // flutter height gate — match the crown pass
@@ -2732,14 +4172,14 @@ void CTreeManager::DrawVoxCasters(VkCommandBuffer cmd, u32 slot, bool staticPass
         float    uvScale, alphaRef; u32 cap, pad;
         Fvector4 wind_params, wsetup_trees, wind_anim;
     } pc{};
-    pc.uvScale = 1.0f / 2048.0f; pc.alphaRef = 200.0f / 255.0f; pc.cap = kVsmTreeCap;
+    pc.uvScale = 1.0f / 2048.0f; pc.alphaRef = kTreeAlphaRef; pc.cap = kVsmTreeCap;
     pc.pad = cull ? 1u : 0u;
     if (!staticPass) {
         pc.wsetup_trees.set(ps_r_wind_tree_anim, ps_r_wind_tree_trunk, ps_r_wind_tree_bend, 0.1f);
         if (g_pGamePersistent) {
-            const Fvector3 wa = g_pGamePersistent->Environment().wind_anim;
+            const Fvector3 wa = ES().wind_anim;
             pc.wind_anim.set(wa.x, wa.y, wa.z, ps_r_wind_tree_flutter);
-            if (auto* E = g_pGamePersistent->Environment().CurrentEnv)
+            if (auto* E = ES().CurrentEnv)
                 pc.wind_params.set(E->wind_direction, E->wind_velocity, 0.0f, 0.0f);
         }
         pc.wind_params.w = ps_r_wind_tree_crown;
@@ -2767,7 +4207,7 @@ void CTreeManager::DestroyHull()
     if (m_VsmHullPipe)   { vkDestroyPipeline(dev, m_VsmHullPipe, nullptr); m_VsmHullPipe = VK_NULL_HANDLE; }
     if (m_VsmHullPipeS)  { vkDestroyPipeline(dev, m_VsmHullPipeS, nullptr); m_VsmHullPipeS = VK_NULL_HANDLE; }
     if (m_HullDebugPipe) { vkDestroyPipeline(dev, m_HullDebugPipe, nullptr); m_HullDebugPipe = VK_NULL_HANDLE; }
-    if (m_VoxDebugPipe)  { vkDestroyPipeline(dev, m_VoxDebugPipe,  nullptr); m_VoxDebugPipe  = VK_NULL_HANDLE; }
+    if (m_VoxFwdPipe)  { vkDestroyPipeline(dev, m_VoxFwdPipe,  nullptr); m_VoxFwdPipe  = VK_NULL_HANDLE; }
     if (m_HullCmdPipe)   { vkDestroyPipeline(dev, m_HullCmdPipe, nullptr); m_HullCmdPipe = VK_NULL_HANDLE; }
     if (m_HullCmdLayout) { vkDestroyPipelineLayout(dev, m_HullCmdLayout, nullptr); m_HullCmdLayout = VK_NULL_HANDLE; }
     if (m_HullCmdSetL)   { vkDestroyDescriptorSetLayout(dev, m_HullCmdSetL, nullptr); m_HullCmdSetL = VK_NULL_HANDLE; }

@@ -1,6 +1,6 @@
 #pragma once
 
-#include "../BaseMonster/base_monster.h"
+#include "../basemonster/base_monster.h"
 #include "../ai_monster_bones.h"
 #include "../controlled_actor.h"
 #include "../anim_triple.h"
@@ -26,7 +26,6 @@ public:
     virtual void Hit(SHit* pHDS);
 
     virtual void CheckSpecParams(u32 spec_params);
-    virtual bool ability_invisibility() { return true; }
     virtual bool ability_pitch_correction() { return false; }
     virtual bool ability_can_drag() { return true; }
 
@@ -39,7 +38,6 @@ public:
     //--------------------------------------------------------------------
     // Utils
     //--------------------------------------------------------------------
-    void move_actor_cam(float angle);
 
     //--------------------------------------------------------------------
     // Bones
@@ -47,7 +45,6 @@ public:
 private:
     static void BoneCallback(CBoneInstance* B);
     void vfAssignBones();
-    void LookDirection(Fvector to_dir, float bone_turn_speed);
 
     bonesManipulation Bones;
 
@@ -65,8 +62,6 @@ private:
 public:
     void start_invisible_predator();
     void stop_invisible_predator();
-
-    virtual bool in_solid_state();
 
     //--------------------------------------------------------------------
     // Vampire
@@ -151,15 +146,6 @@ public:
 
     virtual void renderable_Render(u32 context_id, IRenderable* root) override;
 
-#ifdef DEBUG
-    virtual CBaseMonster::SDebugInfo show_debug_info();
-
-#ifdef DEBUG
-    void debug_on_key(int key);
-#endif
-
-#endif
-
     //-------------------------------------------------------------------
     // Bloodsucker's    Visibility States
     //-------------------------------------------------------------------
@@ -191,11 +177,6 @@ public:
     float get_partial_visibility_radius();
     TTime get_visibility_state_change_min_delay();
 
-    void start_runaway_invisible() { m_runaway_invisible_time = Device.dwTimeGlobal; }
-    void clear_runaway_invisible() { m_runaway_invisible_time = 0; }
-
-    virtual bool can_be_seen() const { return get_visibility_state() == full_visibility; }
-    visibility_t get_visibility_state() const;
     void set_visibility_state(visibility_t new_state);
     void force_visibility_state(int state);
     void update_invisibility();

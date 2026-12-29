@@ -2,7 +2,7 @@
 
 class ENGINE_API DiscordRPC final
 {
-    HMODULE m_hDiscordDLL{};
+    void* m_hDiscordDLL{};
 
     using DiscordRichPresence = struct
     {

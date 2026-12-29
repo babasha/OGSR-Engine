@@ -1,25 +1,22 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "Actor.h"
 #include "actor_anim_defs.h"
 
-#include "hudmanager.h"
+#include "HUDManager.h"
 #include "UI.h"
-#include "weapon.h"
-#include "inventory.h"
-#include "missile.h"
-#include "level.h"
-#ifdef DEBUG
-#include "PHDebug.h"
-#endif
-#include "hit.h"
+#include "Weapon.h"
+#include "Inventory.h"
+#include "Missile.h"
+#include "Level.h"
+#include "Hit.h"
 #include "PHDestroyable.h"
 #include "Car.h"
-#include "..\Include/xrRender/KinematicsAnimated.h"
+#include "../Include/xrRender/KinematicsAnimated.h"
 #include "clsid_game.h"
 #include "ai_object_location.h"
 #include "game_cl_base.h"
-#include "../xr_3da/Motion.h"
-#include "artifact.h"
+#include "../xr_3da/motion.h"
+#include "Artifact.h"
 #include "IKLimbsController.h"
 #include "player_hud.h"
 
@@ -300,16 +297,6 @@ void CActor::g_SetSprintAnimation(u32 mstate_rl, MotionID& head, MotionID& torso
     else if (mstate_rl & mcRStrafe)
         legs = sprint.legs_rs;
 }
-
-#ifdef DEBUG
-BOOL g_ShowAnimationInfo = TRUE;
-constexpr const char* mov_state[] = {
-    "idle",
-    "walk",
-    "run",
-    "sprint",
-};
-#endif
 
 void CActor::g_SetAnimation(u32 mstate_rl)
 {
@@ -604,49 +591,6 @@ void CActor::g_SetAnimation(u32 mstate_rl)
 
         CStepManager::on_animation_start(M_legs, m_current_legs_blend);
     }
-
-#ifdef DEBUG
-    if (bDebug)
-    {
-        HUD().Font().pFontStat->OutSetI(0, 0);
-        HUD().Font().pFontStat->OutNext("[%s]", mov_state[moving_idx]);
-    }
-#endif
-
-#ifdef DEBUG
-    if ((Level().CurrentControlEntity() == this) && g_ShowAnimationInfo)
-    {
-        string128 buf;
-        strcpy(buf, "");
-        if (isActorAccelerated(mstate_rl, IsZoomAimingMode()))
-            strcat(buf, "Accel ");
-        if (mstate_rl & mcCrouch)
-            strcat(buf, "Crouch ");
-        if (mstate_rl & mcFwd)
-            strcat(buf, "Fwd ");
-        if (mstate_rl & mcBack)
-            strcat(buf, "Back ");
-        if (mstate_rl & mcLStrafe)
-            strcat(buf, "LStrafe ");
-        if (mstate_rl & mcRStrafe)
-            strcat(buf, "RStrafe ");
-        if (mstate_rl & mcJump)
-            strcat(buf, "Jump ");
-        if (mstate_rl & mcFall)
-            strcat(buf, "Fall ");
-        if (mstate_rl & mcTurn)
-            strcat(buf, "Turn ");
-        if (mstate_rl & mcLanding)
-            strcat(buf, "Landing ");
-        if (mstate_rl & mcLLookout)
-            strcat(buf, "LLookout ");
-        if (mstate_rl & mcRLookout)
-            strcat(buf, "RLookout ");
-        if (m_bJumpKeyPressed)
-            strcat(buf, "+Jumping ");
-        HUD().Font().pFontStat->OutNext("MSTATE:     [%s]", buf);
-    };
-#endif
 
     if (!m_current_torso_blend)
         return;

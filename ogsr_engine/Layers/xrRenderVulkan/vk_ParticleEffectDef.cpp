@@ -19,6 +19,7 @@
 // compiles. We never instantiate CParticleEffect/CParticleGroup here.
 
 #include "stdafx.h"
+#include <algorithm>   // std::sort -- the [VK Parts] top list
 
 // FBasicVisualH must be defined before anything transitively pulls
 // FBasicVisual.h (CRender_Vulkan.h does, via the dsgraph chain). CRender_Vulkan.h
@@ -59,6 +60,53 @@ CPEDef::CPEDef()
     m_Flags.zero();
 }
 
+// [VK Parts] (CRender_Vulkan.cpp prints it every ~5 s): what the CPU particle sim did, per
+// effect definition -- particle-steps and collision ray picks. A small open-addressed table
+// of atomics keyed by the CPEDef, because the sim runs on the TTAPI pool (r_particles_mt);
+// it is read and cleared only after the fork-join, when no worker touches it.
+namespace VK { namespace PartStats {
+namespace {
+struct Slot { std::atomic<const PS::CPEDef*> def{ nullptr }; std::atomic<u32> steps{ 0 }, rays{ 0 }; };
+constexpr u32 kSlots = 128;
+Slot s_tab[kSlots];
+Slot* SlotOf(const PS::CPEDef* d)
+{
+    const u32 h = u32((uintptr_t(d) >> 4) * 2654435761u) >> 25;
+    for (u32 i = 0; i < kSlots; ++i) {
+        Slot& s = s_tab[(h + i) & (kSlots - 1)];
+        const PS::CPEDef* cur = s.def.load(std::memory_order_acquire);
+        if (cur == d) return &s;
+        if (!cur && (s.def.compare_exchange_strong(cur, d) || cur == d)) return &s;
+    }
+    return nullptr;   // table full: the effect goes uncounted this window
+}
+}   // namespace
+void AddSteps(const PS::CPEDef* d, u32 n) { if (Slot* s = SlotOf(d)) s->steps.fetch_add(n, std::memory_order_relaxed); }
+void AddRays(const PS::CPEDef* d, u32 n)  { if (Slot* s = SlotOf(d)) s->rays.fetch_add(n, std::memory_order_relaxed); }
+// Totals of the window + the top 5 effects by (steps + rays) into `top`; clears the table.
+void Take(u64& steps, u64& rays, string512& top)
+{
+    struct Row { const PS::CPEDef* d; u32 st, ry; };
+    Row rows[kSlots]; u32 n = 0;
+    steps = rays = 0;
+    for (Slot& s : s_tab) {
+        const PS::CPEDef* d = s.def.load(std::memory_order_relaxed);
+        if (!d) continue;
+        const u32 st = s.steps.exchange(0), ry = s.rays.exchange(0);
+        s.def.store(nullptr, std::memory_order_relaxed);
+        steps += st; rays += ry;
+        if (st || ry) rows[n++] = { d, st, ry };
+    }
+    std::sort(rows, rows + n, [](const Row& a, const Row& b) { return a.st + a.ry > b.st + b.ry; });
+    top[0] = 0;
+    for (u32 i = 0; i < n && i < 5; ++i) {
+        string128 one;
+        xr_sprintf(one, "%s%s %u/%u", i ? ", " : "", rows[i].d->m_Name.c_str(), rows[i].st, rows[i].ry);
+        xr_strcat(top, one);
+    }
+}
+}}   // namespace VK::PartStats
+
 CPEDef::~CPEDef()
 {
     for (auto& it : m_EActionList)
@@ -91,16 +139,13 @@ void CPEDef::ExecuteAnimate(Particle* particles, u32 p_cnt, float dt) const
     }
 }
 
-// NOTE: the R4 implementation removes particles on dfCollisionDel via
-// owner->m_HandleEffect. We deliberately do not pull in the R4 CParticleEffect
-// type here, so the collision-delete branch is skipped (these effects are very
-// rare in STALKER). Bounce/friction collision is preserved.
-void CPEDef::ExecuteCollision(PAPI::Particle* particles, u32 p_cnt, float dt, CParticleEffect* /*owner*/) const
+// A removed particle's place is taken by the last one, which this walk has already done.
+void CPEDef::ExecuteCollision(PAPI::Particle* particles, u32& p_cnt, float dt, int effect) const
 {
     if (!g_pGameLevel)
         return;
 
-    pVector pt{}, n{};
+    pVector n{};
     for (int i = p_cnt - 1; i >= 0; i--)
     {
         Particle& m = particles[i];
@@ -119,9 +164,16 @@ void CPEDef::ExecuteCollision(PAPI::Particle* particles, u32 p_cnt, float dt, CP
 
                 collide::rq_result RQ;
                 const collide::rq_target RT = m_Flags.is(dfCollisionDyn) ? collide::rqtBoth : collide::rqtStatic;
+                VK::PartStats::AddRays(this, 1);
                 if (g_pGameLevel->ObjectSpace.RayPick(m.posB, dir, dist, RT, RQ, nullptr))
                 {
-                    pt.mad(m.posB, dir, RQ.range);
+                    if (m_Flags.is(dfCollisionDel))
+                    {
+                        ParticleManager()->RemoveParticle(effect, u32(i));
+                        --p_cnt;
+                        break;
+                    }
+
                     if (RQ.O)
                     {
                         n.set(0.f, 1.f, 0.f);
@@ -134,12 +186,6 @@ void CPEDef::ExecuteCollision(PAPI::Particle* particles, u32 p_cnt, float dt, CP
                     }
 
                     pick_cnt++;
-
-                    if (m_Flags.is(dfCollisionDel))
-                    {
-                        // collision-delete unsupported on the Vulkan path (no owner handle).
-                        break;
-                    }
 
                     const float nmag = m.vel * n;
                     pVector vn(n * nmag);

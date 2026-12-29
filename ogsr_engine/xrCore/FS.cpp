@@ -3,51 +3,6 @@
 #include "fs_internal.h"
 #include "trivial_encryptor.h"
 
-#ifdef DEBUG
-XRCORE_API u32 g_file_mapped_memory = 0;
-u32 g_file_mapped_count = 0;
-typedef xr_map<u32, std::pair<u32, shared_str>> FILE_MAPPINGS;
-FILE_MAPPINGS g_file_mappings;
-static std::mutex g_file_mappings_Mutex;
-
-void register_file_mapping(void* address, const u32& size, LPCSTR file_name)
-{
-    std::scoped_lock<decltype(g_file_mappings_Mutex)> lock(g_file_mappings_Mutex);
-
-    FILE_MAPPINGS::const_iterator I = g_file_mappings.find(*(u32*)&address);
-    VERIFY(I == g_file_mappings.end());
-    g_file_mappings.insert(std::make_pair(*(u32*)&address, std::make_pair(size, shared_str(file_name))));
-
-    g_file_mapped_memory += size;
-    ++g_file_mapped_count;
-}
-
-void unregister_file_mapping(void* address, const u32& size)
-{
-    std::scoped_lock<decltype(g_file_mappings_Mutex)> lock(g_file_mappings_Mutex);
-
-    FILE_MAPPINGS::iterator I = g_file_mappings.find(*(u32*)&address);
-    VERIFY(I != g_file_mappings.end());
-    //	VERIFY2							((*I).second.first == size,make_string("file mapping sizes are different: %d -> %d",(*I).second.first,size));
-    g_file_mapped_memory -= (*I).second.first;
-    --g_file_mapped_count;
-
-    g_file_mappings.erase(I);
-}
-
-XRCORE_API void dump_file_mappings()
-{
-    std::scoped_lock<decltype(g_file_mappings_Mutex)> lock(g_file_mappings_Mutex);
-
-    Msg("* active file mappings (%d):", g_file_mappings.size());
-
-    FILE_MAPPINGS::const_iterator I = g_file_mappings.begin();
-    FILE_MAPPINGS::const_iterator E = g_file_mappings.end();
-    for (; I != E; ++I)
-        Msg("* [0x%08x][%d][%s]", (*I).first, (*I).second.first, (*I).second.second.c_str());
-}
-#endif // DEBUG
-
 //////////////////////////////////////////////////////////////////////
 // Tools
 //////////////////////////////////////////////////////////////////////
@@ -59,7 +14,9 @@ void VerifyPath(const std::string_view path) //Проверяет путь до 
     const auto foldersPath = (lastSepPos != std::string_view::npos) ? path.substr(0, lastSepPos) : path;
     std::error_code e;
     namespace stdfs = std::filesystem;
-    stdfs::create_directories(stdfs::path(foldersPath.begin(), foldersPath.end()), e);
+    std::string posixFolders(foldersPath); // engine paths use '\'; on POSIX that would become ONE directory named "a\b"
+    std::replace(posixFolders.begin(), posixFolders.end(), '\\', '/');
+    stdfs::create_directories(stdfs::path(posixFolders), e);
     (void)e;
 }
 
@@ -76,7 +33,11 @@ void CMemoryWriter::w(const void* ptr, size_t count)
     {
         // reallocate
         if (mem_size == 0)
-            mem_size = 1024 * 1024;
+            // Was 1 MB on the FIRST write. Every CPEDef keeps a CMemoryWriter (m_Actions) for a few hundred bytes of compiled
+            // actions and every CXml one more: 1923 particle effects x 1 MB = 1.9 GB of commit charge for ~nothing (found on the
+            // Switch, whose pool is committed in full; on PC it is pagefile/commit charge, not resident). The buffer still
+            // doubles, so large writers pay a few extra reallocs once.
+            mem_size = 4 * 1024;
         while (mem_size <= (position + count))
             mem_size *= 2;
         if (0 == data)
@@ -123,13 +84,6 @@ void IWriter::close_chunk()
     w_u32(pos - chunk_pos.top() - 4);
     seek(pos);
     chunk_pos.pop();
-}
-
-size_t IWriter::chunk_size() // returns size of currently opened chunk, 0 otherwise
-{
-    if (chunk_pos.empty())
-        return 0;
-    return tell() - chunk_pos.top() - 4;
 }
 
 void IWriter::w_compressed(void* ptr, size_t count, const bool encrypt, const bool is_ww)
@@ -281,15 +235,6 @@ void IReader::r(void* p, size_t cnt)
     R_ASSERT(Pos + cnt <= Size);
     CopyMemory(p, pointer(), cnt);
     advance(cnt);
-#ifdef DEBUG
-    BOOL bShow = FALSE;
-    if (smart_cast<CVirtualFileReader*>(this))
-        bShow = TRUE;
-    if (bShow)
-    {
-        FS.dwOpenCounter++;
-    }
-#endif
 };
 
 constexpr bool is_term(const char a) { return a == '\r' || a == '\n'; }
@@ -335,11 +280,11 @@ void IReader::r_stringZ(char* dest, size_t tgt_sz)
 
     size_t sz = 0;
 
-    while ((src[Pos] != 0) && (!eof()))
+    while (!eof() && src[Pos] != 0)
     {
         sz++;
 
-        ASSERT_FMT(sz < (tgt_sz - 1), "!![%s] Dest string less than needed for: [%s]", __FUNCTION__, src);
+        ASSERT_FMT(sz < tgt_sz, "!![%s] Destination too small", __FUNCTION__);
 
         *dest++ = src[Pos++];
     }
@@ -355,7 +300,7 @@ void IReader::r_stringZ(shared_str& dest)
     char* src = (char*)(data + Pos);
 
     size_t size = 0;
-    while ((src[size] != 0) && (!eof()))
+    while (!eof() && src[size] != 0)
     {
         size++;
         Pos++;
@@ -376,7 +321,7 @@ void IReader::r_stringZ(xr_string& dest)
     char* src = (char*)(data + Pos);
 
     size_t size = 0;
-    while ((src[size] != 0) && (!eof()))
+    while (!eof() && src[size] != 0)
     {
         size++;
         Pos++;
@@ -393,10 +338,11 @@ void IReader::r_stringZ(xr_string& dest)
 void IReader::skip_stringZ()
 {
     char* src = (char*)data;
-    while ((src[Pos] != 0) && (!eof()))
+    while (!eof() && src[Pos] != 0)
         Pos++;
 
-    Pos++;
+    if (!eof())
+        Pos++;
 };
 
 //---------------------------------------------------
@@ -407,10 +353,6 @@ CTempReader::~CTempReader() { xr_free(data); };
 // pack stream
 CPackReader::~CPackReader()
 {
-#ifdef DEBUG
-    unregister_file_mapping(base_address, Size);
-#endif // DEBUG
-
     UnmapViewOfFile(base_address);
 };
 //---------------------------------------------------
@@ -435,18 +377,10 @@ CVirtualFileReader::CVirtualFileReader(const char* cFileName)
 
     data = (char*)MapViewOfFile(hSrcMap, FILE_MAP_READ, 0, 0, 0);
     R_ASSERT3(!Size || data, cFileName, Debug.error2string(GetLastError()));
-
-#ifdef DEBUG
-    register_file_mapping(data, Size, cFileName);
-#endif // DEBUG
 }
 
 CVirtualFileReader::~CVirtualFileReader()
 {
-#ifdef DEBUG
-    unregister_file_mapping(data, Size);
-#endif // DEBUG
-
     UnmapViewOfFile((void*)data);
     CloseHandle(hSrcMap);
     CloseHandle(hSrcFile);

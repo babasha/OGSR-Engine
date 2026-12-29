@@ -1,6 +1,6 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 
-#include "customoutfit.h"
+#include "CustomOutfit.h"
 #include "PhysicsShell.h"
 #include "inventory_space.h"
 #include "Inventory.h"
@@ -8,13 +8,12 @@
 #include "game_cl_base.h"
 #include "Level.h"
 #include "BoneProtections.h"
-#include "..\Include/xrRender/Kinematics.h"
+#include "../Include/xrRender/Kinematics.h"
 #include "../Include/xrRender/RenderVisual.h"
 #include "UIGameSP.h"
-#include "HudManager.h"
-#include "ui/UIInventoryWnd.h"
+#include "HUDManager.h"
 #include "player_hud.h"
-#include "xrserver_objects_alife_items.h"
+#include "xrServer_Objects_ALife_Items.h"
 
 CCustomOutfit::CCustomOutfit()
 {
@@ -117,7 +116,7 @@ float CCustomOutfit::HitThruArmour(float hit_power, s16 element, float AP)
     return NewHitPower;
 };
 
-#include "torch.h"
+#include "Torch.h"
 
 void CCustomOutfit::OnMoveToSlot()
 {
@@ -141,7 +140,7 @@ void CCustomOutfit::OnMoveToSlot()
             else
                 g_player_hud->load_default();
 
-            smart_cast<CUIGameSP*>(HUD().GetUI()->UIGame())->InventoryMenu->UpdateOutfit();
+            pActor->inventory().TrimBeltToOutfit();
         }
     }
 }
@@ -169,7 +168,7 @@ void CCustomOutfit::OnDropOrMoveToRuck()
 
             g_player_hud->load_default();
 
-            smart_cast<CUIGameSP*>(HUD().GetUI()->UIGame())->InventoryMenu->UpdateOutfit();
+            pActor->inventory().TrimBeltToOutfit();
         }
     }
 }

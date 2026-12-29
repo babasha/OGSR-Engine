@@ -7,7 +7,7 @@
 #include "Weapon.h"
 #include "WeaponShotgun.h"
 #include "Explosive.h"
-#include "..\Include/xrRender/Kinematics.h"
+#include "../Include/xrRender/Kinematics.h"
 
 rnd_motion::rnd_motion() {}
 
@@ -26,10 +26,6 @@ rnd_motion* rnd_motion::setup(IKinematicsAnimated* k, const char* s)
         {
             motions.push_back(m);
         }
-#ifdef DEBUG
-        else
-            Msg("death_anims: motion: %s not found!", n);
-#endif
     }
     return this;
 }
@@ -60,23 +56,12 @@ type_motion* type_motion::setup(IKinematicsAnimated* k, CInifile* ini, const cha
 
         R_ASSERT(xr_strlen(line) < 1023);
         const int num = _GetItemCount(line, '/');
-#ifdef DEBUG
-        Msg("death anims: load: no setings in section %s for %s", section, type);
-#endif
         for (int i = 0; num > i; ++i)
         {
             string1024 sdir_anim;
             set_motion(k, u16(i), _GetItem(line, i, sdir_anim, '/'));
-#ifdef DEBUG
-            Msg("death anims: load: loaded %s from section %s for %s", sdir_anim, section, type);
-#endif
         }
     }
-#ifdef DEBUG
-    else
-        Msg("death anims: load: no setings in section %s for %s", section, type);
-
-#endif
     return this;
 }
 

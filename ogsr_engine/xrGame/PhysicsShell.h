@@ -24,13 +24,6 @@ typedef u32 CLClassBits;
 typedef u32 CLBits;
 typedef u32 CGID;
 
-/*enum motion_history_state
-{
-    mh_clear = 0,
-    mh_unspecified,
-    mh_not_clear,
-};*/
-
 struct physicsBone
 {
     CPhysicsJoint* joint;
@@ -252,9 +245,6 @@ protected:
     IKinematics* m_pKinematics;
 
 public:
-#ifdef DEBUG
-    CPhysicsShellHolder* dbg_obj;
-#endif
     bool bCopMode{};
 
 public:

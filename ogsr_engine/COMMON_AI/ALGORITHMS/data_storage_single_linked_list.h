@@ -11,7 +11,7 @@
 template <bool sorted = false>
 struct CDataStorageSingleLinkedList
 {
-    template <template <typename _T> class T1>
+    template <template <typename> class T1>
     struct SingleLinkedList
     {
         template <typename T2>
@@ -23,11 +23,11 @@ struct CDataStorageSingleLinkedList
         };
     };
 
-    template <typename _data_storage, template <typename _T> class _vertex = CEmptyClassTemplate>
-    class CDataStorage : public _data_storage::template CDataStorage<typename SingleLinkedList<_vertex>::__vertex>
+    template <typename _data_storage, template <typename> class _vertex = CEmptyClassTemplate>
+    class CDataStorage : public _data_storage::template CDataStorage<SingleLinkedList<_vertex>::template __vertex>
     {
     public:
-        typedef typename _data_storage::template CDataStorage<typename SingleLinkedList<_vertex>::__vertex> inherited;
+        typedef typename _data_storage::template CDataStorage<SingleLinkedList<_vertex>::template __vertex> inherited;
         typedef typename inherited::CGraphVertex CGraphVertex;
         typedef typename CGraphVertex::_dist_type _dist_type;
         typedef typename CGraphVertex::_index_type _index_type;

@@ -45,4 +45,17 @@ public:
     void SetLuminosity(float Pos);
     void SetActorVisibility(u16 who_id, float value);
     void ResetVisibility();
+
+    // Read side for the RmlUi HUD (ui_rml_hud.cpp): the stance, and each bar as 0..1.
+    EState GetState() const { return m_curren_state; }
+    float PowerFrac() { return Frac(m_power_progress); }
+    float NoiseFrac() { return Frac(m_noise_progress); }
+    float LuminosityFrac() { return Frac(m_luminosity_progress); }
+
+private:
+    static float Frac(CUIProgressBar& p)
+    {
+        const float len = p.GetRange_max() - p.GetRange_min();
+        return len > 0.f ? clampr((p.GetProgressPos() - p.GetRange_min()) / len, 0.f, 1.f) : 0.f;
+    }
 };

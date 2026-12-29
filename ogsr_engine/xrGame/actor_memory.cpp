@@ -6,11 +6,11 @@
 //	Description : actor memory
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "actor_memory.h"
-#include "actor.h"
-#include "../xr_3da/camerabase.h"
-#include "gamepersistent.h"
+#include "Actor.h"
+#include "../xr_3da/CameraBase.h"
+#include "GamePersistent.h"
 
 CActorMemory::CActorMemory(CActor* actor) : inherited(actor, 100), m_actor(actor) { VERIFY(m_actor); }
 

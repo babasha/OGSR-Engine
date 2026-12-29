@@ -195,6 +195,42 @@ namespace luabind { namespace detail {
             return detail::ref(L);
         }
 
+        // ⭐OGSR, 04-10-2026: a copy of a metatable WITHOUT __gc.
+        //
+        // 📏Every C++ object handed to Lua gets a fresh userdata, and with the
+        // shared instance metatable every one of them carries a finalizer --
+        // even a non-owning pointer wrapper, whose finalizer does nothing at
+        // all (no ownership, no references; see object_rep::~object_rep).
+        // LuaJIT still has to treat each as finalizable: separate it in the
+        // INDIVISIBLE atomic phase, mark it back to life, call the finalizer
+        // one at a time, sweep it a cycle later. On Cordon at 60 fps that is
+        // ~55k objects every ~3 s (game_object alone 33k) and 12-14 ms of the
+        // atomic phase on the PC, 25+ on the Switch, once a cycle.
+        // Without __gc such a userdata is ordinary garbage, freed by the sweep.
+        //
+        // The copy shares the very same closures (the operator dispatchers
+        // too), so __eq between a wrapper on either table still works: LuaJIT
+        // compares the two metamethods for identity.
+        int create_nogc_copy(lua_State* L, int src_ref)
+        {
+            lua_newtable(L);                    // dst
+            detail::getref(L, src_ref);         // dst src
+            lua_pushnil(L);
+            while (lua_next(L, -2))             // dst src key value
+            {
+                if (lua_type(L, -2) == LUA_TSTRING && strcmp(lua_tostring(L, -2), "__gc") == 0)
+                {
+                    lua_pop(L, 1);
+                    continue;
+                }
+                lua_pushvalue(L, -2);           // dst src key value key
+                lua_insert(L, -2);              // dst src key key value
+                lua_rawset(L, -5);              // dst src key
+            }
+            lua_pop(L, 1);                      // dst
+            return detail::ref(L);
+        }
+
     } // namespace unnamed
 
     class class_rep;
@@ -205,34 +241,16 @@ namespace luabind { namespace detail {
         , m_lua_instance_metatable(create_lua_instance_metatable(L))
         , m_lua_class_metatable(create_lua_class_metatable(L))
         , m_lua_function_metatable(create_lua_function_metatable(L))
+        , m_cpp_instance_nogc_metatable(create_nogc_copy(L, m_cpp_instance_metatable))
     {
     }
 
     class_registry* class_registry::get_registry(lua_State* L)
     {
-
-#ifdef LUABIND_NOT_THREADSAFE
-
-        // if we don't have to be thread safe, we can keep a
-        // chache of the class_registry pointer without the
-        // need of a mutex
-        static lua_State* cache_key = 0;
-        static class_registry* registry_cache = 0;
-        if (cache_key == L) return registry_cache;
-
-#endif
-
         lua_pushstring(L, "__luabind_classes");
         lua_gettable(L, LUA_REGISTRYINDEX);
         class_registry* p = static_cast<class_registry*>(lua_touserdata(L, -1));
         lua_pop(L, 1);
-
-#ifdef LUABIND_NOT_THREADSAFE
-
-        cache_key = L;
-        registry_cache = p;
-
-#endif
 
         return p;
     }

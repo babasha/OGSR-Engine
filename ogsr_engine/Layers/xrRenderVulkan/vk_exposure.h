@@ -55,4 +55,11 @@ inline float ExpMin()  { return ps_r_expo_min; }
 inline float ExpMax()  { return ps_r_expo_max; }
 inline float ExpComp() { return ps_r_expo * (ColorSpace::Active() ? kLinearExposureScale : 1.0f); }
 
+// The smoothed exposure the tonemap composite APPLIES this frame (metered by
+// r_expo_meter, eased over r_exp_adapt, ExpComp folded in). Defined in
+// vk_pass_tonemap.cpp. Returns 0 until the first readback is valid — a caller
+// must then fall back to its own instantaneous estimate, exactly like the
+// composite shader does when its p5.x is 0.
+float Smoothed();
+
 }}  // namespace VK::Exposure

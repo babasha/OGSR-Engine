@@ -1,8 +1,8 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "controller_animation.h"
 #include "controller.h"
 #include "../../../detail_path_manager.h"
-#include "../../../level.h"
+#include "../../../Level.h"
 #include "../control_direction_base.h"
 #include "../control_path_builder_base.h"
 #include "controller_direction.h"
@@ -81,18 +81,6 @@ void CControllerAnimation::update_frame()
 {
     inherited::update_frame();
     return;
-
-    // if (m_controller->m_mental_state == CController::eStateIdle) {
-    //	inherited::update_frame();
-    //	return;
-    // }
-    //
-    // if (is_moving()) set_path_direction();
-    //
-    // select_legs_animation	();
-    // select_torso_animation	();
-    //
-    // select_velocity			();
 }
 
 void CControllerAnimation::load()
@@ -164,45 +152,6 @@ void CControllerAnimation::add_path_rotation(ELegsActionType action, float angle
     {
         map_it->second.push_back(rot);
     }
-}
-
-void CControllerAnimation::select_velocity()
-{
-    if (m_current_legs_action == eLegsTypeRun)
-    {
-        // if we are moving, get yaw from path
-        float cur_yaw, target_yaw;
-        m_man->direction().get_heading(cur_yaw, target_yaw);
-        SPathRotations path_rot = get_path_rotation(cur_yaw);
-        if ((path_rot.legs_motion == eLegsBackRun) || (path_rot.legs_motion == eLegsRunBkwdLeft) || (path_rot.legs_motion == eLegsRunBkwdRight))
-        {
-            m_man->path_builder().set_desirable_speed(2.f);
-        }
-        else
-        {
-            m_man->path_builder().set_desirable_speed(4.f);
-        }
-    }
-    else if (m_current_legs_action == eLegsTypeStealMotion)
-        m_man->path_builder().set_desirable_speed(1.1f);
-    else
-        m_man->path_builder().set_desirable_speed(0.f);
-}
-
-// set body direction using path_direction
-// and according to point it has to look at
-void CControllerAnimation::set_path_direction()
-{
-    float cur_yaw = Fvector().sub(m_controller->custom_dir().get_head_look_point(), m_object->Position()).getH();
-    cur_yaw = angle_normalize(-cur_yaw);
-
-    float target_yaw = m_man->path_builder().detail().direction().getH();
-    target_yaw = angle_normalize(-target_yaw);
-
-    SPathRotations path_rot = get_path_rotation(cur_yaw);
-
-    m_object->dir().set_heading(angle_normalize(target_yaw + path_rot.angle));
-    m_object->dir().set_heading_speed(PI);
 }
 
 void CControllerAnimation::select_torso_animation()
@@ -319,54 +268,6 @@ bool CControllerAnimation::is_moving()
         return false;
 
     return true;
-}
-
-// if we gonna build path in direction opposite which we look
-// then set negative speed
-void CControllerAnimation::set_path_params()
-{
-    bool moving_action = ((m_current_legs_action & eLegsTypeStealMotion) == eLegsTypeStealMotion) || ((m_current_legs_action & eLegsTypeWalk) == eLegsTypeWalk) ||
-        ((m_current_legs_action & eLegsTypeRun) == eLegsTypeRun);
-
-    if (moving_action)
-    {
-        u32 vel_mask = 0;
-        u32 des_mask = 0;
-
-        bool looking_fwd = true;
-
-        Fvector target_pos = m_object->path().get_target_set();
-        Fvector dir = Fvector().sub(target_pos, m_object->Position());
-        if (!fis_zero(dir.square_magnitude()))
-        {
-            float target_yaw = dir.getH();
-            target_yaw = angle_normalize(-target_yaw);
-            float cur_yaw = m_man->direction().get_heading_current();
-
-            if (angle_difference(target_yaw, cur_yaw) > PI_DIV_2)
-                looking_fwd = false;
-        }
-
-        if (looking_fwd)
-        {
-            vel_mask = MonsterMovement::eControllerVelocityParamsMoveFwd;
-            des_mask = MonsterMovement::eControllerVelocityParameterMoveFwd;
-        }
-        else
-        {
-            vel_mask = MonsterMovement::eControllerVelocityParamsMoveBkwd;
-            des_mask = MonsterMovement::eControllerVelocityParameterMoveBkwd;
-        }
-
-        m_object->path().set_velocity_mask(vel_mask);
-        m_object->path().set_desirable_mask(des_mask);
-
-        m_object->path().enable_path();
-    }
-    else
-    {
-        m_object->path().disable_path();
-    }
 }
 
 void CControllerAnimation::on_switch_controller()

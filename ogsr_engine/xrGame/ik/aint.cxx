@@ -143,8 +143,6 @@ float AngleInt::Distance(float v) const
     return (_abs(t1) < _abs(t2)) ? t1 : t2;
 }
 
-int AngleInt::OldIsSupersetOf(const AngleInt& a, float eps) const { return InRange(a.Low(), eps) && InRange(a.High(), eps) && InRange(a.Mid(), eps); }
-
 int AngleInt::IsSupersetOf(const AngleInt& a, float eps) const
 {
     if (low < high)
@@ -376,14 +374,6 @@ float AngleIntList::Distance(float a) const
     return dist;
 }
 
-int AngleIntList::NumIntervals() const
-{
-    int count = 0;
-    for (AngleIntListNode* t = head; t; t = t->next, count++)
-        ;
-    return count;
-}
-
 AngleInt* AngleIntList::Largest() const
 {
     if (!head)
@@ -472,14 +462,6 @@ int AngleIntIterator::Next(float& a)
 
 static void aint_intersect_aux(const AngleInt& a, const AngleInt& b, AngleIntList& c)
 {
-#if 0
-    // Degenerate cases of null intersection at 0/2pi boundary
-    if (iszero(a.Low()) && istwopi(b.High()) && a.High() < b.Low())
-	return;
-    if (iszero(b.Low()) && istwopi(a.High()) && b.High() < a.Low())
-	return;
-#endif
-
     const float eps = AINT_EPSILON;
 
     int in1 = a.InRange(b.Low() + 2 * eps, eps);

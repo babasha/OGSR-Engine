@@ -1,25 +1,25 @@
-#include "stdafx.h"
+#include "StdAfx.h"
+#include "xr_platform_seh.h"
 #include "MainMenu.h"
-#include "UI/UIDialogWnd.h"
+#include "ui/UIDialogWnd.h"
 #include "ui/UIMessageBoxEx.h"
-#include "..\xr_3da\XR_IOConsole.h"
-#include "..\xr_3da\igame_level.h"
-#include "..\xr_3da\cameramanager.h"
-#include "xr_Level_controller.h"
-#include "ui\UITextureMaster.h"
-#include "ui\UIXmlInit.h"
-#include <dinput.h>
-#include "ui\UIBtnHint.h"
+#include "../xr_3da/XR_IOConsole.h"
+#include "../xr_3da/IGame_Level.h"
+#include "../xr_3da/CameraManager.h"
+#include "xr_level_controller.h"
+#include "ui/UITextureMaster.h"
+#include "ui/UIXmlInit.h"
+#include "xr_platform_keys.h"
+#include "ui/UIBtnHint.h"
 #include "UICursor.h"
 #include "string_table.h"
-#include "..\xr_3da\DiscordRPC.hpp"
+#include "../xr_3da/DiscordRPC.hpp"
 #include "object_broker.h"
 #include "script_engine.h"
 #include "ai_space.h"
+#include "ui_rml.h"
 
 string128 ErrMsgBoxTemplate[] = {"message_box_session_full", "msg_box_error_loading"};
-
-extern bool b_shniaganeed_pp;
 
 CMainMenu* MainMenu() { return (CMainMenu*)g_pGamePersistent->m_pMainMenu; };
 //----------------------------------------------------------------------------------
@@ -128,21 +128,29 @@ void CMainMenu::Activate(bool bActivate)
 
     if (bActivate)
     {
-        b_shniaganeed_pp = true;
         Device.Pause(TRUE, FALSE, TRUE, "mm_activate1");
         m_Flags.set(flActive | flNeedChangeCapture, TRUE);
 
+        // ⭐The menu, and now the only one. Until 18-08 this branched on the
+        // ui_new_menu gate and fell back to the mod's Lua screen (clsid
+        // MAIN_MNU); the port has replaced it everywhere, so the branch, the
+        // gate and CUIMMShniaga went with it. See ui_rml_menu.cpp.
+        //
+        // ⚠A start dialog can still EXIST here -- m_startDialog outlives a
+        // deactivation, because DestroyInternal only frees it while the menu is
+        // inactive (GamePersistent::OnFrame). Anything the mod raised through
+        // CMainMenu (a message box, say) must go before the screen comes up, or
+        // it is left underneath it, reacting to the same clicks.
+        if (!UIRml::MenuOpen())
         {
-            DLL_Pure* dlg = NEW_INSTANCE(TEXT2CLSID("MAIN_MNU"));
-            if (!dlg)
-            {
-                m_Flags.set(flActive | flNeedChangeCapture, FALSE);
-                return;
-            }
-            xr_delete(m_startDialog);
-            m_startDialog = smart_cast<CUIDialogWnd*>(dlg);
-            VERIFY(m_startDialog);
+            // ⚠Init's one silent refusal is "no UIRender" -- the headless case.
+            // There is nothing to fall back to any more, so refuse to activate
+            // rather than sit on an empty screen that eats input.
+            Msg("! [rml] the menu would not start -- staying out of it");
+            m_Flags.set(flActive | flNeedChangeCapture, FALSE);
+            return;
         }
+        xr_delete(m_startDialog);
 
         m_Flags.set(flRestoreConsole, Console->bVisible);
 
@@ -159,8 +167,13 @@ void CMainMenu::Activate(bool bActivate)
 
         bShowPauseString = FALSE;
 
-        m_startDialog->m_bWorkInPause = true;
-        StartStopMenu(m_startDialog, true);
+        // ⚠Guarded: with the RmlUi menu up there is no start dialog at all, and
+        // StartStopMenu on a null one is the whole cost of that.
+        if (m_startDialog)
+        {
+            m_startDialog->m_bWorkInPause = true;
+            StartStopMenu(m_startDialog, true);
+        }
 
         if (g_pGameLevel)
         {
@@ -198,7 +211,9 @@ void CMainMenu::Activate(bool bActivate)
             Console->Show();
         }
 
-        StartStopMenu(m_startDialog, true);
+        UIRml::MenuClose(); // no-op when it was never up
+        if (m_startDialog)
+            StartStopMenu(m_startDialog, true);
         CleanInternals();
 
         if (g_pGameLevel)
@@ -206,7 +221,9 @@ void CMainMenu::Activate(bool bActivate)
             Device.seqFrame.Add(g_pGameLevel);
             Device.seqRender.Add(g_pGameLevel);
         };
-        if (m_Flags.test(flRestoreConsole))
+        // Not when the menu closes on a save/new game being started: the console the start-up menu was raised over stayed
+        // up for the frames until KERNEL:start ran (seen on every load from the menu, PC and Switch).
+        if (m_Flags.test(flRestoreConsole) && !Engine.Event.Peek("KERNEL:start"))
             Console->Show();
 
         if (!m_Flags.test(flRestorePause))
@@ -260,9 +277,16 @@ void CMainMenu::IR_OnMouseHold(int btn)
     IR_OnKeyboardHold(mouse_button_2_key[btn]);
 };
 
+// ⚠Deltas, not a position, despite the parameter names -- CUIDialogWnd's own
+// override spells it "int dx, int dy" and feeds them to the engine cursor. The
+// RmlUi menu accumulates its own for the same reason the in-game documents do:
+// with no legacy dialog up, nothing is driving GetUICursor().
 void CMainMenu::IR_OnMouseMove(int x, int y)
 {
     if (!IsActive())
+        return;
+
+    if (UIRml::MenuOnMouseDelta(x, y))
         return;
 
     if (MainInputReceiver())
@@ -287,6 +311,13 @@ void CMainMenu::IR_OnKeyboardPress(int dik)
         return;
     }
 
+    // ⚠After the console and the screenshot key, deliberately: while a document
+    // is up the RmlUi menu answers "mine" to every key, and hooking it first
+    // would take the console away -- which is the only road back when the new
+    // menu itself is the thing that is broken.
+    if (UIRml::MenuOnKey(dik, true))
+        return;
+
     if (MainInputReceiver())
         MainInputReceiver()->IR_OnKeyboardPress(dik);
 };
@@ -294,6 +325,11 @@ void CMainMenu::IR_OnKeyboardPress(int dik)
 void CMainMenu::IR_OnKeyboardRelease(int dik)
 {
     if (!IsActive())
+        return;
+
+    // ⭐The release half matters as much as the press: RmlUi only raises Click
+    // when the same element is under the pointer at both ends.
+    if (UIRml::MenuOnKey(dik, false))
         return;
 
     if (MainInputReceiver())
@@ -314,13 +350,51 @@ void CMainMenu::IR_OnMouseWheel(int direction)
     if (!IsActive())
         return;
 
+    if (UIRml::MenuOnWheel(direction))
+        return;
+
     if (MainInputReceiver())
         MainInputReceiver()->IR_OnMouseWheel(direction);
 }
 
-bool CMainMenu::OnRenderPPUI_query() { return IsActive() && !m_Flags.test(flGameSaveScreenshot) && b_shniaganeed_pp; }
+// ⚠The `b_shniaganeed_pp` term went with CUIMMShniaga (18-08): the only thing
+// that ever cleared it was SetVisibleMagnifier, a Lua method on that widget, so
+// with the widget gone the flag was a constant true and the term meant nothing.
+bool CMainMenu::OnRenderPPUI_query() { return IsActive() && !m_Flags.test(flGameSaveScreenshot); }
 
 extern void draw_wnds_rects();
+
+// The catch(...) below was written for LuaJIT's raw errors -- but xrGame is
+// built WITHOUT /EH, so it swallows access violations just as quietly, and an
+// AV here reads as "threw [non-std, lua top: <no lua error on stack>]" with no
+// stack and no dump while the menu keeps drawing every frame. Take the fault
+// where it happens instead: inside __except the faulting stack is still
+// standing. Same shape as CPHWorld::FrameStepGuarded, and for the same reason.
+static LONG mm_render_fault_filter(_EXCEPTION_POINTERS* ep)
+{
+    static u32 s_faults = 0;
+    const u32 n = ++s_faults;
+    if (n <= 2)   // two traces is enough to see whether it is always the same site
+        LogStackTrace("!![CMainMenu] menu render faulted -- stack trace:\n", ep, false);
+    else if ((n & (n - 1)) == 0)
+        Msg("!![CMainMenu] menu render faulted, code 0x%08x (total %u)", ep->ExceptionRecord->ExceptionCode, n);
+    return EXCEPTION_EXECUTE_HANDLER;
+}
+
+void CMainMenu::OnRenderGuarded()
+{
+    XR_SEH_TRY
+    {
+        OnRenderBody();
+    }
+    XR_SEH_EXCEPT(mm_render_fault_filter(GetExceptionInformation()))
+    {
+        // This frame's menu is gone. Nothing unwinds out of a structured fault,
+        // so anything that must be reconciled belongs at the top of the next
+        // frame, not here.
+    }
+}
+
 void CMainMenu::OnRender()
 {
     if (m_Flags.test(flGameSaveScreenshot))
@@ -333,17 +407,9 @@ void CMainMenu::OnRender()
     // boundary instead: log the actual error text and finish it like pcall would.
     try
     {
-        //   if (g_pGameLevel)
-        Render->Calculate();
-
-        Render->Render();
-        //   if (!OnRenderPPUI_query())
-        {
-            DoRenderDialogs();
-            UI()->RenderFont();
-            draw_wnds_rects();
-        }
+        OnRenderGuarded();
     }
+
     catch (const std::exception& e)
     {
         static u32 s_throws = 0;
@@ -364,45 +430,30 @@ void CMainMenu::OnRender()
     }
 }
 
+
+void CMainMenu::OnRenderBody()
+{
+    Render->Calculate();
+    Render->Render();
+
+    DoRenderDialogs();
+    UI()->RenderFont();
+    draw_wnds_rects();
+
+    // ⭐LAST, and this order is not a preference. RenderFont is what actually
+    // puts the legacy UI's pixels down, so anything drawn before it ends up
+    // underneath -- the in-game panel spent its first day hidden behind the
+    // minimap for exactly this reason, with a comment next to the call claiming
+    // the opposite.
+    UIRml::MenuRender();
+}
+
 void CMainMenu::OnRenderPPUI_main()
 {
-/*
-    if (!IsActive())
-        return;
-
-    if (m_Flags.test(flGameSaveScreenshot))
-        return;
-
-    UI()->pp_start();
-
-    if (OnRenderPPUI_query())
-    {
-        DoRenderDialogs();
-        UI()->RenderFont();
-    }
-
-    UI()->pp_stop();
-*/
 }
 
 void CMainMenu::OnRenderPPUI_PP()
 {
-/*
-    if (!IsActive())
-        return;
-
-    if (m_Flags.test(flGameSaveScreenshot))
-        return;
-
-    UI()->pp_start();
-
-    xr_vector<CUIWindow*>::iterator it = m_pp_draw_wnds.begin();
-    for (; it != m_pp_draw_wnds.end(); ++it)
-    {
-        (*it)->Draw();
-    }
-    UI()->pp_stop();
-*/
 }
 
 void CMainMenu::StartStopMenu(CUIDialogWnd* pDialog, bool bDoHideIndicators)
@@ -423,6 +474,14 @@ void CMainMenu::OnFrame()
             IR_Release();
     }
     CDialogHolder::OnFrame();
+
+    // ⚠This runs EVERY frame, active or not -- CDialogHolder puts itself into
+    // Device.seqFrame in its constructor -- so the gate is inside MenuFrame, on
+    // whether a document is up. The layout pass and the deferred button command
+    // both live there, and neither may run from inside the render pass or from
+    // inside an RmlUi event handler.
+    if (IsActive())
+        UIRml::MenuFrame();
 
     // screenshot stuff
     if (m_Flags.test(flGameSaveScreenshot) && Device.dwFrame > m_screenshotFrame)

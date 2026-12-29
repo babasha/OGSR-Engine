@@ -8,6 +8,10 @@
 
 #pragma once
 
+// accessible<T>() below calls into CRestrictedObject from a template: GCC/Clang need the complete type
+// at the definition (two-phase lookup), MSVC only at instantiation.
+#include "restricted_object.h"
+
 IC bool CMovementManager::actual() const { return (m_path_actuality); }
 
 IC void CMovementManager::set_path_type(EPathType path_type)

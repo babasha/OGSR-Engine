@@ -1,4 +1,4 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "UIProgressBar.h"
 
 using namespace luabind;

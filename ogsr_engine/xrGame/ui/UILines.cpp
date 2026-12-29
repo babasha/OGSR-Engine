@@ -9,7 +9,7 @@
 #include "StdAfx.h"
 
 #include "UILines.h"
-#include "../HUDmanager.h"
+#include "../HUDManager.h"
 #include "UIXmlInit.h"
 #include "uilinestd.h"
 
@@ -434,24 +434,6 @@ void CUILines::Draw(float x, float y)
 {
     static string256 passText;
 
-    /* движок вроде нормально справляется с отображением пустой
-       строки. Отдельная обработка для этого случая не нужна. А вот
-       проблема с этой обработкой замечена. При некоторых положениях
-       строки ввода, курсор не отображается в пустой строке.
-
-        if (m_text.empty())
-        {
-            if (m_bDrawCursor)
-            {
-                UpdateCursor();
-
-                DrawCursor(x + GetIndentByAlign(), y + GetVIndentByAlign());
-            }
-
-            return;
-        }
-    */
-
     R_ASSERT(m_pFont);
     m_pFont->SetColor(m_dwTextColor);
 
@@ -606,9 +588,6 @@ float CUILines::GetIndentByAlign() const
     break;
     default: NODEFAULT;
     }
-#ifdef DEBUG
-    return 0;
-#endif
 }
 
 float CUILines::GetVIndentByAlign()
@@ -626,10 +605,6 @@ float CUILines::GetVIndentByAlign()
     // UI()->ClientToScreenScaledHeight(r);
 
     return r;
-
-#ifdef DEBUG
-    return 0;
-#endif
 }
 
 // %c[255,255,255,255] or %c[255,255,255]
@@ -769,8 +744,6 @@ void CUILines::CutFirstColoredTextEntry(xr_string& entry, u32& color, xr_string&
         text.replace(0, begin2, "");
     }
 }
-
-void CUILines::SetWndSize_inline(const Fvector2& wnd_size) { m_wndSize = wnd_size; }
 
 void CUILines::IncCursorPos()
 {

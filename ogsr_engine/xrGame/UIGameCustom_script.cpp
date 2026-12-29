@@ -1,8 +1,8 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "UIGameCustom.h"
-#include "level.h"
-#include "hudmanager.h"
-#include "ui/uistatic.h"
+#include "Level.h"
+#include "HUDManager.h"
+#include "ui/UIStatic.h"
 
 using namespace luabind;
 
@@ -20,6 +20,6 @@ void CUIGameCustom::script_register(lua_State* L)
                   .def("RemoveCustomMessage", &CUIGameCustom::RemoveCustomMessage)
                   .def("AddCustomStatic", &CUIGameCustom::AddCustomStatic)
                   .def("RemoveCustomStatic", &CUIGameCustom::RemoveCustomStatic)
-                  .def("GetCustomStatic", &CUIGameCustom::GetCustomStatic),
+                  .def("GetCustomStatic", (SDrawStaticStruct* (CUIGameCustom::*)(LPCSTR))&CUIGameCustom::GetCustomStatic),
               def("get_hud", [] { return HUD().GetUI()->UIGame(); })];
 }

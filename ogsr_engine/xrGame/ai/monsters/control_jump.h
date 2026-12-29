@@ -1,7 +1,7 @@
 #pragma once
 #include "control_combase.h"
-#include "../../../Include\xrRender\Kinematics.h"
-#include "../../../Include\xrRender\animation_motion.h"
+#include "../../../Include/xrRender/Kinematics.h"
+#include "../../../Include/xrRender/animation_motion.h"
 
 struct SControlJumpData : public ControlCom::IComData
 {
@@ -101,10 +101,7 @@ public:
     virtual void on_release();
     virtual void on_event(ControlCom::EEventType, ControlCom::IEventData*);
 
-    float relative_time();
     bool in_auto_aim();
-    float get_auto_aim_factor() const { return m_auto_aim_factor; }
-    Fvector get_jump_start_pos() const { return m_jump_start_pos; }
     // process jump
     virtual void update_frame();
 

@@ -1,4 +1,4 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "dCylinder.h"
 #include "tri-colliderknoopc/dTriColliderCommon.h"
 #include "tri-colliderknoopc/dTriCylinder.h"

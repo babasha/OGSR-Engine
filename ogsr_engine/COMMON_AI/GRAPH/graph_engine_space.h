@@ -71,9 +71,6 @@ typedef u32 _solver_edge_type;
 
 typedef SBaseParameters<_solver_dist_type, _solver_index_type, _iteration_type> CSolverBaseParameters;
 typedef SBaseParameters<_dist_type, _index_type, _iteration_type> CBaseParameters;
-#ifdef DEBUG
-typedef SFlooder<_dist_type, _index_type, _iteration_type> CFlooder;
-#endif
 typedef SStraightLineParams<_dist_type, _index_type, _iteration_type> CStraightLineParams;
 typedef SNearestVertex<_dist_type, _index_type, _iteration_type> CNearestVertexParameters;
 typedef SGameLevel<_dist_type, _index_type, _iteration_type> CGameLevelParams;

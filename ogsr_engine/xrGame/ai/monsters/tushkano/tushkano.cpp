@@ -1,4 +1,4 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "tushkano.h"
 #include "tushkano_state_manager.h"
 #include "../monster_velocity_space.h"
@@ -43,14 +43,6 @@ void CTushkano::Load(LPCSTR section)
     anim().AddAnim(eAnimRun, "stand_run_", -1, &velocity_run, PS_STAND);
     // anim().AddAnim(eAnimRunDamaged,		"stand_run_dmg_",		-1,	&velocity_run_dmg,	PS_STAND);
     anim().AddAnim(eAnimAttack, "stand_attack_", -1, &velocity_turn, PS_STAND);
-    // anim().AddAnim(eAnimDie,				"stand_die_",			0,  &velocity_none,				PS_STAND);
-    // anim().AddAnim(eAnimCheckCorpse,		"stand_check_corpse_",	-1,	&velocity_none,				PS_STAND);
-    // anim().AddAnim(eAnimSteal,			"stand_crawl_",			-1, &velocity_steal,			PS_STAND);
-    // anim().AddAnim(eAnimSitIdle,			"sit_idle_",			-1, &velocity_none,				PS_SIT);
-    // anim().AddAnim(eAnimSitStandUp,		"sit_stand_up_",		-1, &velocity_none,				PS_SIT);
-    // anim().AddAnim(eAnimStandSitDown,	"stand_sit_down_",		-1, &velocity_none,				PS_STAND);
-    // anim().AddAnim(eAnimLookAround,		"stand_look_around_",	-1, &velocity_none,				PS_STAND);
-    // anim().AddAnim(eAnimEat,				"sit_eat_",				-1, &velocity_none,				PS_SIT);
 
     // anim().AddTransition(PS_STAND,		PS_SIT,		eAnimStandSitDown,	false);
     // anim().AddTransition(PS_SIT,			PS_STAND,	eAnimSitStandUp,	false);
@@ -68,10 +60,6 @@ void CTushkano::Load(LPCSTR section)
     anim().LinkAction(ACT_ATTACK, eAnimAttack);
     anim().LinkAction(ACT_STEAL, eAnimStandIdle);
     anim().LinkAction(ACT_LOOK_AROUND, eAnimStandIdle);
-
-#ifdef DEBUG
-    anim().accel_chain_test();
-#endif
 
     PostLoad(section);
 }

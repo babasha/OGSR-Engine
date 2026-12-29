@@ -1,14 +1,14 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "trade.h"
-#include "actor.h"
+#include "Actor.h"
 #include "ai/stalker/ai_stalker.h"
 #include "ai/trader/ai_trader.h"
-#include "artifact.h"
-#include "inventory.h"
-#include "xrmessages.h"
+#include "Artifact.h"
+#include "Inventory.h"
+#include "xrMessages.h"
 #include "character_info.h"
 #include "relation_registry.h"
-#include "level.h"
+#include "Level.h"
 #include "script_callback_ex.h"
 #include "script_game_object.h"
 #include "game_object_space.h"
@@ -203,17 +203,36 @@ u32 CTrade::GetItemPrice(PIItem pItem, bool b_buying)
     const char* price_callback = b_buying ? "trade_get_buy_price" : "trade_get_sell_price";
 
     // use some script discounts
+    //
+    // The content's own [engine_callbacks] line wins. Without one, the faction
+    // reputation script prices the deal if it is installed (loose
+    // gamedata\scripts\ogsr_reputation.script): a bad name with the trader's
+    // faction costs extra. Presence is checked once -- asking the script engine
+    // for a missing file would try to load it on every price -- while the
+    // functor itself is looked up per call, since a load recreates Lua.
+    const char* callback = nullptr;
     if (pSettings->line_exist("engine_callbacks", price_callback))
+        callback = pSettings->r_string("engine_callbacks", price_callback);
+    else
     {
-        const char* callback = pSettings->r_string("engine_callbacks", price_callback);
+        static const bool reputation_script = FS.exist("$game_scripts$", "ogsr_reputation.script") != nullptr;
+        if (reputation_script)
+            callback = b_buying ? "ogsr_reputation.trade_get_buy_price" : "ogsr_reputation.trade_get_sell_price";
+    }
+
+    if (callback)
+    {
         if (luabind::functor<float> lua_function; ai().script_engine().functor(callback, lua_function))
         {
             result = lua_function(smart_cast<const CGameObject*>(pThis.inv_owner)->lua_game_object(), // trader
                                   pItem->object().cNameSect().c_str(), // item section
                                   result, // total price calculated by engine
                                   original_result, // price without deficit_factor
-                                  deficit_factor // current deficit_factor
-            );
+                                  deficit_factor, // current deficit_factor
+                                  // the item itself (OGSR-ONLINE): a price can depend on THIS
+                                  // item, not just its kind -- stolen goods (ogsr_stolen.script).
+                                  // Callbacks written for five arguments simply ignore it.
+                                  pItem->object().lua_game_object());
         }
     }
 

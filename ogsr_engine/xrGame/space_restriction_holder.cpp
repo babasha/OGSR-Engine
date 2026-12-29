@@ -6,7 +6,7 @@
 //	Description : Space restriction holder
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "space_restriction_holder.h"
 #include "object_broker.h"
 #include "space_restrictor.h"
@@ -189,9 +189,9 @@ void CSpaceRestrictionHolder::unregister_restrictor(CSpaceRestrictor* space_rest
     else
     {
         if (Level().is_removing_objects())
-            Msg("!![" __FUNCTION__ "] restrictor [%s] id [%u] not found!", restrictor_id.c_str(), space_restrictor->ID());
+            Msg("!![%s] restrictor [%s] id [%u] not found!", __FUNCTION__, restrictor_id.c_str(), space_restrictor->ID());
         else
-            FATAL("!![" __FUNCTION__ "] restrictor [%s] id [%u] not found!", restrictor_id.c_str(), space_restrictor->ID());
+            FATAL("!![%s] restrictor [%s] id [%u] not found!", __FUNCTION__, restrictor_id.c_str(), space_restrictor->ID());
         return;
     }
 

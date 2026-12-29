@@ -11,10 +11,10 @@
 #include "builder_allocator_constructor.h"
 
 template <typename _manager, typename _builder, typename _allocator,
-          template <typename _builder, typename _allocator> class _builder_allocator_constructor = CBuilderAllocatorConstructor>
+          template <typename, typename> class _builder_allocator_constructor = CBuilderAllocatorConstructor>
 struct CManagerBuilderAllocatorConstructor
 {
-    template <template <typename T> class _vertex = CEmptyClassTemplate, template <typename T1, typename T2> class _index_vertex = CEmptyClassTemplate2>
+    template <template <typename> class _vertex = CEmptyClassTemplate, template <typename, typename> class _index_vertex = CEmptyClassTemplate2>
     class CDataStorage : public _manager::template CDataStorage<_vertex, _index_vertex, _builder_allocator_constructor<_builder, _allocator>>
     {
     public:

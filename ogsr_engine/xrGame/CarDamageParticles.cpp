@@ -1,12 +1,7 @@
-#include "stdafx.h"
-#include "cardamageparticles.h"
-#ifdef DEBUG
-#include "ode_include.h"
-#include "../xr_3da/StatGraph.h"
-#include "PHDebug.h"
-#endif
+#include "StdAfx.h"
+#include "CarDamageParticles.h"
 #include "alife_space.h"
-#include "hit.h"
+#include "Hit.h"
 #include "PHDestroyable.h"
 #include "Car.h"
 #include "../Include/xrRender/Kinematics.h"

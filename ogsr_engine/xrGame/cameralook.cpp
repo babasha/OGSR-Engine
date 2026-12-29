@@ -1,9 +1,9 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 
-#include "CameraLook.h"
-#include "../xr_3da/Cameramanager.h"
+#include "cameralook.h"
+#include "../xr_3da/CameraManager.h"
 #include "xr_level_controller.h"
-#include "actor.h"
+#include "Actor.h"
 
 CCameraLook::CCameraLook(CObject* p, u32 flags) : CCameraBase(p, flags) {}
 

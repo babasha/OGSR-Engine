@@ -10,7 +10,7 @@
 
 #define TEMPLATE_SPECIALIZATION \
     template <bool sorted> \
-    template <typename _data_storage, template <typename _T> class _vertex>
+    template <typename _data_storage, template <typename> class _vertex>
 
 #define CDoubleLinkedList CDataStorageDoubleLinkedList<sorted>::CDataStorage<_data_storage, _vertex>
 
@@ -109,7 +109,7 @@ IC void CDoubleLinkedList::remove_best_opened()
 }
 
 TEMPLATE_SPECIALIZATION
-IC typename CDoubleLinkedList::CGraphVertex& CDoubleLinkedList::get_best() const
+IC auto CDoubleLinkedList::get_best() const -> CGraphVertex&
 {
     VERIFY(!is_opened_empty());
     if (sorted)

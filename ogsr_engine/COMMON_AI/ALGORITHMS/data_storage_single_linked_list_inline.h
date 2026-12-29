@@ -10,7 +10,7 @@
 
 #define TEMPLATE_SPECIALIZATION \
     template <bool sorted> \
-    template <typename _data_storage, template <typename _T> class _vertex>
+    template <typename _data_storage, template <typename> class _vertex>
 
 #define CSingleLinkedList CDataStorageSingleLinkedList<sorted>::CDataStorage<_data_storage, _vertex>
 
@@ -102,7 +102,7 @@ IC void CSingleLinkedList::add_best_closed()
 }
 
 TEMPLATE_SPECIALIZATION
-IC typename CSingleLinkedList::CGraphVertex& CSingleLinkedList::get_best() const
+IC auto CSingleLinkedList::get_best() const -> CGraphVertex&
 {
     VERIFY(!is_opened_empty());
 

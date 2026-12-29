@@ -1,12 +1,13 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "GameTask.h"
+#include "alife_version.h"
 #include "ui/xrUIXmlParser.h"
 #include "encyclopedia_article.h"
 #include "map_location.h"
 #include "map_manager.h"
 
-#include "level.h"
-#include "actor.h"
+#include "Level.h"
+#include "Actor.h"
 #include "script_engine.h"
 #include "script_callback_ex.h"
 #include "script_game_object.h"
@@ -16,7 +17,7 @@
 #include "alife_story_registry.h"
 #include "game_object_space.h"
 #include "object_broker.h"
-#include "ui/uitexturemaster.h"
+#include "ui/UITextureMaster.h"
 #include "alife_registry_wrappers.h"
 #include "alife_simulator_header.h"
 
@@ -95,12 +96,6 @@ void CGameTask::Load(const TASK_ID& id)
     m_objectives_version = g_gameTaskXml->ReadAttribInt(g_gameTaskXml->GetLocalRoot(), "objectives_version", 0);
     m_show_all_objectives =
         !!g_gameTaskXml->ReadAttribInt(g_gameTaskXml->GetLocalRoot(), "show_all_objectives", (Core.Features.test(xrCore::Feature::show_objectives_ondemand) ? 0 : 1));
-#ifdef DEBUG
-    if (m_priority == u32(-1))
-    {
-        Msg("Game Task [%s] has no priority", *id);
-    }
-#endif // DEBUG
     int tag_num = g_gameTaskXml->GetNodesNum(g_gameTaskXml->GetLocalRoot(), "objective");
     m_Objectives.clear();
     for (int i = 0; i < tag_num; i++)
@@ -521,11 +516,11 @@ void SGameTaskObjective::load(IReader& stream)
 
     load_data(m_completeInfos, stream);
     load_data(m_failInfos, stream);
-    if (ai().get_alife()->header().version() > 9)
+    if (alife_version() > 9)
         load_data(m_skipedInfos, stream);
     load_data(m_infos_on_complete, stream);
     load_data(m_infos_on_fail, stream);
-    if (ai().get_alife()->header().version() > 9)
+    if (alife_version() > 9)
         load_data(m_infos_on_skiped, stream);
 
     bool b_script;
@@ -560,11 +555,11 @@ void SScriptObjectiveHelper::load(IReader& stream)
 {
     load_data(m_s_complete_lua_functions, stream);
     load_data(m_s_fail_lua_functions, stream);
-    if (ai().get_alife()->header().version() > 9)
+    if (alife_version() > 9)
         load_data(m_s_skiped_lua_functions, stream);
     load_data(m_s_lua_functions_on_complete, stream);
     load_data(m_s_lua_functions_on_fail, stream);
-    if (ai().get_alife()->header().version() > 9)
+    if (alife_version() > 9)
         load_data(m_s_lua_functions_on_skiped, stream);
 }
 
@@ -603,7 +598,7 @@ void SGameTaskKey::load(IReader& stream)
     load_data(task_id, stream);
     game_task = xr_new<CGameTask>(task_id);
     u32 load_version = 0;
-    if (ai().get_alife()->header().version() > 6)
+    if (alife_version() > 6)
     {
         load_data(load_version, stream);
         load_data(game_task->m_objectives_version, stream);

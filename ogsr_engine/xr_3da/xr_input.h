@@ -1,7 +1,14 @@
 #pragma once
 
-#define DIRECTINPUT_VERSION 0x0800
-#include <dinput.h>
+#if defined(__SWITCH__) || defined(__ANDROID__)
+// Horizon / Android: the SDL + pad backend (xr_input_sdl.cpp, PollNxPad) is the only real CInput; xr_input.h's
+// DirectInput class and the inert stub in Xr_input.cpp are not used here. Every TU must see the same class:
+// the stub's layout differs.
+#include "xr_platform_keys.h" // DIK_* -- the DirectInput branch below gets it from its own include
+#include "xr_input_sdl.h"
+#else
+
+#include "xr_platform_keys.h"
 
 #define MOUSE_1 (0xED + 100)
 #define MOUSE_8 (0xED + 107)
@@ -95,3 +102,4 @@ public:
 };
 
 extern ENGINE_API CInput* pInput;
+#endif // __SWITCH__

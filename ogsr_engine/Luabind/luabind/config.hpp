@@ -31,14 +31,10 @@
 #	define LUABIND_NO_ERROR_CHECKING //Закомментировать только при отладке проблемных мест или для дампа lua_help! С некоторыми скриптами проверка ошибок несовместима, т.к воспринимает как ошибки то, что ошибками не является, да и производительность жрёт довольно сильно.
 #endif
 #define LUABIND_NO_EXCEPTIONS //Не рекомендую закомментировать.
-#ifdef LUABIND_NO_EXCEPTIONS
 // noexcept(false), не noexcept: колбэк ошибки (CScriptEngine::lua_error) кидает C++-исключение,
 // чтобы охраняемые вызыватели (OGSR_GUARD_BINDER) могли пережить Lua-ошибку. Void-вызовы luabind
 // исполняются в деструкторах прокси — noexcept здесь превращал бы этот выброс в std::terminate.
 #	define LUABIND_DTOR_NOEXCEPT noexcept(false)
-#else
-#	define LUABIND_DTOR_NOEXCEPT
-#endif
 #define LUABIND_DONT_COPY_STRINGS // ?
 //
 #pragma comment(lib, "LuaJIT.lib") //LuaJIT теперь подключается только здесь и больше нигде.
@@ -59,12 +55,6 @@
 // exceptions will still be catched when there's
 // no error checking.
 
-//#define LUABIND_NOT_THREADSAFE
-// this define will make luabind non-thread safe. That is,
-// it will rely on a static variable. You can still have
-// multiple lua states and use coroutines, but only
-// one of your real threads may run lua code.
-
 // If you don't want to use the rtti supplied by C++
 // you can supply your own type-info structure with the
 // LUABIND_TYPE_INFO define. Your type-info structure
@@ -81,7 +71,7 @@
 // for all classes that you have type-info for.
 
 #ifndef LUABIND_TYPE_INFO
-#	define LUABIND_TYPE_INFO const type_info*
+#	define LUABIND_TYPE_INFO const std::type_info*
 #	define LUABIND_TYPEID(t) &typeid(t)
 #	define LUABIND_TYPE_INFO_EQUAL(i1, i2) *i1 == *i2
 #	define LUABIND_INVALID_TYPE_INFO &typeid(detail::null_type)
@@ -104,13 +94,7 @@
 
 // this define is set if we're currently building a luabind file
 // select import or export depending on it
-#ifdef LUABIND_STATIC
 #	define LUABIND_API
-#elif defined LUABIND_BUILDING
-#	define LUABIND_API 		__declspec(dllexport)
-#else
-#	define LUABIND_API		__declspec(dllimport)
-#endif
 
 #include <luabind/luabind_memory.h>
 

@@ -1,4 +1,4 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "UIWndCallback.h"
 #include "UIWindow.h"
 #include "../object_broker.h"

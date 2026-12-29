@@ -1,4 +1,4 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "UIWindow.h"
 #include "UIFrameWindow.h"
 #include "UIFrameLineWnd.h"
@@ -6,7 +6,6 @@
 #include "../HUDManager.h"
 #include "../GamePersistent.h"
 #include "UILabel.h"
-#include "UIMMShniaga.h"
 #include "UITextureMaster.h"
 #include "UIScrollView.h"
 #include "UIIconParams.h"
@@ -55,16 +54,6 @@ T* wnd_object_cast(CUIWindow* wnd)
 
 #include "UIButton.h"
 using namespace luabind;
-
-
-
-void CUIWindow::create_ui_snd(ref_sound& S, LPCSTR fName)
-{
-    S.destroy();
-
-    if (fName && fName[0])
-        ::Sound->create(S, fName, st_Effect, sg_SourceType);
-}
 
 void CUIWindow::script_register(lua_State* L)
 {
@@ -158,8 +147,6 @@ void CUIWindow::script_register(lua_State* L)
                   .def("Init", (void(CUIFrameLineWnd::*)(LPCSTR, float, float, float, float, bool)) & CUIFrameLineWnd::Init),
 
               class_<CUILabel, CUIFrameLineWnd>("CUILabel").def(constructor<>()).def("SetText", &CUILabel::SetText).def("GetText", &CUILabel::GetText),
-
-              class_<CUIMMShniaga, CUIWindow>("CUIMMShniaga").def("SetVisibleMagnifier", &CUIMMShniaga::SetVisibleMagnifier),
 
               class_<CUIScrollView, CUIWindow>("CUIScrollView")
                   .def(constructor<>())

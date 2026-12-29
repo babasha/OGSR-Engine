@@ -1,20 +1,20 @@
-#include "stdafx.h"
-#include "hudmanager.h"
+#include "StdAfx.h"
+#include "HUDManager.h"
 #include "WeaponMagazined.h"
 #include "weaponBM16.h"
-#include "entity.h"
-#include "actor.h"
-#include "torch.h"
+#include "Entity.h"
+#include "Actor.h"
+#include "Torch.h"
 #include "ParticlesObject.h"
-#include "scope.h"
-#include "silencer.h"
+#include "Scope.h"
+#include "Silencer.h"
 #include "GrenadeLauncher.h"
-#include "inventory.h"
-#include "xrserver_objects_alife_items.h"
+#include "Inventory.h"
+#include "xrServer_Objects_ALife_Items.h"
 #include "ActorEffector.h"
 #include "EffectorZoomInertion.h"
 #include "xr_level_controller.h"
-#include "level.h"
+#include "Level.h"
 #include "object_broker.h"
 #include "string_table.h"
 #include "WeaponBinoculars.h"
@@ -538,6 +538,32 @@ void CWeaponMagazined::ReloadMagazine()
     VERIFY((u32)iAmmoElapsed == m_magazine.size());
 }
 
+void CWeaponMagazined::DbgDump() const
+{
+    Msg("~ [dbg_wpn] %s: state=%u substate=%d pending=%d misfire=%d tri_state=%d", cNameSect().c_str(), GetState(), m_sub_state, (int)IsPending(), (int)IsMisfire(),
+        (int)IsTriStateReload());
+    Msg("~ [dbg_wpn]   iAmmoElapsed=%d  m_magazine.size()=%u  <- these two MUST agree; if they do not, the count came off the wire and the cartridges did not",
+        iAmmoElapsed, (u32)m_magazine.size());
+    Msg("~ [dbg_wpn]   iMagazineSize=%d  chamber=%u (enabled=%d)  =>  reload loop runs while %d < %d", iMagazineSize, CartridgeInTheChamber, (int)CartridgeInTheChamberEnabled,
+        iAmmoElapsed, iMagazineSize + (int)CartridgeInTheChamber);
+    Msg("~ [dbg_wpn]   m_ammoType=%u of %u  m_bLockType=%d  unlimited=%d  inventory=%s  parent_is_actor=%d", m_ammoType, (u32)m_ammoTypes.size(), (int)m_bLockType,
+        (int)const_cast<CWeaponMagazined*>(this)->unlimited_ammo(), m_pCurrentInventory ? "yes" : "NULL", (int)const_cast<CWeaponMagazined*>(this)->ParentIsActor());
+
+    if (!m_pCurrentInventory)
+    {
+        Msg("! [dbg_wpn]   no inventory -- ReloadMagazine returns immediately");
+        return;
+    }
+
+    for (u32 i = 0; i < m_ammoTypes.size(); ++i)
+    {
+        const char* sect = *m_ammoTypes[i];
+        PIItem found = m_pCurrentInventory->GetAmmo(sect, const_cast<CWeaponMagazined*>(this)->ParentIsActor());
+        CWeaponAmmo* box = smart_cast<CWeaponAmmo*>(found);
+        Msg("~ [dbg_wpn]   ammo[%u] '%s': GetAmmo -> %s, box %u/%u", i, sect, box ? "FOUND" : "nothing", box ? box->m_boxCurr : 0, box ? box->m_boxSize : 0);
+    }
+}
+
 void CWeaponMagazined::Misfire()
 {
     inherited::Misfire();
@@ -744,18 +770,6 @@ void CWeaponMagazined::state_Fire(float dt)
     if (!ParentEnt)
         return; //Такое иногда бывает. Не понятно почему, но бывает. Например был случай когда пыталось стрелять оружие лежащее в ящике.
 
-#ifdef DEBUG
-    CInventoryOwner* io = smart_cast<CInventoryOwner*>(H_Parent());
-    if (!io->inventory().ActiveItem())
-    {
-        Log("current_state", GetState());
-        Log("next_state", GetNextState());
-        Log("state_time", m_dwStateTime);
-        Log("item_sect", cNameSect().c_str());
-        Log("H_Parent", H_Parent()->cNameSect().c_str());
-    }
-#endif
-
     ParentEnt->g_fireParams(this, p1, d);
 
     if (m_iShotNum == 0)
@@ -843,6 +857,69 @@ void CWeaponMagazined::OnShot()
     update_visual_bullet_textures();
 }
 
+// A shot fired on the server by a creature this machine only draws.
+//
+// ⚠Deliberately NOT OnShot() and not FireTrace(). Both of those advance state
+// that has exactly one owner: OnShot runs the shot counters and the camera
+// effector, FireTrace pops a round off the magazine and wears the weapon down.
+// Running either here would have a witness's copy disagree with the server
+// about how much ammo a creature has left -- the same class of bug as every
+// "two authorities" fault this build has already paid for. What a witness is
+// owed is what a witness can see: the flash, the report, the smoke, the streak.
+void CWeaponMagazined::OnNetworkShot(const Fvector& P, const Fvector& D)
+{
+    // The muzzle for the effects comes from the WEAPON, not from the packet:
+    // the server's P is where the creature's eyes are (g_fireParams), which is
+    // the honest origin for the bullet but half a metre from the barrel a
+    // viewer is looking at. Position is the model's business, direction is the
+    // server's. (get_LastFP refreshes the fire dependencies itself, and
+    // CWeapon::UpdateXForm rebuilds the weapon transform out of the parent's
+    // hand bones on demand -- it needs no update loop of its own, which is
+    // exactly why this works on a puppet nobody simulates.)
+    PlaySound(*m_pSndShotCurrent, get_LastFP(), true);
+
+    if (ShouldPlayFlameParticles())
+    {
+        StartFlameParticles();
+        ForceUpdateFireParticles();
+    }
+
+    Fvector vel;
+    PHGetLinearVell(vel);
+    StartSmokeParticles(get_LastFP(), vel);
+    OnShellDrop(get_LastSP(), vel);
+
+    if (m_bLightShotEnabled)
+        Light_Start();
+
+    // Tracer, impact particles and the mark on the wall -- the engine's own
+    // bullet with its hit channel switched off (send_hit = false, and the only
+    // thing that flag gates is the GE_HIT this copy must never send). The
+    // damage for this very shot is already on its way from the server.
+    CCartridge cartridge;
+    if (!m_magazine.empty())
+        cartridge = m_magazine.back();
+    else if (!m_ammoTypes.empty())
+    {
+        // a puppet's magazine is not replicated; the ammo type it was loaded
+        // with is enough to draw the right streak
+        const u32 t = m_ammoType < m_ammoTypes.size() ? m_ammoType : 0;
+        cartridge.Load(*m_ammoTypes[t], u8(t));
+    }
+    else
+        return;
+
+    cartridge.m_flags.set(CCartridge::cfTracer, (m_bHasTracers & !!cartridge.m_flags.test(CCartridge::cfTracer)));
+    if (m_u8TracerColorID != u8(-1))
+        cartridge.m_u8ColorID = m_u8TracerColorID;
+
+    // zero dispersion: the server already applied its own when it fired, and
+    // this direction is the result. Spreading it again would aim the visible
+    // streak somewhere the bullet never went.
+    if (H_Parent())
+        FireBullet(P, D, 0.f, cartridge, u16(H_Parent()->ID()), u16(ID()), false /*send_hit*/);
+}
+
 void CWeaponMagazined::OnEmptyClick()
 {
     PlayAnimFakeShoot();
@@ -883,37 +960,13 @@ void CWeaponMagazined::switch2_Idle()
     PlayAnimIdle();
 }
 
-#ifdef DEBUG
-#include "ai\stalker\ai_stalker.h"
-#include "object_handler_planner.h"
-#endif
 #include <ui/UIXmlInit.h>
 
 void CWeaponMagazined::switch2_Fire()
 {
     CInventoryOwner* io = smart_cast<CInventoryOwner*>(H_Parent());
-#ifdef DEBUG
-    CInventoryItem* ii = smart_cast<CInventoryItem*>(this);
-    VERIFY2(io, make_string("no inventory owner, item %s", *cName()));
-
-    if (ii != io->inventory().ActiveItem())
-        Msg("! not an active item, item %s, owner %s, active item %s", *cName(), *H_Parent()->cName(),
-            io->inventory().ActiveItem() ? *io->inventory().ActiveItem()->object().cName() : "no_active_item");
-
-    if (!(io && (ii == io->inventory().ActiveItem())))
-    {
-        CAI_Stalker* stalker = smart_cast<CAI_Stalker*>(H_Parent());
-        if (stalker)
-        {
-            stalker->planner().show();
-            stalker->planner().show_current_world_state();
-            stalker->planner().show_target_world_state();
-        }
-    }
-#else
     if (!io)
         return;
-#endif // DEBUG
 
     //
     //	VERIFY2(
@@ -928,12 +981,6 @@ void CWeaponMagazined::switch2_Fire()
     m_bStopedAfterQueueFired = false;
     m_bFireSingleShot = true;
     m_iShotNum = 0;
-
-    /*	if(SingleShotMode())
-        {
-            m_bFireSingleShot = true;
-            bWorking = false;
-        }*/
 }
 void CWeaponMagazined::switch2_Empty(const bool empty_click_anim_play)
 {

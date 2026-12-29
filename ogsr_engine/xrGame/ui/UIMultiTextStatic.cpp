@@ -7,7 +7,7 @@
 //	шрифтами, цветами и даже с анимацией
 //=============================================================================
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "UIMultiTextStatic.h"
 #include "../../xr_3da/CustomHUD.h"
 
@@ -38,7 +38,8 @@ void CUIMultiTextStatic::Draw()
 
     for (Phrases_it it = m_vPhrases.begin(); it != m_vPhrases.end(); ++it)
     {
-        it->effect.Out(it->outX + p.x, it->outY + p.y, *it->str);
+        if (*it->str)
+            it->effect.Out(it->outX + p.x, it->outY + p.y, "%s", *it->str);
     }
 
     inherited::Draw();
@@ -94,22 +95,6 @@ void CUIMultiTextStatic::SPh::SetText(const char* fmt, ...)
     va_end(Print);
 
     str = buf.c_str();
-
-    /*if (maxWidth > 0 && elipsisPos != CUIStatic::eepNone)
-    {
-        STRING s;
-        CUIStatic::SetText(*str, s);
-
-        Frect r;
-        r.left		= 0;
-        r.right		= maxWidth;
-        r.top		= 0;
-        r.bottom	= 0;
-
-        CUIStatic::Elipsis(s, r, elipsisPos, effect.GetFont());
-
-        str = &s.front();
-    }*/
 }
 
 #include "../string_table.h"

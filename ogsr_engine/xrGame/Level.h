@@ -4,8 +4,8 @@
 
 #pragma once
 
-#include "..\xr_3da\igame_level.h"
-#include "../xr_3da/NET_Server_Trash/net_client.h"
+#include "../xr_3da/IGame_Level.h"
+#include "../xr_3da/NET_Server_Trash/NET_Client.h"
 #include "script_export_space.h"
 #include "xrMessages.h"
 #include "alife_space.h"
@@ -24,14 +24,12 @@ class CSeniorityHierarchyHolder;
 class CClientSpawnManager;
 class CGameObject;
 class CPHCommander;
-class CLevelDebug;
 class CLevelSoundManager;
 
 class CDebugRenderer;
 
 extern float g_fov;
 
-const int maxRP = 64;
 const int maxTeams = 32;
 
 // class CFogOfWar;
@@ -41,7 +39,7 @@ class CMapManager;
 
 class DBG_ScriptObject;
 
-#include "../xr_3da/feel_touch.h"
+#include "../xr_3da/Feel_Touch.h"
 
 class GlobalFeelTouch : public Feel::Touch
 {
@@ -56,9 +54,6 @@ public:
 class CLevel : public IGame_Level, public IPureClient
 {
 private:
-#ifdef DEBUG
-    bool m_bSynchronization;
-#endif
 protected:
     typedef IGame_Level inherited;
 
@@ -92,14 +87,9 @@ protected:
     //---------------------------------------------
 
 public:
-#ifdef DEBUG
-    // level debugger
-    CLevelDebug* m_level_debug;
-#endif
 
 public:
     ////////////// network ////////////////////////
-    constexpr u32 GetInterpolationSteps() { return 0; }
     static void PhisStepsCallback(u32 Time0, u32 Time1);
 
     virtual void OnMessage(void* data, u32 size);
@@ -136,6 +126,12 @@ public:
     BOOL game_configured;
     NET_Queue_Event* game_events;
     xr_deque<CSE_Abstract*> game_spawn_queue;
+    // guards game_spawn_queue: producers (cl_Process_Spawn -- main thread on a
+    // GNS server host, net thread on a client) race the consumer
+    // (ProcessGameSpawns on the render second thread). Unlocked, a mid-game
+    // spawn (e.g. a network player's actor) corrupts the deque -- AV in
+    // ProcessGameSpawns, seen live on the headless server 23-07.
+    xrCriticalSection game_spawn_queue_cs;
     xrServer* Server;
     GlobalFeelTouch m_feel_deny;
     xr_vector<u16> m_just_destroyed;
@@ -202,6 +198,10 @@ public:
     // Events
     virtual void OnEvent(EVENT E, u64 P1, u64 P2);
     virtual void OnFrame(void);
+    // The body of the frame. Split out so OnFrame can be a bare SEH wrapper --
+    // __try cannot live in a function that has objects needing unwinding, and
+    // the body is full of them. See the note on OnFrame in Level.cpp.
+    void OnFrame_impl(void);
     virtual void OnRender();
     void cl_Process_Event(u16 dest, u16 type, NET_Packet& P);
     void cl_Process_Spawn(NET_Packet& P);
@@ -231,7 +231,7 @@ public:
     // Game
     void InitializeClientGame(NET_Packet& P);
     void ClientReceive();
-    void ClientSend();
+    void ClientSend(bool all = true); // all = false: the per-frame tick, staggered by net_export_div
     void ClientSave();
     
     virtual void Send(NET_Packet& P, u32 dwFlags = DPNSEND_GUARANTEED, u32 dwTimeout = 0);
@@ -297,9 +297,6 @@ protected:
 public:
     IC CBulletManager& BulletManager() { return *m_pBulletManager; }
 
-    // by Mad Max
-    //bool IsServer();
-    //bool IsClient();
     CSE_Abstract* spawn_item(LPCSTR section, const Fvector& position, u32 level_vertex_id, u16 parent_id, bool return_item = false);
 
 protected:
@@ -333,15 +330,23 @@ add_to_type_list(CLevel)
 IC game_cl_GameState& Game() { return *Level().game; }
 u32 GameID();
 
+// True when this process only RENDERS a world that somebody else owns: there is
+// a level, but no server of our own in it.
+//
+// Everything a player must not be able to decide for themselves hangs off this.
+// Time of day, weather and the engine time scale all change what the player can
+// SEE (or how fast they move in a world whose position they report themselves),
+// so on this side of the line every local write to them is refused: the values
+// arrive from the host, in the update stream, for everyone at once. The host
+// process keeps all of it, which is why the check is "no server" and not a build
+// flag -- one binary is both.
+IC bool is_network_client() { return g_pGameLevel && !Level().Server; }
+
 extern ENGINE_API CCustomHUD* g_hud;
 
 IC CHUDManager& HUD() { return *((CHUDManager*)g_hud); }
 
 IC bool Has_HUD() { return g_hud != nullptr; }
-
-#ifdef DEBUG
-IC CLevelDebug& DBG() { return *((CLevelDebug*)Level().m_level_debug); }
-#endif
 
 IC CSpaceRestrictionManager& CLevel::space_restriction_manager()
 {
@@ -377,9 +382,6 @@ IC CPHCommander& CLevel::ph_commander_scripts()
     VERIFY(m_ph_commander_scripts);
     return *m_ph_commander_scripts;
 }
-// by Mad Max
-//IC bool OnServer() { return Level().IsServer(); }
-//IC bool OnClient() { return Level().IsClient(); }
 
 class CPHWorld;
 extern CPHWorld* ph_world;

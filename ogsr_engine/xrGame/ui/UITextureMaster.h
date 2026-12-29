@@ -33,21 +33,14 @@ public:
     static Frect GetTextureRect(LPCSTR texture_name);
     static LPCSTR GetTextureFileName(LPCSTR texture_name);
     static TEX_INFO FindItem(LPCSTR texture_name, LPCSTR def_texture_name);
-    static void WriteLog();
+
+    // ⭐The whole table, read-only. The RmlUi menu turns it into RCSS
+    // @spritesheet blocks so an HTML screen can name the same sprites the legacy
+    // XML screens name (ui_rml.cpp, AttachSprites) -- without this the new front
+    // end would have to re-describe every atlas rectangle by hand.
+    static const xr_map<shared_str, TEX_INFO>& Textures() { return m_textures; }
 
 protected:
 
-    //	typedef xr_string region_name;
-    //	typedef xr_string shader_name;
-    //	typedef xr_map<region_name, Frect>				regions;
-    //	typedef xr_map<region_name, Frect>::iterator	regions_it;
-    //	typedef xr_map<shader_name, regions>			shared_textures;
-    //	typedef xr_map<shader_name, regions>::iterator	shared_textures_it;
-
     static xr_map<shared_str, TEX_INFO> m_textures;
-
-//	static	shared_textures		m_shTex;
-#ifdef DEBUG
-    static u32 m_time;
-#endif
 };

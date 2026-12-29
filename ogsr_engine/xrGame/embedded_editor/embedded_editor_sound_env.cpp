@@ -1,8 +1,12 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "imgui.h"
 #include "embedded_editor_sound_env.h"
 
+#ifdef _MSC_VER
 #include <mmeapi.h>
+#elif !defined(OPENAL)
+#define OPENAL // eax.h's portable branch (no dsound.h) -- the one xrSound builds on this platform
+#endif
 #include <../eax/Include/eax.h>
 
 /*
@@ -44,12 +48,6 @@ void ShowSoundEnvEditor(bool& show)
     ImGui::SliderFloat("EnvironmentSize", &env->EnvironmentSize, EAXLISTENER_MINENVIRONMENTSIZE, EAXLISTENER_MAXENVIRONMENTSIZE);
     ImGui::SliderFloat("EnvironmentDiffusion", &env->EnvironmentDiffusion, EAXLISTENER_MINENVIRONMENTDIFFUSION, EAXLISTENER_MAXENVIRONMENTDIFFUSION);
     ImGui::SliderFloat("AirAbsorptionHF", &env->AirAbsorptionHF, EAXLISTENER_MINAIRABSORPTIONHF, EAXLISTENER_MAXAIRABSORPTIONHF);
-
-/* // Закомментировано, т.к. у нас вот это Environment нигде не используется, его менять смысла нет.
-    ImGui::SliderInt("Current: ", reinterpret_cast<int*>(&env->Environment), 0, EAX_ENVIRONMENT_COUNT - 1);
-    ImGui::SameLine();
-    ImGui::Text(env_names[env->Environment]);
-*/
 
     if (ImGui::Button("Save"))
     {

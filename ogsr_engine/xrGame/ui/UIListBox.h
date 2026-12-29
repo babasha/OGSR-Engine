@@ -16,8 +16,6 @@ public:
 
     LPCSTR GetSelectedText();
     LPCSTR GetText(u32 idx);
-    void MoveSelectedUp();
-    void MoveSelectedDown();
     void SetSelectionTexture(LPCSTR texture);
     void SetItemHeight(float h);
     float GetItemHeight();
@@ -26,7 +24,6 @@ public:
     virtual void SetSelected(CUIWindow* w) { CUIScrollView::SetSelected(w); };
     u32 GetSelectedIDX();
     void SetSelectedIDX(u32 idx);
-    void SetSelectedTAG(u32 tag_val);
     void SetSelectedText(LPCSTR txt);
     void SetImmediateSelection(bool f);
 

@@ -3,11 +3,6 @@
 #include "Physics.h"
 #include "tri-colliderknoopc/dTriList.h"
 #include "PHJointDestroyInfo.h"
-///////////////////////////////////////////////////////////////
-///#pragma warning(disable:4995)
-////#include "../ode/src/collision_kernel.h"
-//#include <../ode/src/joint.h>
-//#include <../ode/src/objects.h>
 
 //#pragma warning(default:4995)
 ///////////////////////////////////////////////////////////////////
@@ -290,18 +285,10 @@ void CPHJoint::CreateSlider()
     dJointSetAMotorParam(m_joint1, dParamStopERP, axes[1].erp);
     dJointSetAMotorParam(m_joint1, dParamStopCFM, axes[1].cfm);
 
-    /////////////////////////////////////////////////////////////////////
-    /// dJointSetAMotorParam(m_joint1,dParamFudgeFactor ,0.1f);
-    // dJointSetAMotorParam(m_joint1,dParamFudgeFactor2 ,0.1f);
-    // dJointSetAMotorParam(m_joint1,dParamFudgeFactor3 ,0.1f);
-    /////////////////////////////////////////////////////////////////////////////
     dJointSetAMotorParam(m_joint1, dParamCFM, m_cfm);
     dJointSetSliderParam(m_joint, dParamCFM, m_cfm);
 }
 
-#ifdef ODE_SLOW_SOLVER
-#define FIX_BY_ONE_HINGE
-#endif
 void CPHJoint::CreateFullControl()
 {
     Fvector pos;
@@ -397,11 +384,6 @@ void CPHJoint::CreateFullControl()
 
     dJointSetAMotorParam(m_joint1, dParamStopERP3, axes[2].erp);
     dJointSetAMotorParam(m_joint1, dParamStopCFM3, axes[2].cfm);
-    /////////////////////////////////////////////////////////////////////
-    /// dJointSetAMotorParam(m_joint1,dParamFudgeFactor ,0.1f);
-    // dJointSetAMotorParam(m_joint1,dParamFudgeFactor2 ,0.1f);
-    // dJointSetAMotorParam(m_joint1,dParamFudgeFactor3 ,0.1f);
-    /////////////////////////////////////////////////////////////////////////////
     dJointSetAMotorParam(m_joint1, dParamCFM, m_cfm);
     dJointSetAMotorParam(m_joint1, dParamCFM2, m_cfm);
     dJointSetAMotorParam(m_joint1, dParamCFM3, m_cfm);
@@ -507,13 +489,8 @@ CPHJoint::CPHJoint(CPhysicsJoint::enumType type, CPhysicsElement* first, CPhysic
     eType = type;
     bActive = false;
 
-#ifndef ODE_SLOW_SOLVER
     m_erp = world_erp;
     m_cfm = world_cfm;
-#else
-    m_erp = world_erp;
-    m_cfm = world_cfm;
-#endif
 
     SPHAxis axis, axis2, axis3;
     axis2.set_direction(1, 0, 0);
@@ -1213,13 +1190,8 @@ CPHJoint::SPHAxis::SPHAxis()
     zero = 0.f;
     // erp=ERP(world_spring/5.f,world_damping*5.f);
     // cfm=CFM(world_spring/5.f,world_damping*5.f);
-#ifndef ODE_SLOW_SOLVER
     erp = world_erp;
     cfm = world_cfm;
-#else
-    erp = 0.3f;
-    cfm = 0.000001f;
-#endif
     direction.set(0, 0, 1);
     vs = vs_first;
     force = 0.f;
@@ -1231,11 +1203,9 @@ void CPHJoint::SPHAxis::set_sd_factors(float sf, float df, enumType jt)
     switch (jt)
     {
     case hinge2:
-#ifndef ODE_SLOW_SOLVER
         cfm = 0.f;
         erp = 1.f;
         break;
-#endif
     case ball:;
     case hinge:;
     case full_control:;

@@ -115,8 +115,6 @@ private:
     void evaluate_circle(float angle, float p[3]);
 
 public:
-    void ProjectOn() { project_to_workspace = 1; }
-    void ProjectOff() { project_to_workspace = 0; }
     //
     // Given the position of the R joint find the corresponding
     // swivel angle. Must call SetGoal or SetGoalPos first.
@@ -179,7 +177,6 @@ public:
     SRS() = default;
     ~SRS() = default;
     void Tmatrix(Matrix TT) { cpmatrix(TT, T); }
-    void Smatrix(Matrix SS) { cpmatrix(SS, S); }
     void SetTMatrix(const Matrix TT) { cpmatrix(T, TT); }
     void SetSMatrix(const Matrix SS) { cpmatrix(S, SS); }
     // Sets the goal for an aiming problem

@@ -69,7 +69,9 @@ public:
     // dynamics flushes, drawn once by Pass_WorldGlass after the opaque world
     // (GPU statics/trees/grass/sky), cleared there. ClearGlass() at frame start.
     void FlushGlass(FrameContext& ctx);
+    void FlushGlassFrames(VkCommandBuffer cmd, const Fmatrix& viewProj);   // their opaque texels, depth only, before FlushGlass
     void ClearGlass();
+    xr_vector<DrawItem>& MutableGlassItems() { return m_GlassItems; }
     bool HasGlass() const { return !m_GlassItems.empty(); }
     // Post-FlushGlass view (deduped): the particles pass re-draws these panes
     // into the heat-haze distortion RT = glass refraction (r_glass_refr).
@@ -92,6 +94,10 @@ public:
     // statics. Lets one shared queue carry per-object hemi without touching the
     // many Submit() overrides.
     void SetSubmitHemi(float h) { m_SubmitHemi = h; }
+
+    // Off for a queue filled on a worker thread (the far shadow map's caster collect): Push then touches nothing outside
+    // the queue -- no lightplanes cone registration (SynthCones is render-thread state). Default on.
+    void SetSideEffects(bool b) { m_SideEffects = b; }
 
     // Heightmap tessellation is statics-only: dynamic visuals carry a model
     // xform, but the world VS emits MODEL-space vWorldPos, so the TES distance
@@ -122,21 +128,31 @@ public:
     // cull (optional): per-item bounding-sphere vs frustum test — spot tiles /
     // point-cube faces collect their queue by range-SPHERE, but the actual
     // cone/face frustum is a small slice of it; this skips the rest.
+    // mvTarget: this flush is the CAMERA depth prepass, whose scope carries the
+    // RG16F motion attachment (r_mv_prepass) — bind the pipeline twins that declare
+    // it. The call site has to say so: nothing in the argument list distinguishes
+    // the camera prepass from a shadow target, and binding the wrong twin inside a
+    // dynamic-rendering scope is a validation error, not a wrong picture.
+    // screen: a camera pass, so solid statics show their front faces only
+    // (PipelineCache::StaticOneSided). Shadow targets keep every face.
     void FlushDepth(VkCommandBuffer cmd, const Fmatrix& vp, bool skipAlphaTested = false,
                     bool alphaTestedOnly = false, bool displaceTerrain = false,
-                    const CFrustum* cull = nullptr);
+                    const CFrustum* cull = nullptr, bool mvTarget = false, bool screen = false);
+
+    // NORMAL G-buffer flush for GTAO: the same statics this queue just laid into
+    // the depth prepass, re-rastered into the SSAO normal RT with depth TEST-only
+    // (LEQUAL, no write). Gives GTAO the vertex normal the colour pass shades
+    // with instead of a depth-derivative guess — see world_normal.vert.
+    // Terrain is deliberately NOT handled here: its prepass depth comes from the
+    // tessellated + snow-displaced pipeline, so an untessellated re-raster would
+    // fail LEQUAL and leave holes. Terrain keeps the depth-reconstructed normal
+    // until it gets its own normal pipeline.
+    void FlushNormals(VkCommandBuffer cmd, const Fmatrix& vp);
 
     size_t Size() const { return m_Items.size(); }
 
     // Read-only view of the queued items (diagnostics / GPU-driven overlap analysis).
     const xr_vector<DrawItem>& Items() const { return m_Items; }
-
-    // GPU-driven world split: drop items whose visual is in the GPU set
-    // (inGpuSet(vis) → drawn by WorldGPU::Draw*) AND dedup the rest by visual.
-    // The CPU world walk double-submits hierarchy children (parent recursion +
-    // own top-level entry) → ~3.7× redundant draws; this keeps one DrawItem per
-    // unique non-GPU visual. Call after SortByKey, before the prepass/color flush.
-    void DedupExclude(bool (*inGpuSet)(vkRender_Visual*));
 
 private:
     xr_vector<DrawItem> m_Items;
@@ -146,6 +162,7 @@ private:
     bool                m_AllowTess  = true;
     bool                m_ATEqual    = false;   // see SetATEqual
     bool                m_PrepassZ   = false;   // see SetPrepassZ
+    bool                m_SideEffects = true;   // see SetSideEffects
 };
 
 extern RenderQueue g_RenderQueue;

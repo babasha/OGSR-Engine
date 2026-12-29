@@ -98,7 +98,6 @@ struct PsiEquation
     //
     // Returns the critical points of the equation (1 or 2)
     //
-    int crit_points(float* c) const;
 
     //
     // Return the roots of the equation (1 or 2)

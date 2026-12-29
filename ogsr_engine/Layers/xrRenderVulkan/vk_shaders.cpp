@@ -26,6 +26,12 @@ CVulkanSPIRVLoader::CVulkanSPIRVLoader()
     // Game root = ApplicationPath + ".."
     m_BasePath = Core.ApplicationPath;
     m_BasePath += "..\\gamedata\\shaders\\";
+#if defined(__SWITCH__) || defined(__ANDROID__)
+    // No bin directory on Horizon: the NRO sits next to fsgame.ltx and gamedata, and cwd is that folder.
+    // The Windows-style "..\gamedata\shaders\" resolved to sdmc:/switch/gamedata and every .spv failed to open.
+    // Android: the "exe" is /system/bin/app_process; x_ray.cpp chdirs into the app's files folder.
+    m_BasePath = "gamedata/shaders/";
+#endif
 }
 
 // Destructor
@@ -44,10 +50,13 @@ VkShaderModule CVulkanSPIRVLoader::Load(const char* filename)
     }
 
     // Проверяем кэш
-    auto it = m_Modules.find(filename);
-    if (it != m_Modules.end()) {
-        // Shader already loaded (cached)
-        return it->second;
+    {
+        std::lock_guard<std::mutex> lk(m_ModulesMx);
+        auto it = m_Modules.find(filename);
+        if (it != m_Modules.end()) {
+            // Shader already loaded (cached)
+            return it->second;
+        }
     }
 
     Msg("[Vulkan] Loading shader: %s", filename);
@@ -73,7 +82,14 @@ VkShaderModule CVulkanSPIRVLoader::Load(const char* filename)
     }
 
     // Кэшируем
-    m_Modules[filename] = module;
+    {
+        std::lock_guard<std::mutex> lk(m_ModulesMx);
+        const auto [it, added] = m_Modules.try_emplace(filename, module);
+        if (!added) {   // another thread was first
+            vkDestroyShaderModule(VulkanHW.m_Device, module, nullptr);
+            return it->second;
+        }
+    }
 
     Msg("[Vulkan] Shader loaded successfully: %s (size: %zu bytes)", filename, code.size());
     return module;

@@ -37,11 +37,6 @@ private:
     typedef GroupHierarchyHolder::HIT_OBJECTS HIT_OBJECTS;
     typedef GroupHierarchyHolder::MEMBER_REGISTRY MEMBER_REGISTRY;
 
-#ifdef SQUAD_HIERARCHY_HOLDER_USE_LEADER
-private:
-    CEntity* m_leader;
-#endif // SQUAD_HIERARCHY_HOLDER_USE_LEADER
-
 private:
     u32 group_id;
     CSquadHierarchyHolder* m_squad;
@@ -91,12 +86,6 @@ public:
     void unregister_member(CEntity* member);
     IC CSquadHierarchyHolder& squad() const;
     IC u32 id() const { return group_id; };
-
-#ifdef SQUAD_HIERARCHY_HOLDER_USE_LEADER
-public:
-    void update_leader();
-    IC CEntity* leader() const;
-#endif // SQUAD_HIERARCHY_HOLDER_USE_LEADER
 };
 
 #include "group_hierarchy_holder_inline.h"

@@ -1,13 +1,132 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "xrServer.h"
-#include "hudmanager.h"
-#include "xrserver_objects.h"
+#include "HUDManager.h"
+#include "xrServer_Objects.h"
 
-#ifdef DEBUG
-#include "xrserver_objects_alife_items.h"
-#endif
+// Whether a spawn asked for by a real network client is carried out.
+// Registered in console_commands.cpp; NOT savable (see the note there).
+//
+// ⭐Default ON, and measured before it was: with it off a thrown bolt produced
+// nothing at all (13 drops across 6 throws, 01-08-2026), and with it on the same
+// harness threw four bolts that flew and landed -- confirmed on screen. It stays
+// a switch only so the acceptance can be turned off if a client is ever caught
+// abusing it; the game does not work with it off.
+int g_sv_client_spawns = 1;
 
-CSE_Abstract* xrServer::Process_spawn(NET_Packet& P, ClientID sender, BOOL bSpawnWithClientsMainEntityAsParent, CSE_Abstract* tpExistedEntity)
+namespace
+{
+// The section name sits first in the spawn payload. Read and put back, so the
+// drop can name what it dropped -- a refusal that cannot say what it refused
+// is nearly as unhelpful as no message at all.
+void peek_section(NET_Packet& P, string64& out)
+{
+    out[0] = 0;
+    const u32 saved = P.r_tell();
+    if (!P.r_eof())
+        P.r_stringZ(out);
+    P.r_seek(saved);
+}
+} // namespace
+
+// ⭐⭐⭐A stock gate that had never met a client it did not host.
+//
+// xrServer::OnMessage used to read
+//
+//     case M_SPAWN: if (CL->flags.bLocal) Process_spawn(P, sender);
+//
+// and in the engine this fork came from that condition is always true: there is
+// exactly one client, it lives in this process, and create_direct_client() makes
+// it local. Nothing was ever gated. The moment a GNS client connects the
+// condition becomes FALSE for it (OnNetClientConnected sets bLocal false, and it
+// must -- half the update path keys off that flag), and every spawn a player's
+// client asks for is discarded. Without a word: no refusal, no counter, nothing
+// on either side of the wire.
+//
+// What that costs is larger than it looks, because a client asks for a spawn far
+// more often than "spawn" suggests. CMissile does not create the object it
+// throws; it spawns a fake missile parented to the item in hand and then detaches
+// it. So the drop meant a thrown bolt produced no bolt -- CBolt::Throw finds
+// m_fake_missile still null and returns, silently, which is exactly the symptom
+// that opened this hunt. Unloading a magazine into a fresh ammo box goes the same
+// way, and so does anything else built on CLevel::spawn_item from the client.
+//
+// ⚠So the gate cannot simply be deleted either: "any client may ask the server to
+// create any object" is a spawn-anything cheat. The rule below is the same one
+// the destroy path settled on -- a client may spawn something INTO a body it
+// drives, and nothing else.
+void xrServer::Process_spawn_from_client(NET_Packet& P, ClientID sender, xrClientData* CL)
+{
+    if (CL && CL->flags.bLocal)
+    {
+        Process_spawn(P, sender); // the in-process client: unchanged
+        return;
+    }
+
+    string64 section;
+    peek_section(P, section);
+
+    if (!g_sv_client_spawns)
+    {
+        // Counted rather than printed per event: this is the instrument that
+        // says whether the throw asks once or asks in a loop, and a throttled
+        // line cannot answer that.
+        static u32 s_dropped = 0;
+        static u32 s_last_report_ms = 0;
+        ++s_dropped;
+        if (s_dropped <= 8 || Device.dwTimeGlobal - s_last_report_ms >= 1000)
+        {
+            Msg("! [spawn] DROPPED M_SPAWN '%s' from client %u (bLocal=0, sv_client_spawns=0) -- %u dropped so far", section, sender.value(), s_dropped);
+            s_last_report_ms = Device.dwTimeGlobal;
+        }
+        return;
+    }
+
+    CSE_Abstract* E = Process_spawn(P, sender, FALSE, nullptr, true);
+    if (E)
+        Msg("~ [spawn] client %u spawned '%s' as id=%u under parent %u", sender.value(), section, E->ID, E->ID_Parent);
+}
+
+// May this client ask for this object to be created?
+//
+// The honest question is not who owns the record -- the server owns every record
+// -- but whose body the thing is being put inside. Walk the parent chain to its
+// root and require that root to be an entity this client drives. For the bolt
+// that chain is fake missile -> bolt -> actor, and the actor is the client's.
+bool xrServer::client_may_spawn(xrClientData* CL, CSE_Abstract* E, CSE_Abstract* e_parent)
+{
+    if (!CL || !E)
+        return false;
+
+    if (!e_parent)
+    {
+        // Parentless: an object placed straight into the world. No client needs
+        // this today (the throw path is parented), and allowing it would be the
+        // spawn-anything hole. Refused loudly -- if something legitimate turns
+        // out to need it, this line is how we will find out.
+        Msg("! [spawn] REFUSED parentless spawn '%s' from client %u -- only spawns into a body the client drives are accepted", *E->s_name, CL->ID.value());
+        return false;
+    }
+
+    CSE_Abstract* root = e_parent;
+    for (int hops = 0; hops < 16 && root && root->ID_Parent != 0xffff; ++hops)
+    {
+        CSE_Abstract* next = game->get_entity_from_eid(root->ID_Parent);
+        if (!next)
+            break;
+        root = next;
+    }
+
+    const bool drives_it = root && ((CL->owner && root->ID == CL->owner->ID) || net_client_controls(root->ID));
+    if (!drives_it)
+    {
+        Msg("! [spawn] REFUSED '%s' from client %u: parent chain roots at %s[%u], which this client does not drive", *E->s_name, CL->ID.value(),
+            root ? root->name_replace() : "?", root ? root->ID : 0xffff);
+        return false;
+    }
+    return true;
+}
+
+CSE_Abstract* xrServer::Process_spawn(NET_Packet& P, ClientID sender, BOOL bSpawnWithClientsMainEntityAsParent, CSE_Abstract* tpExistedEntity, bool from_net_client)
 {
     // create server entity
     xrClientData* CL = ID_to_client(sender);
@@ -33,13 +152,6 @@ CSE_Abstract* xrServer::Process_spawn(NET_Packet& P, ClientID sender, BOOL bSpaw
     else
     {
         VERIFY(E->m_bALifeControl);
-        //		E->owner			= CL;
-        //		if (CL != NULL)
-        //		{
-        //			int x=0;
-        //			x=x;
-        //		};
-        //		E->m_bALifeControl = true;
     }
 
     CSE_Abstract* e_parent = 0;
@@ -53,6 +165,15 @@ CSE_Abstract* xrServer::Process_spawn(NET_Packet& P, ClientID sender, BOOL bSpaw
             F_entity_Destroy(E);
             return NULL;
         }
+    }
+
+    // The authority check for a spawn a network client asked for. Placed here
+    // because it needs the parsed entity and its parent, and before anything
+    // that mutates server state -- a refusal must leave no trace but the log.
+    if (from_net_client && !tpExistedEntity && !client_may_spawn(CL, E, e_parent))
+    {
+        F_entity_Destroy(E);
+        return NULL;
     }
 
     // check if we can assign entity to some client

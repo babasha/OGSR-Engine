@@ -6,13 +6,22 @@
 //	Description : Agent location manager
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "agent_location_manager.h"
 #include "agent_manager.h"
 #include "agent_member_manager.h"
 #include "agent_enemy_manager.h"
 #include "ai/stalker/ai_stalker.h"
 #include "cover_point.h"
+
+// ⭐Two stalkers after covers less than 5 m apart: the one nearer his keeps it.
+// Stock compared squared distances with a 2 m^2 slack -- next to nothing -- so
+// in a crowd whoever had walked a step closer kicked the other out, the other
+// re-picked a cover next to it and kicked back. 📏06-10 13:55: 17 villagers,
+// Волк going to (-205.1), (-208.6), (-203.0), (-208.6), (-205.1) a second apart
+// for ten seconds and never getting there. Now the newcomer must be nearer by
+// this much, so one already there, or nearly, is left alone.
+constexpr float COVER_YIELD_MARGIN = 3.f;
 
 const float MIN_SUITABLE_ENEMY_DISTANCE = 3.f; // 10.f;
 
@@ -84,7 +93,7 @@ bool CAgentLocationManager::suitable(CAI_Stalker* object, const CCoverPoint* loc
             // so member cover is too close
             //			if ((*I)->object().Position().distance_to_sqr(location->position()) <= object->Position().distance_to_sqr(location->position()))
             // check if member to its cover is more close than we to our cover
-            if ((*I)->object().Position().distance_to_sqr((*I)->cover()->m_position) <= object->Position().distance_to_sqr(location->position()) + 2.f)
+            if ((*I)->object().Position().distance_to((*I)->cover()->m_position) <= object->Position().distance_to(location->position()) + COVER_YIELD_MARGIN)
                 return (false);
     }
 
@@ -118,7 +127,9 @@ void CAgentLocationManager::make_suitable(CAI_Stalker* object, const CCoverPoint
             continue;
 
         // check if member cover is too close
-        if ((*I)->cover()->m_position.distance_to_sqr(location->position()) <= _sqr(5.f))
+        // and he is the farther from his, by the margin suitable() gives way by
+        if ((*I)->cover()->m_position.distance_to_sqr(location->position()) <= _sqr(5.f) &&
+            (*I)->object().Position().distance_to((*I)->cover()->m_position) > object->Position().distance_to(location->position()) + COVER_YIELD_MARGIN)
         {
             //			Msg						("%6d : object [%s] disabled cover for object [%s]",Device.dwFrame,*object->cName(),*(*I)->object().cName());
             (*I)->object().on_cover_blocked((*I)->cover());

@@ -190,19 +190,6 @@
 			<options_item entry="hud_fov" group="mm_opt_video_adv"/>
 		</track_hud_fov>
 
-		<cap_r__smap_size x="5" y="5" width="143" height="21">
-			<text font="letterica16" r="215" g="195" b="170">ui_mm_r__smap_size</text>
-		</cap_r__smap_size>
-		<list_r__smap_size x="249" y="0" width="190" height="21">
-			<options_item entry="r__smap_cascade0_size" group="mm_opt_video_adv"/>
-			<text_color>
-				<e r="216" g="186" b="140"/>
-				<d r="227" g="199" b="178"/>
-			</text_color>
-			<list_font_s r="240" g="217" b="182"/>
-			<list_font r="216" g="186" b="140" font="letterica16"/>
-		</list_r__smap_size>
-
 		<cap_r2_sun_near x="5" y="5" width="143" height="21">
 			<text font="letterica16" r="215" g="195" b="170">ui_mm_r2_sun_near</text>
 		</cap_r2_sun_near>
@@ -224,63 +211,12 @@
 			<options_item entry="cam_inert" group="mm_opt_video_adv"/>
 		</track_cam_inert>
 
-		<cap_r2_sun_details x="5" y="5" width="143" height="21">
-			<text font="letterica16" r="215" g="195" b="170">ui_mm_r2_sun_details</text>
-		</cap_r2_sun_details>
-		<check_r2_sun_details x="249" y="0" width="30" height="21">
-			<options_item entry="r2_sun_details" group="mm_opt_video_adv"/>
-		</check_r2_sun_details>
-
- 		<cap_r2_sun_lumscale x="5" y="5" width="143" height="21">
-			<text font="letterica16" r="215" g="195" b="170">ui_mm_r2_sun_lumscale</text>
-		</cap_r2_sun_lumscale>
-		<track_r2_sun_lumscale x="249" y="0" width="190" height="21" invert="0" step="0.1">
-			<options_item entry="r2_sun_lumscale" group="mm_opt_video_adv"/>
-		</track_r2_sun_lumscale>
-
-		<cap_r2_sun_lumscale_amb x="5" y="5" width="143" height="21">
-			<text font="letterica16" r="215" g="195" b="170">ui_mm_r2_sun_lumscale_amb</text>
-		</cap_r2_sun_lumscale_amb>
-		<track_r2_sun_lumscale_amb x="249" y="0" width="190" height="21" invert="0" step="0.1">
-			<options_item entry="r2_sun_lumscale_amb" group="mm_opt_video_adv"/>
-		</track_r2_sun_lumscale_amb>
-
-		<cap_r2_sun_lumscale_hemi x="5" y="5" width="143" height="21">
-			<text font="letterica16" r="215" g="195" b="170">ui_mm_r2_sun_lumscale_hemi</text>
-		</cap_r2_sun_lumscale_hemi>
-		<track_r2_sun_lumscale_hemi x="249" y="0" width="190" height="21" invert="0" step="0.5">
-			<options_item entry="r2_sun_lumscale_hemi" group="mm_opt_video_adv"/>
-		</track_r2_sun_lumscale_hemi>
-
-		<cap_r2_tf_mipbias x="5" y="5" width="143" height="21">
-			<text font="letterica16" r="215" g="195" b="170">ui_mm_r2_tf_mipbias</text>
-		</cap_r2_tf_mipbias>
-		<track_r2_tf_mipbias x="249" y="0" width="190" height="21" invert="1" step="0.25">
-			<options_item entry="r__tf_mipbias" group="mm_opt_video_adv"/>
-		</track_r2_tf_mipbias>
-
 		<cap_r2_sun_near_border x="5" y="5" width="143" height="21">
 			<text font="letterica16" r="215" g="195" b="170">ui_mm_r2_sun_near_border</text>
 		</cap_r2_sun_near_border>
 		<track_r2_sun_near_border x="249" y="0" width="190" height="21" invert="0" step="0.1">
 			<options_item entry="r2_sun_near_border" group="mm_opt_video_adv"/>
 		</track_r2_sun_near_border>
-
-		<cap_r2_tonemap x="5" y="5" width="143" height="21">
-			<text font="letterica16" r="215" g="195" b="170">ui_mm_r2_tonemap</text>
-		</cap_r2_tonemap>
-		<check_r2_tonemap x="249" y="0" width="30" height="21">
-			<options_item entry="r2_tonemap" group="mm_opt_video_adv"/>
-		</check_r2_tonemap>
-		
-		<cap_r2_tonemap_middlegray x="5" y="5" width="143" height="21">
-			<text font="letterica16" r="215" g="195" b="170">ui_mm_r2_tonemap_middlegray</text>
-		</cap_r2_tonemap_middlegray>
-		<track_r2_tonemap_middlegray x="249" y="0" width="190" height="21" invert="0" step="0.1">
-			<options_item entry="r2_tonemap_middlegray" group="mm_opt_video_adv"/>
-		</track_r2_tonemap_middlegray>
-
-
 
         <cap_vis_dist x="5" y="5" width="143" height="21">
             <text font="letterica16" r="215" g="195" b="170">ui_mm_vis_distance</text>
@@ -295,13 +231,6 @@
         <track_geometry_lod x="249" y="0" width="190" height="21" step="0.1" min="0.5" max="1.0">
             <options_item entry="r__geometry_lod" group="mm_opt_video_adv"/>
         </track_geometry_lod>
-
-        <cap_dyn_opt_dist x="5" y="5" width="143" height="21">
-            <text font="letterica16" r="215" g="195" b="170">ui_mm_dyn_opt_dist</text>
-        </cap_dyn_opt_dist>
-        <track_dyn_opt_dist x="249" y="0" width="190" height="21" step="0.1">
-            <options_item entry="r__dyn_opt_dist" group="mm_opt_video_adv"/>
-        </track_dyn_opt_dist>
 
         <cap_detail_density x="5" y="5" width="143" height="21">
             <text font="letterica16" r="215" g="195" b="170">ui_mm_detail_density</text>
@@ -351,25 +280,31 @@
 			<list_font r="216" g="186" b="140" font="letterica16"/>
         </list_msaa>
 
-		<cap_aa x="5" y="5" width="143" height="21">
-            <text font="letterica16" r="215" g="195" b="170">ui_mm_r_aa_mode</text>
-        </cap_aa>
-        <list_aa x="249" y="0" width="190" height="21" list_length="5" always_show_scroll="0">
-            <options_item entry="r_aa_mode" group="mm_opt_video_adv" depend="vid"/>
+		<cap_upscaler x="5" y="5" width="143" height="21">
+            <text font="letterica16" r="215" g="195" b="170">ui_mm_r_upscaler</text>
+        </cap_upscaler>
+        <list_upscaler x="249" y="0" width="190" height="21" list_length="5" always_show_scroll="0">
+            <options_item entry="r_upscaler" group="mm_opt_video_adv" depend="vid"/>
 			<text_color>
 				<e r="216" g="186" b="140"/>
 				<d r="227" g="199" b="178"/>
 			</text_color>
 			<list_font_s r="240" g="217" b="182"/>
 			<list_font r="216" g="186" b="140" font="letterica16"/>
-        </list_aa>
+        </list_upscaler>
 
-        <cap_cas x="5" y="5" width="143" height="21">
-            <text font="letterica16" r="215" g="195" b="170">ui_mm_cas</text>
-        </cap_cas>
-        <track_cas x="249" y="0" width="190" height="21" step="0.01">
-            <options_item entry="r_aa_cas" group="mm_opt_video_adv" depend="vid"/>
-        </track_cas>
+		<cap_upscale_q x="5" y="5" width="143" height="21">
+            <text font="letterica16" r="215" g="195" b="170">ui_mm_r_upscale_quality</text>
+        </cap_upscale_q>
+        <list_upscale_q x="249" y="0" width="190" height="21" list_length="5" always_show_scroll="0">
+            <options_item entry="r_upscale_quality" group="mm_opt_video_adv" depend="vid"/>
+			<text_color>
+				<e r="216" g="186" b="140"/>
+				<d r="227" g="199" b="178"/>
+			</text_color>
+			<list_font_s r="240" g="217" b="182"/>
+			<list_font r="216" g="186" b="140" font="letterica16"/>
+        </list_upscale_q>
 
         <cap_r2_sun x="5" y="5" width="143" height="21">
             <text font="letterica16" r="215" g="195" b="170">ui_mm_r2_sun</text>
@@ -385,67 +320,12 @@
             <options_item entry="r1_detail_textures" group="mm_opt_video"/>
         </check_r1_detail_textures>
 
-        <cap_r2_detail_bump x="5" y="5" width="143" height="21">
-            <text font="letterica16" r="215" g="195" b="170">ui_mm_r2_detail_bump</text>
-        </cap_r2_detail_bump>
-        <check_r2_detail_bump x="249" y="0" width="30" height="21">
-            <options_item entry="r2_detail_bump" group="mm_opt_video"/>
-        </check_r2_detail_bump>
-
-        <cap_r2_steep_parallax x="5" y="5" width="143" height="21">
-            <text font="letterica16" r="215" g="195" b="170">ui_mm_r2_steep_parallax</text>
-        </cap_r2_steep_parallax>
-        <check_r2_steep_parallax x="249" y="0" width="30" height="21">
-            <options_item entry="r2_steep_parallax" group="mm_opt_video"/>
-        </check_r2_steep_parallax>
-
-        <cap_r2_sun_quality x="5" y="5" width="143" height="21">
-            <text font="letterica16" r="215" g="195" b="170">ui_mm_r2_sun_quality</text>
-        </cap_r2_sun_quality>
-        <list_r2_sun_quality x="249" y="0" width="190" height="21" list_length="3">
-            <options_item entry="r2_sun_quality" group="mm_opt_video"/>
-			<text_color>
-				<e r="216" g="186" b="140"/>
-				<d r="227" g="199" b="178"/>
-			</text_color>
-			<list_font_s r="240" g="217" b="182"/>
-			<list_font r="216" g="186" b="140" font="letterica16"/>
-        </list_r2_sun_quality>
-
-        <cap_r3_dynamic_wet_surfaces x="5" y="5" width="143" height="21">
-            <text font="letterica16" r="215" g="195" b="170">ui_mm_r3_dynamic_wet_surfaces</text>
-        </cap_r3_dynamic_wet_surfaces>
-        <check_r3_dynamic_wet_surfaces x="249" y="0" width="30" height="21">
-            <options_item entry="r3_dynamic_wet_surfaces" group="mm_opt_video"/>
-        </check_r3_dynamic_wet_surfaces>
-
-        <cap_r3_volumetric_smoke x="5" y="5" width="143" height="21">
-            <text font="letterica16" r="215" g="195" b="170">ui_mm_r3_volumetric_smoke</text>
-        </cap_r3_volumetric_smoke>
-        <check_r3_volumetric_smoke x="249" y="0" width="30" height="21">
-            <options_item entry="r3_volumetric_smoke" group="mm_opt_video"/>
-        </check_r3_volumetric_smoke>
-
-        <cap_light_distance x="5" y="5" width="143" height="21">
-            <text font="letterica16" r="215" g="195" b="170">ui_mm_light_distance</text>
-        </cap_light_distance>
-        <track_light_distance x="249" y="0" width="190" height="21">
-            <options_item entry="r2_slight_fade" group="mm_opt_video_adv"/>
-        </track_light_distance>
-
         <cap_npc_torch x="5" y="5" width="143" height="21">
             <text font="letterica16" r="215" g="195" b="170">ui_mm_npc_torch</text>
         </cap_npc_torch>
         <check_npc_torch x="249" y="0" width="30" height="21">
             <options_item entry="ai_use_torch_dynamic_lights" group="mm_opt_video_adv"/>
         </check_npc_torch>
-
-        <cap_particles_distance x="5" y="5" width="143" height="21">
-            <text font="letterica16" r="215" g="195" b="170">ui_mm_sun_quality</text>
-        </cap_particles_distance>
-        <track_particles_distance x="249" y="0" width="190" height="21" step="0.1">
-            <options_item entry="r2_ls_squality" group="mm_opt_video_adv"/>
-        </track_particles_distance>
 
         <cap_vsync x="5" y="5" width="143" height="21">
             <text font="letterica16" r="215" g="195" b="170">ui_mm_vsync</text>
@@ -460,32 +340,6 @@
         <check_60hz x="249" y="0" width="30" height="21">
             <options_item entry="rs_refresh_60hz" group="mm_opt_video_adv" depend="vid"/>
         </check_60hz>
-
-        <cap_sun_shafts x="5" y="5" width="143" height="21">
-            <text font="letterica16" r="215" g="195" b="170">ui_mm_r2_sunshafts_mode</text>
-        </cap_sun_shafts>
-        <list_sun_shafts x="249" y="0" width="190" height="21" list_length="6" always_show_scroll="1">
-            <options_item entry="r_sunshafts_mode" group="mm_opt_video" depend="vid"/>
-			<text_color>
-				<e r="216" g="186" b="140"/>
-				<d r="227" g="199" b="178"/>
-			</text_color>
-			<list_font_s r="240" g="217" b="182"/>
-			<list_font r="216" g="186" b="140" font="letterica16"/>
-        </list_sun_shafts>
-
-        <cap_ao_mode x="5" y="5" width="143" height="21">
-            <text font="letterica16" r="215" g="195" b="170">ui_mm_ao_mode</text>
-        </cap_ao_mode>
-        <list_ao_mode x="249" y="0" width="190" height="21" always_show_scroll="1">
-            <options_item entry="r_ao_mode" group="mm_opt_video" depend="restart"/>
-			<text_color>
-				<e r="216" g="186" b="140"/>
-				<d r="227" g="199" b="178"/>
-			</text_color>
-			<list_font_s r="240" g="217" b="182"/>
-			<list_font r="216" g="186" b="140" font="letterica16"/>
-        </list_ao_mode>
 
         <cap_ssao x="5" y="5" width="143" height="21">
             <text font="letterica16" r="215" g="195" b="170">ui_mm_ssao_quality</text>
@@ -528,48 +382,6 @@
             <options_item entry="g_dof_zoom" group="mm_opt_video_adv" depend="vid"/>
         </check_dof_zoom>
 
-		<cap_dof_zoom_param x="5" y="5" width="143" height="21">
-            <text font="letterica16" r="215" g="195" b="170">ui_mm_dof_zoom_param</text>
-        </cap_dof_zoom_param>
-        <track_dof_zoom_param x="249" y="0" width="190" height="21" step="0.01">
-            <options_item entry="ssfx_wpn_dof_2" group="mm_opt_video_adv"/>
-        </track_dof_zoom_param>
-
-        <cap_mblur x="5" y="5" width="143" height="21">
-            <text font="letterica16" r="215" g="195" b="170">ui_mm_mblur</text>
-        </cap_mblur>
-        <check_mblur x="249" y="0" width="30" height="21">
-            <options_item entry="r2_mblur_enable" group="mm_opt_video_adv" depend="vid"/>
-        </check_mblur>
-
-        <cap_mblur_param x="5" y="5" width="143" height="21">
-            <text font="letterica16" r="215" g="195" b="170">ui_mm_mblur_param</text>
-        </cap_mblur_param>
-        <track_mblur_param x="249" y="0" width="190" height="21" step="0.01">
-            <options_item entry="r2_mblur" group="mm_opt_video_adv"/>
-        </track_mblur_param>
-
-        <cap_3dss_scale_factor x="5" y="5" width="143" height="21">
-            <text font="letterica16" r="215" g="195" b="170">ui_mm_3dss_scale_factor</text>
-        </cap_3dss_scale_factor>
-        <track_3dss_scale_factor x="249" y="0" width="190" height="21" step="0.01">
-            <options_item entry="r_3dss_scale_factor" group="mm_opt_video_adv"/>
-        </track_3dss_scale_factor>
-
-        <cap_volumetric_light x="5" y="5" width="143" height="21">
-            <text font="letterica16" r="215" g="195" b="170">ui_mm_volumetric_light</text>
-        </cap_volumetric_light>
-        <check_volumetric_light x="249" y="0" width="30" height="21">
-            <options_item entry="r2_volumetric_lights" group="mm_opt_video_adv" depend="vid"/>
-        </check_volumetric_light>
-
-        <cap_tessellation x="5" y="5" width="143" height="21">
-            <text font="letterica16" r="215" g="195" b="170">ui_mm_r4_enable_tessellation</text>
-        </cap_tessellation>
-        <check_tessellation x="249" y="0" width="30" height="21">
-            <options_item entry="r4_enable_tessellation" group="mm_opt_video_adv" depend="vid"/>
-        </check_tessellation>
-
         <cap_r3_msaa_alphatest x="5" y="5" width="143" height="21">
             <text font="letterica16" r="215" g="195" b="170">ui_mm_msaa_alphatest</text>
         </cap_r3_msaa_alphatest>
@@ -590,34 +402,6 @@
             <options_item entry="r3_msaa_opt" group="mm_opt_video_adv" depend="vid"/>
         </check_r3_msaa_opt>
 
-		<cap_r2_rain_drops x="5" y="5" width="143" height="21">
-			<text font="letterica16" r="215" g="195" b="170">ui_mm_r2_rain_drops</text>
-		</cap_r2_rain_drops>
-		<check_r2_rain_drops x="249" y="0" width="30" height="21">
-			<options_item entry="r2_rain_drops" group="mm_opt_video_adv"/>
-		</check_r2_rain_drops>
-
-		<cap_r2_mask x="5" y="5" width="143" height="21">
-			<text font="letterica16" r="215" g="195" b="170">ui_mm_r2_mask</text>
-		</cap_r2_mask>
-		<check_r2_mask x="249" y="0" width="30" height="21">
-			<options_item entry="r2_mask" group="mm_opt_video_adv"/>
-		</check_r2_mask>	
-
-		<cap_lens_flare x="5" y="5" width="143" height="21">
-			<text font="letterica16" r="215" g="195" b="170">ui_mm_lens_flare</text>
-		</cap_lens_flare>
-		<check_lens_flare x="249" y="0" width="30" height="21">
-			<options_item entry="r_lens_flare" group="mm_opt_video_adv"/>
-		</check_lens_flare>	
-
-		<cap_r2_visor_refl x="5" y="5" width="143" height="21">
-			<text font="letterica16" r="215" g="195" b="170">ui_mm_r2_visor_refl</text>
-		</cap_r2_visor_refl>
-		<check_r2_visor_refl x="249" y="0" width="30" height="21">
-			<options_item entry="r2_visor_refl" group="mm_opt_video_adv"/>
-		</check_r2_visor_refl>	
-
 		<cap_r2_actor_shadow x="5" y="5" width="143" height="21">
 			<text font="letterica16" r="215" g="195" b="170">ui_mm_r2_actor_shadow</text>
 		</cap_r2_actor_shadow>
@@ -625,33 +409,12 @@
 			<options_item entry="g_actor_shadow" group="mm_opt_video_adv"/>
 		</check_r2_actor_shadow>
 
-		<cap_r_sslr_enable x="5" y="5" width="143" height="21">
-			<text font="letterica16" r="215" g="195" b="170">r_sslr_enable</text>
-		</cap_r_sslr_enable>
-		<check_r_sslr_enable x="249" y="0" width="30" height="21">
-			<options_item entry="r_sslr_enable" group="mm_opt_video_adv"/>
-		</check_r_sslr_enable>
-
 		<cap_3d_scopes_fps_factor x="5" y="5" width="143" height="21">
 			<text font="letterica16" r="215" g="195" b="170">ui_mm_3d_scopes_fps_factor</text>
 		</cap_3d_scopes_fps_factor>
 		<track_3d_scopes_fps_factor x="249" y="0" width="190" height="21" is_integer="1" step="1">
 			<options_item entry="g_3d_scopes_fps_factor" group="mm_opt_video_adv"/>
 		</track_3d_scopes_fps_factor>
-
-		<cap_terrain_parallax x="5" y="5" width="143" height="21">
-			<text font="letterica16" r="215" g="195" b="170">ui_mm_terrain_parallax</text>
-		</cap_terrain_parallax>
-		<check_terrain_parallax x="249" y="0" width="30" height="21">
-			<options_item entry="r_terrain_parallax_enable" group="mm_opt_video_adv"/>
-		</check_terrain_parallax>
-
-		<cap_mt_texload x="5" y="5" width="143" height="21">
-			<text font="letterica16" r="215" g="195" b="170">ui_mm_mt_texload</text>
-		</cap_mt_texload>
-		<check_mt_texload x="249" y="0" width="30" height="21">
-			<options_item entry="r_mt_texload" group="mm_opt_video_adv"/>
-		</check_mt_texload>
 
 		<btn_to_simply x="342" y="325" width="111" height="29">
 			<text align="c" font="letterica16" r="227" g="199" b="178">ui_mm_simply</text>

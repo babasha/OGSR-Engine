@@ -9,7 +9,7 @@
 #pragma once
 
 #include "space_restriction_base.h"
-#include "..\xr_3da\xr_collide_form.h"
+#include "../xr_3da/xr_collide_form.h"
 
 class CSpaceRestrictor;
 
@@ -39,9 +39,6 @@ public:
     IC virtual bool shape() const;
     IC virtual bool default_restrictor() const;
     virtual Fsphere sphere() const;
-#ifdef DEBUG
-    void test_correctness();
-#endif
 };
 
 #include "space_restriction_shape_inline.h"

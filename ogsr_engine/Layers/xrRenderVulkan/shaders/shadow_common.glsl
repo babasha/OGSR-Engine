@@ -22,15 +22,30 @@ float spotShadowF(vec3 wp, float range, int tile)
     uv.y = 1.0 - uv.y;
     if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 || ndc.z > 1.0) return 1.0;
     float f    = max(range, 1.0);
-    float zRef = spotLinZ(ndc.z, f) - 0.08;   // 8 cm world bias, range-independent
+    float zRef = lampShadowRef(spotLinZ(ndc.z, f), 0.02);   // world bias capped at 8 cm
     // Tile rect in atlas UV, inset 1.5 texels so PCF taps never leak into a
     // neighbouring tile.
     const vec2 kTileScale = vec2(0.25, 0.5);              // 1/4 cols, 1/2 rows
     vec2  texel = 1.0 / vec2(textureSize(uSpotShadow, 0));   // atlas texel
     vec2  tBase = vec2(float(tile & 3), float(tile >> 2)) * kTileScale;
+    // |spot_flash.w| = the part of the tile the map was rendered into (r_spot_scale),
+    // negative = the one-gather PCF (r_spot_pcf 0).
+    float tScale = abs(L.spot_flash.w) > 0.01 ? abs(L.spot_flash.w) : 1.0;
     vec2  tMin  = tBase + texel * 1.5;
-    vec2  tMax  = tBase + kTileScale - texel * 1.5;
-    vec2  auv   = tBase + uv * kTileScale;
+    vec2  tMax  = tBase + kTileScale * tScale - texel * 1.5;
+    vec2  auv   = tBase + uv * (kTileScale * tScale);
+    if (L.spot_flash.w < 0.0) {
+        // 2x2 bilinear-weighted compare from ONE gather (cascTap's recipe) instead of
+        // the 9 fetches below: the cheap receiver for the Switch. Leaves out the grass
+        // blend below too (the Switch has no grass casters in the spot maps).
+        vec2 sz = vec2(textureSize(uSpotShadow, 0));
+        vec2 t  = auv * sz - 0.5;
+        vec2 fr = fract(t);
+        vec4 d  = textureGather(uSpotShadow, clamp((floor(t) + 1.0) / sz, tMin, tMax), 0);
+        vec4 c  = vec4(zRef <= spotLinZ(d.x, f), zRef <= spotLinZ(d.y, f),
+                       zRef <= spotLinZ(d.z, f), zRef <= spotLinZ(d.w, f));
+        return mix(mix(c.w, c.z, fr.x), mix(c.x, c.y, fr.x), fr.y);
+    }
     float sum = 0.0;
     for (int y = -1; y <= 1; ++y)
         for (int x = -1; x <= 1; ++x)
@@ -66,9 +81,7 @@ float pointShadowF(vec3 wp, vec3 lp, float range, int cube)
     // fire's radius was lit yet cast NO shadow (his depth gap fell inside the bias).
     vec3 d = wp - lp;
     float z = max(max(abs(d.x), abs(d.y)), abs(d.z));
-    const float n = 0.1;                 // kPointNear (ComputePointFaceVP)
-    float f    = max(range, 1.0);
-    float zRef = z - 0.08;               // 8 cm world bias, range-independent
+    float zRef = lampShadowRef(z, 2.0 / float(textureSize(uPointShadow, 0).x));               // world bias capped at 8 cm
     // 3x3 PCF, like the spot tiles: a blade by the fire projects onto a wall
     // hugely magnified, so the 512 cube's texels read as hard pixel squares
     // with 1 tap. Offsets step one cube texel in the plane perpendicular to
@@ -82,7 +95,7 @@ float pointShadowF(vec3 wp, vec3 lp, float range, int cube)
         for (int x = -1; x <= 1; ++x) {
             vec3 dd = d + (t1 * float(x) + t2 * float(y)) * texel;
             float zMap = texture(uPointShadow, vec4(dd, float(cube))).r;
-            zMap = n * f / max(f - zMap * (f - n), 1e-4);
+            zMap = pointLinZ(zMap, range);
             sum += (zRef <= zMap) ? 1.0 : 0.0;
         }
     return sum * (1.0 / 9.0);
@@ -107,6 +120,7 @@ vec4 pointDebugOverlay(vec3 wp)
         float r  = L.lights[i].pos.w;
         if (dot(dv, dv) >= r * r) continue;
         reach = 1.0;
+        setPointNear(L.lights[i].color.w);
         shadow = min(shadow, pointShadowF(wp, L.lights[i].pos.xyz, r, cube));
     }
     if (reach < 0.5) return vec4(0.0);

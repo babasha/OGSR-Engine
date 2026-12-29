@@ -1,5 +1,5 @@
-#include "stdafx.h"
-#include "postprocessanimator.h"
+#include "StdAfx.h"
+#include "PostprocessAnimator.h"
 #include "ActorEffector.h"
 
 // postprocess value LOAD method implementation
@@ -64,7 +64,7 @@ void CPostprocessAnimator::Load(LPCSTR name)
     {
         if (!xr_strcmp(ext, POSTPROCESS_FILE_EXTENSION))
         {
-            IReader* F = FS.r_open(full_path);
+            IReader* F = FS.r_open_cached(full_path); // a .ppe on every hit on the player
             u32 dwVersion = F->r_u32();
             // load base color
             VERIFY(m_Params[0]);

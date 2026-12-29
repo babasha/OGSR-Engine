@@ -6,18 +6,23 @@
 #include "ik_anim_state.h"
 #include "CharacterPhysicsSupport.h"
 #include "../xr_3da/motion.h"
-#ifdef DEBUG
-#include "PHDebug.h"
-#endif // DEBUG
+#include "../xrCore/pinned_worker.h"   // ph_ik_mt: the legs on cores 1 and 2
+#include <atomic>
+
+// ⛔DEFAULT 0: 📏07-10-2026 Switch v225 crashed in the batch -- a worker in CIKLimb::Update ->
+// step_predict jumped to a garbage address (Alignment Fault, PC=LR=0x3f155ddb). foot_matrix_predict
+// advances the skeleton's LIVE blends and swaps its bone callbacks for the duration of the
+// prediction, then restores them: single-threaded design. In a parallel batch another creature's
+// foot rays read this skeleton mid-swap. Needs the prediction on copies before this can be on.
+int g_ik_mt = 0;   // ph_ik_mt -- see CIKLimbsController::FlushBatch
+namespace
+{
+xr_vector<CIKLimbsController*> s_ikBatch;   // queued by Update(), run by FlushBatch()
+}
 
 CIKLimbsController::CIKLimbsController()
-#ifdef DEBUG
-    : m_legs_blend(nullptr), m_object(nullptr), anim_name(nullptr), anim_set_name(nullptr)
-{}
-#else
     : m_legs_blend(nullptr), m_object(nullptr)
 {}
-#endif
 
 void CIKLimbsController::Create(CGameObject* O)
 {
@@ -68,7 +73,6 @@ IC void update_blend(CBlend*& b)
         b = 0;
 }
 
-IC float lerp(float t, float a, float b) { return (a + t * (b - a)); }
 void y_shift_bones(IKinematics* K, float shift)
 {
     u16 bc = K->LL_BoneCount();
@@ -227,10 +231,6 @@ void CIKLimbsController::Calculate()
     update_blend(m_legs_blend);
 
     Fmatrix& obj = m_object->XFORM();
-#ifdef DEBUG
-    if (ph_dbg_draw_mask1.test(phDbgDrawIKSHiftObject))
-        _object_shift.dbg_draw(obj, _pose_extrapolation, Fvector().set(0, 2.5f, 0));
-#endif
 
     SCalculateData cd[max_size]{};
 
@@ -262,19 +262,6 @@ void CIKLimbsController::Calculate()
     for (u16 j = 0; sz > j; ++j)
     {
         cd[j].m_limb->SolveBones(cd[j]);
-
-#ifdef DEBUG
-        if (ph_dbg_draw_mask1.test(phDbgDrawIKPredict))
-        {
-            // IKinematics *K = m_object->Visual()->dcast_PKinematics( );
-            u16 ref_bone_id = cd[j].m_limb->dbg_ref_bone_id();
-            Fmatrix m = Fmatrix().mul(obj, K->LL_GetTransform(ref_bone_id));
-            Fvector toe;
-            cd[j].m_limb->dbg_ik_foot().ToePosition(toe);
-            m.transform_tiny(toe);
-            DBG_DrawLine(toe, Fvector().add(toe, Fvector().set(0, -_object_shift.shift(), 0)), color_xrgb(255, 0, 0));
-        }
-#endif
     }
     ObjectShift(0, cd);
 
@@ -283,15 +270,9 @@ void CIKLimbsController::Calculate()
 
 void CIKLimbsController::Destroy(CGameObject* O)
 {
-#ifdef DEBUG
-    CPhysicsShellHolder* Sh = smart_cast<CPhysicsShellHolder*>(O);
-    VERIFY(Sh);
-    CIKLimbsController* ik = Sh->character_ik_controller();
-    VERIFY(ik);
-    VERIFY(ik == this);
-#endif
-
     O->remove_visual_callback(IKVisualCallback);
+    // queued this frame and gone before the flush (ph_ik_mt): out of the batch
+    s_ikBatch.erase(std::remove(s_ikBatch.begin(), s_ikBatch.end(), this), s_ikBatch.end());
     xr_vector<CIKLimb>::iterator i = _bone_chains.begin(), e = _bone_chains.end();
     for (; e != i; ++i)
         i->Destroy();
@@ -303,61 +284,78 @@ void _stdcall CIKLimbsController::IKVisualCallback(IKinematics* K)
     // if (Device.Paused())
     //	return;
 
-#ifdef DEBUG
-    if (ph_dbg_draw_mask1.test(phDbgIKOff))
-        return;
-#endif
-
     CGameObject* O = ((CGameObject*)K->GetUpdateCallbackParam());
     CPhysicsShellHolder* Sh = smart_cast<CPhysicsShellHolder*>(O);
     VERIFY(Sh);
     CIKLimbsController* ik = Sh->character_ik_controller();
     VERIFY(ik);
+    // not updated this frame or the last (beyond ph_ik_dist, or out of view):
+    // the collision it would solve against is stale -- plain animation instead
+    if (Device.dwFrame - ik->m_updated_frame > 1)
+        return;
     ik->Calculate();
 }
 
 void CIKLimbsController::PlayLegs(CBlend* b)
 {
     m_legs_blend = b;
-    /*
-    IKinematicsAnimated* skeleton_animated = m_object->Visual()->dcast_PKinematicsAnimated();
-    VERIFY(skeleton_animated);
-    auto anim_name = skeleton_animated->LL_MotionDefName_dbg(b->motionID).first;
-    auto anim_set_name = skeleton_animated->LL_MotionDefName_dbg(b->motionID).second;
-
-    CMotionDef& MD = *skeleton_animated->LL_GetMotionDef(b->motionID);
-    if (MD.marks.empty() && (MD.flags & esmUseFootSteps))
-        Msg("!![%s] No foot stseps for animation: animation name: [%s], animation set: [%s]", __FUNCTION__, anim_name, anim_set_name);
-     */
 }
+// ⭐ph_ik_mt (07-10-2026): the legs of every creature in one batch, spread over the
+// main thread and workers pinned to cores 1 and 2. 📏Switch fight: CIKLimbsController
+// 2.9% of the main thread (v223 sampler) -- foot rays (static + dynamic) and the solve.
+// Safe because of WHEN it runs: after every object's UpdateCL (UpdateTracks, the
+// blends, the pose -- all done in Update(), on the main thread), so nothing moves and
+// no blend changes while the legs read them. Bone chains are evaluated on COPIES
+// (BoneChain_Calculate); other skeletons are hit through CCF_Skeleton, which takes its
+// shared lock and does not rebuild off the main thread; the spatial DB locks itself.
+// A controller destroyed before the flush takes itself out of the batch (Destroy).
+void CIKLimbsController::UpdateLimbs()
+{
+    xr_vector<CIKLimb>::iterator i = _bone_chains.begin(), e = _bone_chains.end();
+    for (; e != i; ++i)
+        LimbUpdate(*i);
+}
+
+void CIKLimbsController::FlushBatch()
+{
+    if (s_ikBatch.empty())
+        return;
+    static std::atomic<u32> s_next{0};
+    static PinnedWorker* s_w1 = new PinnedWorker(1); // leaked: no join at exit
+    static PinnedWorker* s_w2 = new PinnedWorker(2);
+    auto drain = [] {
+        const u32 n = (u32)s_ikBatch.size();
+        for (u32 i = s_next.fetch_add(1, std::memory_order_relaxed); i < n; i = s_next.fetch_add(1, std::memory_order_relaxed))
+            s_ikBatch[i]->UpdateLimbs();
+    };
+    s_next.store(0, std::memory_order_relaxed);
+    const u32 n = (u32)s_ikBatch.size();
+    if (n > 1)
+        s_w1->Run(drain);
+    if (n > 2)
+        s_w2->Run(drain);
+    drain();
+    if (n > 1)
+        s_w1->Wait();
+    if (n > 2)
+        s_w2->Wait();
+    s_ikBatch.clear();
+}
+
 void CIKLimbsController::Update()
 {
-#ifdef DEBUG
-    if (ph_dbg_draw_mask1.test(phDbgIKOff))
-        return;
-#endif
     IKinematicsAnimated* skeleton_animated = m_object->Visual()->dcast_PKinematicsAnimated();
     VERIFY(skeleton_animated);
 
+    m_updated_frame = Device.dwFrame;
     skeleton_animated->UpdateTracks();
     update_blend(m_legs_blend);
 
     _pose_extrapolation.update(m_object->XFORM());
-    xr_vector<CIKLimb>::iterator i = _bone_chains.begin(), e = _bone_chains.end();
-    for (; e != i; ++i)
-        LimbUpdate(*i);
-
-    /*
-    Fmatrix predict;
-    _pose_extrapolation.extrapolate( predict, Device.fTimeGlobal  );
-
-
-
-
-    DBG_DrawMatrix( m_object->XFORM(), 1 );
-    DBG_DrawMatrix( predict, 1 );
-
-    _pose_extrapolation.extrapolate( predict, Device.fTimeGlobal + 1  );
-    DBG_DrawMatrix( predict, 1 );
-    */
+    if (g_ik_mt)
+    {
+        s_ikBatch.push_back(this);   // the legs in FlushBatch, with everybody else's
+        return;
+    }
+    UpdateLimbs();
 }

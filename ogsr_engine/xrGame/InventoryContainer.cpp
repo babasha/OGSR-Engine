@@ -5,7 +5,7 @@
 //	Author		: Alexander Petrov
 //	Description : Mobile container class, based on inventory item
 ////////////////////////////////////////////////////////////////////////////
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "Level.h"
 #include "InventoryContainer.h"
 #include "Artifact.h"

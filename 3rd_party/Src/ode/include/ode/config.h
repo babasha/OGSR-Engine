@@ -47,6 +47,19 @@ extern "C" {
 
 #include <math.h>
 
+#include <stdint.h>		// uintptr_t (intP below)
+
+/* MSVC-isms used by these headers/sources. When ODE is compiled on its own (its own CMake
+ * target) nothing else provides them; inside the engine xrCore's xr_platform_win32_shim.h
+ * defines the very same token sequences, so whichever comes first, the other is an
+ * identical (legal) redefinition. Keep them byte-identical with the shim. */
+#ifndef _MSC_VER
+#define __forceinline inline __attribute__((always_inline))
+#define __cdecl
+#define _cdecl
+#define _copysign copysign
+#endif
+
 
 /* Define the dInfinity macro */
 #ifdef INFINITY

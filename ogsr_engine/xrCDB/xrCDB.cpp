@@ -1,4 +1,4 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 
 #include "xrCDB.h"
 #include "xrCDB_tiled.h"
@@ -15,9 +15,21 @@ MODEL::~MODEL()
     status = S_INIT;
     xr_delete(tiles_); // waits out an in-flight prefetch; references tris/verts — free first
     xr_delete(tree);
-    xr_free(tris);
+    if (storage_view)
+    {
+        // Loaded from the tiled cache: one mapped view, not two allocations. The
+        // warm-up walking it has been joined by ~TILE_GRID above.
+        CDB::UnmapStorageView(storage_view);
+        storage_view = nullptr;
+        tris = nullptr;
+        verts = nullptr;
+    }
+    else
+    {
+        xr_free(tris);
+        xr_free(verts);
+    }
     tris_count = 0;
-    xr_free(verts);
     verts_count = 0;
 }
 
@@ -169,7 +181,7 @@ bool MODEL::cache_save(const char* path, u64 key)
 
     string_path tmp;
     xr_sprintf(tmp, "%s.tmp", path);
-    FILE* f = fopen(tmp, "wb");
+    FILE* f = fopen(XR_OSPATH(tmp), "wb");
     if (!f)
         return false;
 
@@ -192,16 +204,17 @@ bool MODEL::cache_save(const char* path, u64 key)
         ok = write_all(f, scratch.data(), n * sizeof(AABBNoLeafNode));
     }
 
-    fclose(f);
+    if (fclose(f) != 0)
+        ok = false;
     if (!ok)
     {
-        remove(tmp);
+        remove(XR_OSPATH(tmp));
         return false;
     }
-    remove(path); // rename() refuses to overwrite
-    if (0 != rename(tmp, path))
+    remove(XR_OSPATH(path)); // rename() refuses to overwrite
+    if (0 != rename(XR_OSPATH(tmp), XR_OSPATH(path)))
     {
-        remove(tmp);
+        remove(XR_OSPATH(tmp));
         return false;
     }
     return true;
@@ -211,7 +224,7 @@ bool MODEL::cache_load(const char* path, u64 key)
 {
     R_ASSERT(S_INIT == status);
 
-    FILE* f = fopen(path, "rb");
+    FILE* f = fopen(XR_OSPATH(path), "rb");
     if (!f)
         return false;
 

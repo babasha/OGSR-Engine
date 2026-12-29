@@ -13,7 +13,7 @@
 #include "exported_classes_def.h"
 #include "script_game_object.h"
 #include "ui/UIDialogWnd.h"
-#include "ui/UIInventoryWnd.h"
+#include "ui_rml.h"
 
 /* Декларация о стиле экспорта свойств и методов:
      * Свойства объектов экспортируются по возможности так, как они выглядят в файлах конфигурации (*.ltx), а не так как они названы в исходниках движка
@@ -107,15 +107,8 @@ CScriptGameObject* item_lua_object(PIItem itm)
 CScriptGameObject* inventory_active_item(CInventory* I) { return item_lua_object(I->ActiveItem()); }
 CScriptGameObject* inventory_selected_item(CInventory* I)
 {
-    CUIDialogWnd* IR = HUD().GetUI()->MainInputReceiver();
-    if (!IR)
-        return NULL;
-    CUIInventoryWnd* wnd = smart_cast<CUIInventoryWnd*>(IR);
-    if (!wnd)
-        return NULL;
-    if (wnd->GetInventory() != I)
-        return NULL;
-    return item_lua_object(wnd->CurrentIItem());
+    PIItem it = UIRml::InvSelectedItem();
+    return it && it->m_pCurrentInventory == I ? item_lua_object(it) : NULL;
 }
 
 CScriptGameObject* get_inventory_target(CInventory* I) { return item_lua_object(I->m_pTarget); }
@@ -136,17 +129,6 @@ luabind::object get_slots(CInventoryItem* itm)
 {
     //lua_State* L = ai().script_engine().lua();
 
-    //lua_createtable(L, 0, 0);
-    //int tidx = lua_gettop(L);
-    //if (itm)
-    //{
-    //    for (u32 i = 0; i < itm->GetSlotsCount(); i++)
-    //    {
-    //        lua_pushinteger(L, i + 1); // key
-    //        lua_pushinteger(L, itm->GetSlots()[i]);
-    //        lua_settable(L, tidx);
-    //    }
-    //}
     
     auto table = luabind::newtable(ai().script_engine().lua());
 
@@ -265,10 +247,6 @@ void COutfitScript::script_register(lua_State* L)
                   .property("physic_strike_protection", &get_protection<ALife::eHitTypePhysicStrike>, &set_protection<ALife::eHitTypePhysicStrike>)];
 }
 
-#ifdef NLC_EXTENSIONS
-extern void attach_upgrades(lua_State* L);
-#endif
-
 SRotation& CWeaponScript::FireDeviation(CWeapon* wpn) { return wpn->constDeviation; }
 
 luabind::object CWeaponScript::get_fire_modes(CWeaponMagazined* wpn)
@@ -341,9 +319,6 @@ void set_grenade_launcher_name(CWeapon* item, LPCSTR text) { item->m_sGrenadeLau
 
 void CWeaponScript::script_register(lua_State* L)
 {
-#ifdef NLC_EXTENSIONS
-    attach_upgrades(L);
-#endif
     module(L)[class_<CWeapon, CInventoryItemObject>("CWeapon")
                   // из неэкспортируемого класса CHudItemObject:
                   .property("state", &CHudItemObject::GetState)

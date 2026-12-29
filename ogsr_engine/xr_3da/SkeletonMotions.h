@@ -3,7 +3,7 @@
 
 //#include		"skeletoncustom.h"
 #include "bone.h"
-#include "skeletonmotiondefs.h"
+#include "SkeletonMotionDefs.h"
 // refs
 class IKinematicsAnimated;
 class CBlend;
@@ -37,13 +37,6 @@ struct CKeyQT16
 {
     s16 x1, y1, z1;
 };
-/*
-struct  CKeyQT
-{
-//	s8			x,y,z;
-    s16			x1,y1,z1;
-};
-*/
 #pragma pack(pop)
 
 //*** Motion Data *********************************************************************************
@@ -112,7 +105,6 @@ public:
 
     bool is_empty() const { return intervals.empty(); }
     const interval* pick_mark(float const& t) const;
-    bool is_mark_between(float const& t0, float const& t1) const;
     float time_to_next_mark(float time) const;
 };
 
@@ -215,6 +207,8 @@ public:
 };
 
 extern ENGINE_API motions_container* g_pMotionsContainer;
+// thread-safe: is this .omf set (name as in the motion refs, any case) docked right now
+ENGINE_API bool motions_docked(LPCSTR name);
 
 class ENGINE_API shared_motions
 {

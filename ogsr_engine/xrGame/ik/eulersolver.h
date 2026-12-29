@@ -60,8 +60,6 @@ enum
 void EulerSolve(int euler_type, const Matrix R, float t[3], int family = 1);
 void EulerSolve2(int euler_type, const Matrix R, float f1[3], float f2[3]);
 
-void EulerEval(int euler_type, const float t[3], Matrix R);
-
 class EulerPsiSolver
 {
 private:
@@ -90,9 +88,6 @@ public:
     void Solve(float psi, float t[3], int family = 1) const;
 
     void Solve2(const Matrix R, float f1[3], float f2[3]) const;
-
-    // Given a psi angle find the derivatives of the euler angles relative to psi
-    void Derivatives(float psi, float t[3], int family = 1) const;
 
     int Singularities(float psi[2]) const;
 };

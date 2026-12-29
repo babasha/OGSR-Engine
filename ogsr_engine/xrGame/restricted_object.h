@@ -8,16 +8,13 @@
 
 #pragma once
 
+#include "restriction_space.h"
+
 #include "alife_space.h"
 
 class CSE_Abstract;
 class CCustomMonster;
 class CGameObject;
-
-namespace RestrictionSpace
-{
-enum ERestrictorTypes;
-};
 
 template <bool add>
 struct CRestrictionPredicate;
@@ -35,6 +32,8 @@ private:
     mutable bool m_applied;
     mutable bool m_removed;
     bool m_actual;
+    bool m_lifted{};
+    shared_str m_lifted_out, m_lifted_in;
 
 protected:
     IC void add_object_restriction(ALife::_OBJECT_ID id, const RestrictionSpace::ERestrictorTypes& restrictor_type);
@@ -64,15 +63,22 @@ public:
     shared_str out_restrictions() const;
     shared_str base_in_restrictions() const;
     shared_str base_out_restrictions() const;
+    // ⭐A fight lifts the restrictors the object was given -- the camp a
+    // stalker keeps to, which held a whole village to one side of a house the
+    // player sat in -- and puts them back once it is over, so he walks home.
+    // The level's default ones, the anomaly fields everybody keeps out of,
+    // stay. Client side only: a save keeps what the server has, as before.
+    void lift_restrictions();
+    void restore_restrictions();
+    bool restrictions_lifted() const { return m_lifted; }
+    // given while lifted (a logic section switching): lifted too, put back with the rest
+    bool restrictions_regiven() const;
     IC bool applied() const;
     IC CCustomMonster& object() const;
     IC bool actual() const;
     void actual(bool value);
 
 public:
-#ifdef DEBUG
-    IC void initialize();
-#endif
 };
 
 #include "restricted_object_inline.h"

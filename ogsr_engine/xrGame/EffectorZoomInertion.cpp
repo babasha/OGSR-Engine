@@ -2,7 +2,7 @@
 //							 приближения
 //////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "EffectorZoomInertion.h"
 
 #include "Actor.h"

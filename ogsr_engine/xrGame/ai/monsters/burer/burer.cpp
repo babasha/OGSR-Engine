@@ -1,14 +1,13 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "burer.h"
 #include "../../../PhysicsShell.h"
-#include "../../../characterphysicssupport.h"
-#include "../../../actor.h"
+#include "../../../CharacterPhysicsSupport.h"
+#include "../../../Actor.h"
 #include "burer_state_manager.h"
 #include "../../../../Include/xrRender/KinematicsAnimated.h"
 #include "../../../sound_player.h"
-#include "../../../level.h"
+#include "../../../Level.h"
 #include "../../../ai_monster_space.h"
-#include "../../../level_debug.h"
 #include "../monster_velocity_space.h"
 #include "../../../GamePersistent.h"
 #include "../control_animation_base.h"
@@ -20,7 +19,7 @@
 #include "../../../Inventory.h"
 #include "../../../ActorCondition.h"
 #include "../../../xr_level_controller.h"
-#include "../../../weapon.h"
+#include "../../../Weapon.h"
 
 #include "../control_direction_base.h"
 
@@ -174,15 +173,6 @@ void CBurer::Load(LPCSTR section)
     pcstr run_anim_tr = READ_IF_EXISTS(pSettings, r_string, section, "run_animation_tr", "stand_run_fwd_" /*"stand_run_fwd_turn_right_"*/);
     anim().AddAnim(eAnimRunTurnRight, run_anim_tr, -1, &velocity_run, PS_STAND);
 
-    // 	anim().AddAnim(eAnimScared,			"stand_scared_",		-1, &velocity_none,		PS_STAND); //, 	"fx_stand_f", "fx_stand_b", "fx_stand_l", "fx_stand_r");
-    // 	anim().AddAnim(eAnimSteal,			"stand_steal_",			-1, &velocity_steal,	PS_STAND); //, 	"fx_stand_f", "fx_stand_b", "fx_stand_l", "fx_stand_r");
-    // 	anim().AddAnim(eAnimEat,			"sit_eat_",				-1, &velocity_none,		PS_SIT); //, 	"fx_stand_f", "fx_stand_b", "fx_stand_l", "fx_stand_r");
-    //
-    // 	anim().AddAnim(eAnimSitIdle,		"sit_idle_",			-1, &velocity_none,		PS_SIT); //, 	"fx_stand_f", "fx_stand_b", "fx_stand_l", "fx_stand_r");
-    // 	anim().AddAnim(eAnimCheckCorpse,	"sit_check_corpse_",	-1, &velocity_none,		PS_SIT); //, 	"fx_stand_f", "fx_stand_b", "fx_stand_l", "fx_stand_r");
-    // 	anim().AddAnim(eAnimSitStandUp,		"sit_stand_up_",		-1, &velocity_none,		PS_SIT); //, 	"fx_stand_f", "fx_stand_b", "fx_stand_l", "fx_stand_r");
-    // 	anim().AddAnim(eAnimStandSitDown,	"stand_sit_down_",		-1, &velocity_none,		PS_STAND); //, 	"fx_stand_f", "fx_stand_b", "fx_stand_l", "fx_stand_r");
-
     //	anim().AddTransition(PS_SIT,		PS_STAND,		eAnimSitStandUp,	false);
     //	anim().AddTransition(PS_STAND,		PS_SIT,			eAnimStandSitDown,	false);
 
@@ -197,12 +187,6 @@ void CBurer::Load(LPCSTR section)
     anim().LinkAction(ACT_REST, eAnimStandIdle); // eAnimSitIdle);
     anim().LinkAction(ACT_DRAG, eAnimWalkFwd);
     anim().LinkAction(ACT_ATTACK, eAnimAttack);
-    // anim().LinkAction(ACT_STEAL,		eAnimSteal);
-    // anim().LinkAction(ACT_LOOK_AROUND,	eAnimScared);
-
-#ifdef DEBUG
-    anim().accel_chain_test();
-#endif
 
     m_force_gravi_attack = false;
 
@@ -472,22 +456,6 @@ void CBurer::net_Relcase(CObject* O)
 
     TTelekinesis::remove_links(O);
 }
-
-/*
-#ifdef DEBUG
-CBaseMonster::SDebugInfo CBurer::show_debug_info()
-{
-    CBaseMonster::SDebugInfo info = inherited::show_debug_info();
-    if (!info.active) return CBaseMonster::SDebugInfo();
-
-    string128 text;
-    DBG().text(this).add_item(text, info.x, info.y+=info.delta_y, info.color);
-    DBG().text(this).add_item("---------------------------------------", info.x, info.y+=info.delta_y, info.delimiter_color);
-
-    return CBaseMonster::SDebugInfo();
-}
-#endif
-*/
 
 void CBurer::face_enemy()
 {

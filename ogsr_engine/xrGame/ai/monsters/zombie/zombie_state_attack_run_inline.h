@@ -16,7 +16,6 @@ TEMPLATE_SPECIALIZATION
 void CStateZombieAttackRunAbstract::initialize()
 {
     inherited::initialize();
-    m_time_action_change = 0;
     action = ACT_WALK_FWD;
 
     object->path().prepare_builder();
@@ -91,29 +90,11 @@ bool CStateZombieAttackRunAbstract::check_start_conditions()
     return false;
 }
 
-#define CHANGE_ACTION_FROM_RUN 10000
-
 TEMPLATE_SPECIALIZATION
 void CStateZombieAttackRunAbstract::choose_action()
 {
     // for test
     action = object->HitMemory.is_hit() ? ACT_RUN : ACT_WALK_FWD;
-
-    //// check if its a strong monster
-    // if (object->Rank() > 50) {
-    //	action = object->HitMemory.is_hit() ?  ACT_RUN : ACT_WALK_FWD;
-    //	return;
-    // }
-    //
-    // if ((action == ACT_RUN) && (m_time_action_change + CHANGE_ACTION_FROM_RUN > time())) return;
-
-    //// установка параметров функциональных блоков
-    // if (object->HitMemory.is_hit() && (object->conditions().GetHealth() < 0.5f))
-    //	action = ACT_RUN;
-    // else
-    //	action = ACT_WALK_FWD;
-
-    // m_time_action_change = time();
 }
 
 #undef TEMPLATE_SPECIALIZATION

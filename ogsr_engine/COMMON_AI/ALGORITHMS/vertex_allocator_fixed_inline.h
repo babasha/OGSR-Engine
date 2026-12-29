@@ -40,7 +40,7 @@ TEMPLATE_SPECIALIZATION
 IC u32 CFixedVertexAllocator::get_visited_node_count() const { return (m_vertex_count); }
 
 TEMPLATE_SPECIALIZATION
-IC typename CFixedVertexAllocator::CGraphVertex& CFixedVertexAllocator::create_vertex()
+IC auto CFixedVertexAllocator::create_vertex() -> CGraphVertex&
 {
     VERIFY(m_vertex_count < reserved_vertex_count - 1);
     return (*(m_vertices.begin() + m_vertex_count++));

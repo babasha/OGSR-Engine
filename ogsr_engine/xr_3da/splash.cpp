@@ -2,6 +2,8 @@
 
 #include "splash.h"
 
+#ifdef _MSC_VER
+
 #include "resource.h"
 
 // какой то говнокод что б подключить <atlimage.h>
@@ -176,3 +178,13 @@ void HideSplash()
         logoOwnerWindow = nullptr;
     }
 }
+
+#else
+
+// ATL/GDI+ resource-image splash screen: Windows-only (COM image decoding,
+// Win32 window + resource loading), purely cosmetic startup UI. Inert
+// stubs -- no splash shown yet on this platform.
+void ShowSplash(HINSTANCE) {}
+void HideSplash() {}
+
+#endif // _MSC_VER

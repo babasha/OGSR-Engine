@@ -1,21 +1,22 @@
-#include "stdafx.h"
-#include "actorcondition.h"
-#include "actor.h"
-#include "actorEffector.h"
-#include "inventory.h"
-#include "level.h"
-#include "sleepeffector.h"
+#include "StdAfx.h"
+#include "ActorCondition.h"
+#include "alife_version.h"
+#include "Actor.h"
+#include "ActorEffector.h"
+#include "Inventory.h"
+#include "Level.h"
+#include "SleepEffector.h"
 #include "game_base_space.h"
-#include "xrserver.h"
+#include "xrServer.h"
 #include "ai_space.h"
 #include "script_callback_ex.h"
 #include "script_game_object.h"
 #include "game_object_space.h"
 #include "script_callback_ex.h"
 #include "object_broker.h"
-#include "weapon.h"
+#include "Weapon.h"
 #include "PDA.h"
-#include "ai/monsters/BaseMonster/base_monster.h"
+#include "ai/monsters/basemonster/base_monster.h"
 
 #define MAX_SATIETY 1.0f
 #define START_SATIETY 0.5f
@@ -149,14 +150,20 @@ void CActorCondition::UpdateCondition()
 
     float weight_coef = weight / max_weight;
 
+    // dbg_stamina: power before this update; whatever moved it since the last
+    // one (jumps, PowerHit, scripts writing actor.power) happened outside.
+    const float dbg_p_enter = m_fPower;
+
+    const bool dbg_accel = isActorAccelerated(object().mstate_real, object().IsZoomAimingMode());
     if ((object().mstate_real & mcAnyMove))
     {
-        ConditionWalk(weight_coef, isActorAccelerated(object().mstate_real, object().IsZoomAimingMode()), (object().mstate_real & mcSprint) != 0);
+        ConditionWalk(weight_coef, dbg_accel, (object().mstate_real & mcSprint) != 0);
     }
     else
     {
         ConditionStand(weight_coef);
     }
+    const float dbg_p_move = m_fPower;
 
     if (m_fPowerLeakSpeed > 0.0f)
     {
@@ -220,7 +227,48 @@ void CActorCondition::UpdateCondition()
     if (Core.Features.test(xrCore::Feature::actor_thirst))
         UpdateThirst();
 
+    // satiety/thirst terms plus everything queued through ChangePower (belt
+    // artefacts, eaten items, scripts) and the stamina share of hits
+    const float dbg_queued = m_fDeltaPower;
+
     inherited::UpdateCondition();
+
+    {
+        extern int g_dbg_stamina;
+        // One line a second of real time, split by source. Game seconds ride on
+        // the time factor, so "gs" is printed beside the wall second it covers.
+        static struct
+        {
+            float p_exit = -1.f, outside = 0.f, move = 0.f, queued = 0.f, gs = 0.f;
+            u32 n = 0, n_move = 0, n_accel = 0, n_sprint = 0, last = 0;
+        } s;
+        if (g_dbg_stamina)
+        {
+            if (s.p_exit >= 0.f)
+                s.outside += dbg_p_enter - s.p_exit;
+            s.move += dbg_p_move - dbg_p_enter;
+            s.queued += dbg_queued;
+            s.gs += m_fDeltaTime;
+            ++s.n;
+            const u32 mr = object().mstate_real;
+            s.n_move += (mr & mcAnyMove) ? 1 : 0;
+            s.n_accel += ((mr & mcAnyMove) && dbg_accel) ? 1 : 0;
+            s.n_sprint += ((mr & mcAnyMove) && (mr & mcSprint)) ? 1 : 0;
+            if (Device.dwTimeGlobal - s.last >= 1000)
+            {
+                Msg("~ [stamina] power %.3f/%.3f | move %+.4f (moving %u/%u, run %u, sprint %u) | satiety/thirst/belt %+.4f | outside %+.4f | "
+                    "%.1f game s | weight %.2f (%.1f/%.1f kg) satiety %.2f thirst %.2f hp %.2f",
+                    m_fPower, m_fPowerMax, s.move, s.n_move, s.n, s.n_accel, s.n_sprint, s.queued, s.outside, s.gs, weight_coef, weight, max_weight,
+                    m_fSatiety, m_fThirst, GetHealth());
+                s.outside = s.move = s.queued = s.gs = 0.f;
+                s.n = s.n_move = s.n_accel = s.n_sprint = 0;
+                s.last = Device.dwTimeGlobal;
+            }
+            s.p_exit = m_fPower;
+        }
+        else
+            s.p_exit = -1.f;
+    }
 
     UpdateTutorialThresholds();
 
@@ -256,26 +304,6 @@ void CActorCondition::AffectDamage_InjuriousMaterialAndMonstersInfluence()
         radiation_influence += monster->get_radiation_influence();
         fire_influence += monster->get_fire_influence();
     }
-    /*
-        CPda* const pda						=	m_object->GetPDA();
-
-        if ( pda )
-        {
-            using monsters = xr_vector<CObject*>;
-
-            for ( monsters::const_iterator	it	=	pda->feel_touch.begin();
-                                            it	!=	pda->feel_touch.end();
-                                            ++it )
-            {
-                CBaseMonster* const	monster		=	smart_cast<CBaseMonster*>(*it);
-                if ( !monster || !monster->g_Alive() ) continue;
-
-                psy_influence					+=	monster->get_psy_influence();
-                radiation_influence				+=	monster->get_radiation_influence();
-                fire_influence					+=	monster->get_fire_influence();
-            }
-        }
-    */
 
     struct
     {
@@ -311,18 +339,9 @@ void CActorCondition::AffectDamage_InjuriousMaterialAndMonstersInfluence()
     } // while
 }
 
-#include "characterphysicssupport.h"
+#include "CharacterPhysicsSupport.h"
 float CActorCondition::GetInjuriousMaterialDamage()
 {
-    /*
-        u16 mat_injurios = m_object->character_physics_support()->movement()->injurious_material_idx();
-
-        if(mat_injurios!=GAMEMTL_NONE_IDX)
-        {
-            const SGameMtl* mtl		= GMLib.GetMaterialByIdx(mat_injurios);
-            return					mtl->fInjuriousSpeed;
-        }else
-    */
     return 0.0f;
 }
 
@@ -519,7 +538,7 @@ void CActorCondition::load(IReader& input_packet)
     load_data(m_fAlcohol, input_packet);
     load_data(m_condition_flags, input_packet);
     load_data(m_fSatiety, input_packet);
-    if (ai().get_alife()->header().version() > 8)
+    if (alife_version() > 8)
     {
         load_data(m_fThirst, input_packet);
     }

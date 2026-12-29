@@ -6,10 +6,10 @@
 //	Description : ImGui Hud Editor
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdAfx.h"
+#include "StdAfx.h"
 #include "embedded_editor_hud.h"
 #include "embedded_editor_helper.h"
-#include "../../XR_3DA/device.h"
+#include "../../xr_3da/device.h"
 #include "../player_hud.h"
 #include "../Weapon.h"
 #include "../Inventory.h"

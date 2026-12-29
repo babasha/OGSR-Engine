@@ -1,4 +1,4 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "weaponBM16.h"
 #include "../xr_3da/x_ray.h"
 

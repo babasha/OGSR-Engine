@@ -1,9 +1,9 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "player_hud.h"
-#include "level.h"
+#include "Level.h"
 #include "debug_renderer.h"
 #include "../xr_3da/xr_input.h"
-#include "HudManager.h"
+#include "HUDManager.h"
 #include "HudItem.h"
 #include "Weapon.h"
 #include <array>
@@ -205,26 +205,26 @@ void attachable_hud_item::debug_draw_firedeps()
 
         if (g_bHudAdjustMode == FIRE_POINT || bForce)
         {
-            render.draw_aabb(fd.vLastFP, 0.01f, 0.01f, 0.01f, D3DCOLOR_XRGB(255, 0, 0), true);
-            render.draw_aabb(fd.vLastShootPoint, 0.01f, 0.01f, 0.01f, D3DCOLOR_XRGB(5, 107, 0), true);
+            render.draw_aabb(fd.vLastFP, 0.01f, 0.01f, 0.01f, color_xrgb(255, 0, 0), true);
+            render.draw_aabb(fd.vLastShootPoint, 0.01f, 0.01f, 0.01f, color_xrgb(5, 107, 0), true);
         }
         else if (g_bHudAdjustMode == FIRE_POINT2)
         {
-            render.draw_aabb(fd.vLastFP2, 0.01f, 0.01f, 0.01f, D3DCOLOR_XRGB(0, 0, 255), true);
+            render.draw_aabb(fd.vLastFP2, 0.01f, 0.01f, 0.01f, color_xrgb(0, 0, 255), true);
         }
         else if (g_bHudAdjustMode == SHELL_POINT)
         {
-            render.draw_aabb(fd.vLastSP, 0.01f, 0.01f, 0.01f, D3DCOLOR_XRGB(0, 255, 0), true);
+            render.draw_aabb(fd.vLastSP, 0.01f, 0.01f, 0.01f, color_xrgb(0, 255, 0), true);
         }
         else if (g_bHudAdjustMode == LASETDOT_POS)
         {
             if (auto Wpn = smart_cast<CWeapon*>(m_parent_hud_item))
-                render.draw_aabb(Wpn->laser_pos, 0.01f, 0.01f, 0.01f, D3DCOLOR_XRGB(125, 0, 0));
+                render.draw_aabb(Wpn->laser_pos, 0.01f, 0.01f, 0.01f, color_xrgb(125, 0, 0));
         }
         else if (g_bHudAdjustMode == FLASHLIGHT_POS)
         {
             if (auto Wpn = smart_cast<CWeapon*>(m_parent_hud_item))
-                render.draw_aabb(Wpn->flashlight_pos, 0.01f, 0.01f, 0.01f, D3DCOLOR_XRGB(0, 56, 125));
+                render.draw_aabb(Wpn->flashlight_pos, 0.01f, 0.01f, 0.01f, color_xrgb(0, 56, 125));
         }
     }
 }
@@ -371,7 +371,7 @@ void hud_draw_adjust_mode()
         CGameFont* F = UI()->Font()->pFontDI;
         F->SetAligment(CGameFont::alCenter);
         F->OutSetI(0.f, -0.8f);
-        F->SetColor(D3DCOLOR_XRGB(125, 0, 0));
+        F->SetColor(color_xrgb(125, 0, 0));
         F->OutNext(_text);
         F->OutNext("for item: [%d] [%s]", g_bHudAdjustItemIdx,
                    g_player_hud->attached_item(u16(g_bHudAdjustItemIdx)) ? g_player_hud->attached_item(u16(g_bHudAdjustItemIdx))->m_sect_name.c_str() : "NOT FOUND");

@@ -31,11 +31,6 @@ protected:
     CSpaceRestrictionHolder* m_space_restriction_holder;
     Fsphere m_sphere{};
 
-#ifdef DEBUG
-private:
-    void check_restrictor_type();
-#endif // DEBUG
-
 protected:
     IC void merge(CBaseRestrictionPtr restriction);
 
@@ -48,9 +43,6 @@ public:
     IC virtual bool shape() const;
     IC virtual bool default_restrictor() const;
     virtual Fsphere sphere() const;
-#ifdef DEBUG
-    void test_correctness();
-#endif
 };
 
 #include "space_restriction_composition_inline.h"

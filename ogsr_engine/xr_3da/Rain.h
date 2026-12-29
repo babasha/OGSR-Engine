@@ -3,7 +3,7 @@
 //////////////////////////////////////////////////////////////////////
 #pragma once
 
-#include "../xrcdb/xr_collide_defs.h"
+#include "../xrCDB/xr_collide_defs.h"
 
 inline const float max_desired_items = std::thread::hardware_concurrency() < 3u ? 1000.f : 2000.f;
 inline const float min_desired_items = max_desired_items / 10.f;
@@ -35,7 +35,6 @@ class ENGINE_API IRender_DetailModel;
 //
 class ENGINE_API CEffect_Rain
 {
-    friend class dxRainRender;
     friend class vkRainRender;
 
 private:
@@ -66,15 +65,6 @@ private:
 private:
     // Visualization	(rain) and (drops)
     FactoryPtr<IRainRender> m_pRender;
-    /*
-    // Visualization	(rain)
-    ref_shader						SH_Rain;
-    ref_geom						hGeom_Rain;
-
-    // Visualization	(drops)
-    IRender_DetailModel*			DM_Drop;
-    ref_geom						hGeom_Drops;
-    */
 
     // Data and logic
     xr_vector<Item> items;
@@ -99,10 +89,35 @@ private:
     void p_free(Particle* P);
 
     // Some methods
-    void Born(Item& dest, float radius, float speed);
+    // tgt: what the birth ray tests (10-10: the Vulkan renderer passes rqtStatic under r_rain_rq_static -- the dynamic objects
+    // were ~0.13 ms a ray on the Switch, ~17 births a frame)
+    void Born(Item& dest, float radius, float speed, collide::rq_target tgt = collide::rqtBoth);
     void Hit(Fvector& pos);
     BOOL RayPick(const Fvector& s, const Fvector& d, float& range, collide::rq_target tgt);
     void RenewItem(Item& dest, float height, BOOL bHit);
+
+    // 10-10 the height cache (r_rain_hcache; the Vulkan renderer sets hcache each Calculate): a drop's ray against the STATIC
+    // level is answered from the top surface of 0.5 m cells, each found once by a vertical ray -- the static world does not
+    // move, and the births + wrap rays were ~5.8 % of the main thread in a big rainy firefight on the Switch (~1 ms).
+    // RayPickCached: the slanted drop ray meets that height field (2-3 fixed-point steps); anything else -> RayPick.
+    struct HCell
+    {
+        s32 kx = 0x7fffffff, kz = 0;
+        float y = 0.f;      // the top of the static geometry, or kHNone
+        float top = 0.f;    // the height the vertical ray was cast from (a camera far above it asks again)
+    };
+    static constexpr u32 kHCells = 1u << 16;
+    static constexpr float kHCell = 0.5f;
+    static constexpr float kHNone = -1e30f;
+    xr_vector<HCell> hcells;
+    u32 hprobes = 0;        // vertical rays cast (cache misses), for the renderer's stats
+    float HeightAt(float x, float z, float top);
+    BOOL RayPickCached(const Fvector& s, const Fvector& d, float& range, collide::rq_target tgt);
+
+public:
+    bool hcache = false;    // r_rain_hcache (set by the renderer)
+
+private:
     void Prepare(Fvector2& offset, Fvector3& axis, float Wind_Vel, float Wind_Dir);
 
 public:

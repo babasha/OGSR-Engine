@@ -1,12 +1,12 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "control_manager_custom.h"
-#include "BaseMonster/base_monster.h"
+#include "basemonster/base_monster.h"
 #include "control_sequencer.h"
 #include "control_run_attack.h"
 #include "control_threaten.h"
 #include "../../PhysicsShell.h"
 #include "../../detail_path_manager.h"
-#include "../../level.h"
+#include "../../Level.h"
 #include "control_animation_base.h"
 #include "control_critical_wound.h"
 
@@ -221,8 +221,15 @@ void CControlManagerCustom::seq_init()
     ctrl_data->motions.clear();
 }
 
+// ⚠⚠The sequencer stops path, movement and direction on capture, and lets go
+// only on eventAnimationEnd. A host with no motion data never fires that event,
+// so a queue built out of invalid motions is not a no-op -- it is a permanent
+// freeze. An invalid motion cannot be played, so it never enters the queue.
 void CControlManagerCustom::seq_add(MotionID motion)
 {
+    if (!motion.valid())
+        return;
+
     SAnimationSequencerData* ctrl_data = (SAnimationSequencerData*)m_man->data(this, ControlCom::eControlSequencer);
     if (!ctrl_data)
         return;
@@ -230,10 +237,24 @@ void CControlManagerCustom::seq_add(MotionID motion)
     ctrl_data->motions.push_back(motion);
 }
 
-void CControlManagerCustom::seq_switch() { m_man->activate(ControlCom::eControlSequencer); }
+void CControlManagerCustom::seq_switch()
+{
+    // Nothing queued ⇒ nothing to end ⇒ nothing would ever release the capture.
+    SAnimationSequencerData* ctrl_data = (SAnimationSequencerData*)m_man->data(this, ControlCom::eControlSequencer);
+    if (ctrl_data && ctrl_data->motions.empty())
+    {
+        m_man->release(this, ControlCom::eControlSequencer);
+        return;
+    }
+
+    m_man->activate(ControlCom::eControlSequencer);
+}
 
 void CControlManagerCustom::seq_run(MotionID motion)
 {
+    if (!motion.valid())
+        return;
+
     if (!m_man->check_start_conditions(ControlCom::eControlSequencer))
         return;
 
@@ -476,73 +497,6 @@ bool CControlManagerCustom::jump_if_possible(Fvector const& target, CEntityAlive
 
 #define MAX_DIST_SUM 6.f
 
-void CControlManagerCustom::check_jump_over_physics()
-{
-    if (!m_man->path_builder().is_moving_on_path())
-        return;
-    if (!m_man->check_start_conditions(ControlCom::eControlJump))
-        return;
-    if (!m_object->check_start_conditions(ControlCom::eControlJump))
-        return;
-    if (m_object->GetScriptControl())
-        return;
-
-    Fvector prev_pos = m_object->Position();
-    float dist_sum = 0.f;
-
-    for (u32 i = m_man->path_builder().detail().curr_travel_point_index(); i < m_man->path_builder().detail().path().size(); i++)
-    {
-        const DetailPathManager::STravelPathPoint& travel_point = m_man->path_builder().detail().path()[i];
-
-        // получить список объектов вокруг врага
-        m_nearest.clear();
-        Level().ObjectSpace.GetNearest(m_nearest, travel_point.position, m_object->Radius(), NULL);
-
-        for (u32 k = 0; k < m_nearest.size(); k++)
-        {
-            CPhysicsShellHolder* obj = smart_cast<CPhysicsShellHolder*>(m_nearest[k]);
-            if (!obj || !obj->PPhysicsShell() || !obj->PPhysicsShell()->isActive() || (obj->Radius() < 0.5f))
-                continue;
-            if (m_object->Position().distance_to(obj->Position()) < MAX_DIST_SUM / 2)
-                continue;
-
-            Fvector dir = Fvector().sub(travel_point.position, m_object->Position());
-
-            // проверка на  Field-Of-View
-            float my_h = m_object->Direction().getH();
-            float h = dir.getH();
-
-            float from = angle_normalize(my_h - deg(8));
-            float to = angle_normalize(my_h + deg(8));
-
-            if (!is_angle_between(h, from, to))
-                continue;
-
-            dir = Fvector().sub(obj->Position(), m_object->Position());
-
-            // вычислить целевую позицию для прыжка
-            Fvector target;
-            obj->Center(target);
-            target.y += obj->Radius();
-            // --------------------------------------------------------
-
-            m_jump->setup_data().flags.set(SControlJumpData::ePrepareSkip, true);
-            m_jump->setup_data().target_object = 0;
-            m_jump->setup_data().target_position = target;
-
-            jump(m_jump->setup_data());
-
-            return;
-        }
-
-        dist_sum += prev_pos.distance_to(travel_point.position);
-        if (dist_sum > MAX_DIST_SUM)
-            break;
-
-        prev_pos = travel_point.position;
-    }
-}
-
 //////////////////////////////////////////////////////////////////////////
 // Rotation Jump
 //////////////////////////////////////////////////////////////////////////
@@ -606,13 +560,6 @@ void CControlManagerCustom::check_threaten()
 //////////////////////////////////////////////////////////////////////////
 // MELEE JUMP
 //////////////////////////////////////////////////////////////////////////
-
-void CControlManagerCustom::add_melee_jump_data(LPCSTR left, LPCSTR right)
-{
-    IKinematicsAnimated* skel_animated = smart_cast<IKinematicsAnimated*>(m_object->Visual());
-    m_melee_jump_data.anim_ls = skel_animated->ID_Cycle_Safe(left);
-    m_melee_jump_data.anim_rs = skel_animated->ID_Cycle_Safe(right);
-}
 
 void CControlManagerCustom::check_melee_jump()
 {

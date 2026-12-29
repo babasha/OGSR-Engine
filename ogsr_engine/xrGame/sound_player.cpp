@@ -6,18 +6,19 @@
 //	Description : Sound player
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "sound_player.h"
 #include "script_engine.h"
 #include "ai/stalker/ai_stalker_space.h"
 #include "ai_space.h"
-#include "..\xr_3da\xr_object.h"
-#include "..\Include/xrRender/Kinematics.h"
-#include "..\Include/xrRender/KinematicsAnimated.h"
+#include "../xr_3da/xr_object.h"
+#include "../Include/xrRender/Kinematics.h"
+#include "../Include/xrRender/KinematicsAnimated.h"
 
 #include "sound_collection_storage.h"
 #include "object_broker.h"
-#include "level.h"
+#include "Level.h"
+#include "../xrCore/load_prof.h"   // snd.* in [2nd prof]
 
 CSoundPlayer::CSoundPlayer(CObject* object)
 {
@@ -32,6 +33,7 @@ CSoundPlayer::~CSoundPlayer() { clear(); }
 void CSoundPlayer::clear()
 {
     m_sounds.clear();
+    m_fallbacks.clear();
     clear_playing_sounds();
     m_sound_mask = 0;
 }
@@ -107,9 +109,6 @@ bool CSoundPlayer::check_sound_legacy(u32 internal_type) const
     SOUND_COLLECTIONS::const_iterator J = m_sounds.find(internal_type);
     if (m_sounds.end() == J)
     {
-#ifdef DEBUG
-        ai().script_engine().script_log(eLuaMessageTypeMessage, "Can't find sound with internal type %d (sound_script = %d)", internal_type, StalkerSpace::eStalkerSoundScript);
-#endif
         return (false);
     }
 
@@ -153,20 +152,6 @@ void CSoundPlayer::update_playing_sounds()
     }
 }
 
-bool CSoundPlayer::need_bone_data() const
-{
-    xr_vector<CSoundSingle>::const_iterator I = m_playing_sounds.begin();
-    xr_vector<CSoundSingle>::const_iterator E = m_playing_sounds.end();
-    for (; I != E; ++I)
-    {
-        if ((*I).m_sound->_feedback())
-            return (true);
-        else if (!(*I).started() && (Device.dwTimeGlobal >= (*I).m_start_time))
-            return (true);
-    }
-    return (false);
-}
-
 void CSoundPlayer::play(u32 internal_type, u32 max_start_time, u32 min_start_time, u32 max_stop_time, u32 min_stop_time, u32 id)
 {
     if (!check_sound_legacy(internal_type))
@@ -178,6 +163,14 @@ void CSoundPlayer::play(u32 internal_type, u32 max_start_time, u32 min_start_tim
     CSoundCollectionParamsFull& sound = (*I).second.first;
     if ((*I).second.second->m_sounds.empty())
     {
+        // a voice pack can lack a whole category (bandits have no "fire" lines): say the nearest one it has
+        const auto F = m_fallbacks.find(internal_type);
+        if (F != m_fallbacks.end())
+        {
+            play(F->second, max_start_time, min_start_time, max_stop_time, min_stop_time);
+            return;
+        }
+
         MsgDbg("- There are no sounds in sound collection \"%s%s\" with internal type %d (sound_script = %d)", *sound.m_sound_player_prefix, *sound.m_sound_prefix, internal_type,
                StalkerSpace::eStalkerSoundScript);
         return;
@@ -190,21 +183,6 @@ void CSoundPlayer::play(u32 internal_type, u32 max_start_time, u32 min_start_tim
     sound_single.m_bone_id = smart_cast<IKinematics*>(m_object->Visual())->LL_BoneID(sound.m_bone_name);
 
     sound_single.m_sound = xr_new<ref_sound>();
-    /**
-    sound_single.m_sound->clone	(
-        *(*I).second.second->m_sounds[
-            id == u32(-1)
-            ?
-            (*I).second.second->random(
-                (*I).second.second->m_sounds.size()
-            )
-            :
-            id
-        ],
-        st_Effect,
-        sg_SourceType
-    );
-    /**/
     sound_single.m_sound->clone((*I).second.second->random(id), st_Effect, sg_SourceType);
 
     sound_single.m_sound->_p->g_object = m_object;
@@ -259,27 +237,60 @@ void CSoundPlayer::CSoundCollection::load()
     if (m_loaded)
         return;
     m_loaded = true;
+    // [2nd prof]: 📏08-10-2026 Switch, the first NPC of a voice coming online: rx_sound.init_npc_sound 3.8-4 ms
+    LoadProf::Scope _lp("snd.collection");
     for (int j = 0, N = _GetItemCount(*m_params.m_sound_prefix); j < N; ++j)
     {
-        string_path fn, s, temp;
+        string_path s, temp;
         _GetItem(*m_params.m_sound_prefix, j, temp);
         strconcat(sizeof(s), s, *m_params.m_sound_player_prefix, temp);
-        if (FS.exist(fn, "$game_sounds$", s, ".ogg"))
+        // 📏v274: 1.9 ms of it were 832 FS.exist calls -- <s>.ogg and <s>0..<s>(max_count-1).ogg guessed one by one.
+        // The file set is ordered: one walk over everything named <s>* finds the same ones (a number without leading
+        // zeros, exactly what "%s%d" makes), added in the same order.
+        bool whole = false;
+        xr_vector<bool> numbered(m_params.m_max_count, false);
         {
+            LoadProf::Scope _lpe("snd.exist");
+            string_path full;
+            FS.update_path(full, "$game_sounds$", s);
+            const size_t n = xr_strlen(full);
+            xr_vector<LPCSTR> names;
+            FS.file_find_prefix(full, names);
+            for (LPCSTR name : names)
+            {
+                LPCSTR rest = name + n;
+                if (!xr_strcmp(rest, ".ogg"))
+                {
+                    whole = true;
+                    continue;
+                }
+                LPCSTR d = rest;
+                while (*d >= '0' && *d <= '9')
+                    ++d;
+                if (d == rest || xr_strcmp(d, ".ogg") || (rest[0] == '0' && d - rest > 1))
+                    continue;
+                const unsigned long i = strtoul(rest, nullptr, 10);
+                if (i < m_params.m_max_count)
+                    numbered[i] = true;
+            }
+        }
+        if (whole)
+        {
+            LoadProf::Scope _lpc("snd.create");
             ref_sound* temp = add(m_params.m_type, s);
             if (temp)
                 m_sounds.push_back(temp);
         }
         for (u32 i = 0; i < m_params.m_max_count; ++i)
         {
+            if (!numbered[i])
+                continue;
             string256 name;
             sprintf_s(name, "%s%d", s, i);
-            if (FS.exist(fn, "$game_sounds$", name, ".ogg"))
-            {
-                ref_sound* temp = add(m_params.m_type, name);
-                if (temp)
-                    m_sounds.push_back(temp);
-            }
+            LoadProf::Scope _lpc("snd.create");
+            ref_sound* temp = add(m_params.m_type, name);
+            if (temp)
+                m_sounds.push_back(temp);
         }
     }
 
@@ -289,15 +300,6 @@ void CSoundPlayer::CSoundCollection::load()
 
 CSoundPlayer::CSoundCollection::~CSoundCollection()
 {
-#ifdef DEBUG
-    xr_vector<ref_sound*>::iterator I = m_sounds.begin();
-    xr_vector<ref_sound*>::iterator E = m_sounds.end();
-    for (; I != E; ++I)
-    {
-        VERIFY(*I);
-        VERIFY(!(*I)->_feedback());
-    }
-#endif
     delete_data(m_sounds);
 }
 

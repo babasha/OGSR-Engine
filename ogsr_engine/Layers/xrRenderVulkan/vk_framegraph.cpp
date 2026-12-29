@@ -8,6 +8,10 @@
 #include "stdafx.h"
 #include "vk_framegraph.h"
 
+// r_fg_barriers — see vk_console_min.cpp. Read here for exactly one decision:
+// whether a sample window can be left open for the next pass to close.
+extern int ps_r_fg_barriers;
+
 namespace VK
 {
 
@@ -50,22 +54,56 @@ ImageState& FrameGraph::Track(VkImage img, VkImageAspectFlags aspect, VkImageLay
     return res.first->second;
 }
 
-BufferState& FrameGraph::TrackBuffer(VkBuffer buf, VkPipelineStageFlags2 curStage,
-                                     VkAccessFlags2 curAccess)
+void FrameGraph::Forget(VkImage img)  { m_images.erase(img); }
+
+// --- the scene-depth invariant (see the header) -----------------------------
+
+namespace { VkImage s_keptDepth = VK_NULL_HANDLE; bool s_depthCarried = false; }
+void KeepSceneDepth(VkImage depth) { s_keptDepth = depth; }
+void ForgetKeptSceneDepth() { s_keptDepth = VK_NULL_HANDLE; s_depthCarried = false; }
+bool TakeKeptSceneDepth(VkImage depth)
 {
-    auto res = m_buffers.emplace(buf, BufferState{});
-    if (res.second)
-        res.first->second.Seed(buf, curStage, curAccess);
-    return res.first->second;
+    s_depthCarried = depth != VK_NULL_HANDLE && depth == s_keptDepth;
+    s_keptDepth = VK_NULL_HANDLE;
+    return s_depthCarried;
+}
+bool SceneDepthCarried() { return s_depthCarried; }
+
+void SceneDepthToSampled(VkCommandBuffer cmd, VkPipelineStageFlags2 readers)
+{
+    ImageState& st = g_FrameGraph.Depth();
+    if (!st.Valid()) return;   // no frame seeded (level load, a Begin that bailed)
+    st.Require(cmd, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, readers,
+               VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
 }
 
-void FrameGraph::Forget(VkImage img)  { m_images.erase(img); }
-void FrameGraph::Forget(VkBuffer buf) { m_buffers.erase(buf); }
+void SceneDepthToReadOnly(VkCommandBuffer cmd)
+{
+    ImageState& st = g_FrameGraph.Depth();
+    if (!st.Valid()) return;
+    st.Require(cmd, VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL,
+               VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+               VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+}
+
+void SceneDepthToAttachment(VkCommandBuffer cmd)
+{
+    ImageState& st = g_FrameGraph.Depth();
+    if (!st.Valid()) return;
+    st.Require(cmd, VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
+               VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+               VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT);
+}
+
+void SceneDepthEndSample(VkCommandBuffer cmd)
+{
+    // Deferred only when the derivation is the one placing inter-pass barriers.
+    if (ps_r_fg_barriers == 0) SceneDepthToAttachment(cmd);
+}
 
 void FrameGraph::Reset()
 {
     m_images.clear();
-    m_buffers.clear();
     m_color = ImageState{};
     m_depth = ImageState{};
 }

@@ -1,14 +1,9 @@
-#include "stdafx.h"
-#ifdef DEBUG
-#include "ode_include.h"
-#include "../xr_3da/StatGraph.h"
-#include "PHDebug.h"
-#endif
+#include "StdAfx.h"
 #include "alife_space.h"
-#include "hit.h"
+#include "Hit.h"
 #include "PHDestroyable.h"
-#include "car.h"
-#include "../xr_3da/NET_Server_Trash/net_utils.h"
+#include "Car.h"
+#include "../xr_3da/NET_Server_Trash/NET_utils.h"
 #include "../Include/xrRender/Kinematics.h"
 #include "MathUtils.h"
 #include "game_object_space.h"
@@ -765,20 +760,5 @@ void CCar::SDoor::SDoorway::Init(SDoor* adoor)
             }
         }
     }
-    /*
-    switch(door->door_plane_axes.y)
-    {
-    case 0:
-        door_dir.set(door_dir_sign,0.f,0.f);
-        break;
-    case 1:
-        door_dir.set(0.f,door_dir_sign,0.f);
-        break;
-    case 2:
-        door_dir.set(0.f,0.f,door_dir_sign);
-        break;
-    default: NODEFAULT;
-    }
-    */
 }
 void CCar::SDoor::SDoorway::Trace(const Fvector& point, const Fvector& dir) {}

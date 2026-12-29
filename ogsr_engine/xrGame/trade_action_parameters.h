@@ -26,6 +26,8 @@ public:
     IC const CTradeFactors& factors(const shared_str& section) const;
     IC const CTradeFactors& default_factors() const;
     IC void default_factors(const CTradeFactors& trade_factors);
+    IC void share(const std::shared_ptr<const CTradeFactorParameters::Data>& data) { m_enabled.share(data); }
+    IC const std::shared_ptr<const CTradeFactorParameters::Data>& shared() const { return m_enabled.shared(); }
 };
 
 #include "trade_action_parameters_inline.h"

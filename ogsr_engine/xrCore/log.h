@@ -21,5 +21,15 @@ void XRCORE_API LogProfGet(u64& lines, u64& clkTotal, u64& clkWrite);
 void XRCORE_API LogFlushNow();
 void CreateLog(BOOL no_log = FALSE);
 
+#if defined(__SWITCH__) || defined(__ANDROID__)
+// Every log line also goes here when set (xr_3da nx/xr_nx_link.c: the Wi-Fi debug link; Android: logcat). Not SetLogCB:
+// xrServer_Connect borrows that one for a while and then clears it.
+extern "C" XRCORE_API void (*g_xr_nx_log_tap)(const char* line);
+#endif
+#ifdef __SWITCH__
+// Writes out what stderr.log holds in memory (nx/xr_nx_link.c writes it behind); LogFlushNow calls it.
+extern "C" XRCORE_API void (*g_xr_nx_stderr_flush)();
+#endif
+
 extern XRCORE_API xr_vector<std::string> LogFile;
 extern XRCORE_API string_path logFName;

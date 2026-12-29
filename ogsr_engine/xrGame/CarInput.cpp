@@ -1,24 +1,19 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 
-#ifdef DEBUG
-#include "ode_include.h"
-#include "../xr_3da/StatGraph.h"
-#include "PHDebug.h"
-#endif
 #include "alife_space.h"
-#include "hit.h"
-#include "phdestroyable.h"
-#include "car.h"
-#include "actor.h"
+#include "Hit.h"
+#include "PHDestroyable.h"
+#include "Car.h"
+#include "Actor.h"
 #include "cameralook.h"
-#include "camerafirsteye.h"
+#include "CameraFirstEye.h"
 #include "script_entity_action.h"
 #include "xr_level_controller.h"
 #include "../Include/xrRender/Kinematics.h"
-#include "level.h"
+#include "Level.h"
 #include "CarWeapon.h"
 #include "Torch.h"
-#include "inventory.h"
+#include "Inventory.h"
 
 void CCar::OnMouseMove(int dx, int dy)
 {
@@ -222,24 +217,6 @@ void CCar::OnKeyboardHold(int cmd)
     case kRIGHT:
         active_camera->Move(cmd);
         break;
-        /*
-            case kFWD:
-                if (ectFree==active_camera->tag)	active_camera->Move(kUP);
-                else								m_vCamDeltaHP.y += active_camera->rot_speed.y*Device.fTimeDelta;
-                break;
-            case kBACK:
-                if (ectFree==active_camera->tag)	active_camera->Move(kDOWN);
-                else								m_vCamDeltaHP.y -= active_camera->rot_speed.y*Device.fTimeDelta;
-                break;
-            case kL_STRAFE:
-                if (ectFree==active_camera->tag)	active_camera->Move(kLEFT);
-                else								m_vCamDeltaHP.x -= active_camera->rot_speed.x*Device.fTimeDelta;
-                break;
-            case kR_STRAFE:
-                if (ectFree==active_camera->tag)	active_camera->Move(kRIGHT);
-                else								m_vCamDeltaHP.x += active_camera->rot_speed.x*Device.fTimeDelta;
-                break;
-        */
     }
     //	clamp(m_vCamDeltaHP.x, -PI_DIV_2,	PI_DIV_2);
     //	clamp(m_vCamDeltaHP.y, active_camera->lim_pitch.x,	active_camera->lim_pitch.y);

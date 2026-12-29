@@ -1,11 +1,11 @@
-#include "stdafx.h"
-#include "uistatic.h"
+#include "StdAfx.h"
+#include "UIStatic.h"
 #include "UIXmlInit.h"
 #include "UITextureMaster.h"
-#include "uiframewindow.h"
+#include "UIFrameWindow.h"
 #include "../HUDManager.h"
 #include "../../xr_3da/LightAnimLibrary.h"
-#include "uilines.h"
+#include "UILines.h"
 #include "../string_table.h"
 #include "../ui_base.h"
 
@@ -552,19 +552,6 @@ void CUIStatic::SetTextAlign_script(u32 align)
 }
 
 u32 CUIStatic::GetTextAlign_script() { return static_cast<u32>(m_pLines->GetTextAlignment()); }
-
-void CUIStatic::Elipsis(const Frect& rect, EElipsisPosition elipsisPos)
-{
-#pragma todo("Satan->Satan : need adaptation")
-    // if (eepNone == elipsisPos) return;
-
-    // CUIStatic::Elipsis(m_sEdit, rect, elipsisPos, GetFont());
-
-    //// Now paste elipsis
-    // m_str = &m_sEdit.front();
-    // str_len = m_sEdit.size();
-    // buf_str.resize(str_len + 1);
-}
 
 void CUIStatic::SetElipsis(EElipsisPosition pos, int indent)
 {

@@ -1,13 +1,14 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "HangingLamp.h"
+#include "../xr_3da/fixture_state.h"
 #include "../xr_3da/LightAnimLibrary.h"
 #include "../xr_3da/xr_collide_form.h"
 #include "PhysicsShell.h"
 #include "Physics.h"
-#include "xrserver_objects_alife.h"
+#include "xrServer_Objects_ALife.h"
 #include "PHElement.h"
-#include "..\Include/xrRender/Kinematics.h"
-#include "..\Include/xrRender/KinematicsAnimated.h"
+#include "../Include/xrRender/Kinematics.h"
+#include "../Include/xrRender/KinematicsAnimated.h"
 #include "game_object_space.h"
 #include "script_callback_ex.h"
 #include "script_game_object.h"
@@ -61,7 +62,10 @@ void CHangingLamp::Load(LPCSTR section) { inherited::Load(section); }
 
 void CHangingLamp::net_Destroy()
 {
+    FixtureState::Set(Visual(), FixtureState::State::Unbound);
+    FixtureState::MarkReflector(light_render._get(), false);
     light_render.destroy();
+    FixtureState::MarkFill(light_ambient._get(), false);
     light_ambient.destroy();
     RespawnInit();
     if (Visual())
@@ -85,10 +89,47 @@ BOOL CHangingLamp::net_Spawn(CSE_Abstract* DC)
     {
         IKinematics* K = smart_cast<IKinematics*>(Visual());
         R_ASSERT(Visual() && smart_cast<IKinematics*>(Visual()));
-        light_bone = K->LL_BoneID(*lamp->light_main_bone);
-        VERIFY(light_bone != BI_NONE);
-        ambient_bone = K->LL_BoneID(*lamp->light_ambient_bone);
-        VERIFY(ambient_bone != BI_NONE);
+
+        // ⚠⚠Which bone the light hangs on is authored PER INSTANCE in the SDK,
+        // so a lamp spawned at runtime (sv_prop_lamp, sv_prop_campfire, a
+        // foreign spawn file) names a bone that belongs to somebody else's
+        // skeleton, or names none at all. LL_BoneID then returns BI_NONE, and
+        // BI_NONE is 0xffff: every later LL_GetTransform(light_bone) and
+        // LL_GetBoneVisible(light_bone) indexes a bone array far off its end.
+        // In Release, where the VERIFY that used to stand here is not compiled,
+        // that is a silent out-of-bounds read on every client the spawn packet
+        // reached -- not on the administrator's machine alone.
+        //
+        // ⭐The root bone is the only answer that is right for a model this code
+        // has never seen: it is the model's own origin, which for a campfire is
+        // the middle of the fire and for a lamp is where the lamp is.
+        // ⚠Said ONCE per model-and-bone, not once per lamp. Measured on
+        // pripyat_full: this content's own lamps all name bones their models do
+        // not have, so a line per object was FORTY at every level load -- and a
+        // warning that appears forty times at startup is one people learn to
+        // scroll past, which is the opposite of what it is for. The condition is
+        // a property of a model, so one line per model says everything.
+        static xr_vector<shared_str> said;
+        auto bone_or_root = [K, &lamp](const shared_str& name, const char* what) -> u16 {
+            const u16 id = name.size() ? K->LL_BoneID(name) : BI_NONE;
+            if (id != BI_NONE)
+                return id;
+
+            if (name.size())
+            {
+                string_path key;
+                xr_sprintf(key, "%s|%s", lamp->visual_name.c_str(), name.c_str());
+                if (std::find_if(said.begin(), said.end(), [&](const shared_str& s) { return 0 == xr_strcmp(s.c_str(), key); }) == said.end())
+                {
+                    said.push_back(key);
+                    Msg("! [lamp] '%s': no %s bone '%s' on this model -- using the root", lamp->visual_name.c_str(), what, name.c_str());
+                }
+            }
+            return K->LL_GetBoneRoot();
+        };
+        light_bone = bone_or_root(lamp->light_main_bone, "light");
+        ambient_bone = bone_or_root(lamp->light_ambient_bone, "ambient");
+
         collidable.model = xr_new<CCF_Skeleton>(this);
 
         m_animated = !lamp->startup_animation.empty();
@@ -100,7 +141,13 @@ BOOL CHangingLamp::net_Spawn(CSE_Abstract* DC)
 
     light_render = ::Render->light_create();
     light_render->set_shadow(!!lamp->flags.is(CSE_ALifeObjectHangingLamp::flCastShadow));
-    light_render->set_type(lamp->flags.is(CSE_ALifeObjectHangingLamp::flTypeSpot) ? IRender_Light::SPOT : IRender_Light::POINT);
+    // Broad, unprojected downlight with separate socket and fill bones:
+    // the opaque fixture casts into the cube. Preserve narrow or projected optics.
+    const bool shade = Visual() && light_bone != BI_NONE && light_bone != ambient_bone &&
+        lamp->flags.is(CSE_ALifeObjectHangingLamp::flPointAmbient) &&
+        !lamp->light_texture.size() && lamp->spot_cone_angle >= PI_DIV_2;
+    FixtureState::MarkReflector(light_render._get(), shade && lamp->flags.is(CSE_ALifeObjectHangingLamp::flTypeSpot));
+    light_render->set_type(!shade && lamp->flags.is(CSE_ALifeObjectHangingLamp::flTypeSpot) ? IRender_Light::SPOT : IRender_Light::POINT);
     light_render->set_range(lamp->range);
     light_render->set_color(clr);
     light_render->set_cone(lamp->spot_cone_angle);
@@ -127,6 +174,7 @@ BOOL CHangingLamp::net_Spawn(CSE_Abstract* DC)
         light_ambient = ::Render->light_create();
         light_ambient->set_type(IRender_Light::POINT);
         light_ambient->set_shadow(false);
+        FixtureState::MarkFill(light_ambient._get(), true);
         clr.mul_rgb(ambient_power);
         light_ambient->set_range(lamp->m_ambient_radius);
         light_ambient->set_color(clr);
@@ -139,8 +187,17 @@ BOOL CHangingLamp::net_Spawn(CSE_Abstract* DC)
     lanim = LALib.FindItem(*lamp->color_animator);
 
     CPHSkeleton::Spawn(e);
-    if (smart_cast<IKinematicsAnimated*>(Visual()))
-        smart_cast<IKinematicsAnimated*>(Visual())->PlayCycle("idle");
+
+    // ⚠"idle" is not a cycle every model has, and PlayCycle(name) does not
+    // return empty-handed when it is missing -- it calls FATAL. A lamp is
+    // spawned from a server packet, so that FATAL lands on every client at once.
+    // Same fix and same reason as CPhysicObject::RunStartupAnim.
+    if (IKinematicsAnimated* KA = smart_cast<IKinematicsAnimated*>(Visual()))
+    {
+        const MotionID idle = KA->ID_Cycle_Safe("idle");
+        if (idle.valid())
+            KA->PlayCycle(idle);
+    }
     if (smart_cast<IKinematics*>(Visual()))
     {
         smart_cast<IKinematics*>(Visual())->CalculateBones_Invalidate();
@@ -227,7 +284,15 @@ void CHangingLamp::UpdateCL()
             xf.set(XFORM());
         }
         light_render->set_rotation(xf.k, xf.i);
-        light_render->set_position(xf.c);
+        Fvector source = xf.c, local;
+        u32 bone;
+        if (FixtureState::Center(Visual(), local, bone)) {
+            Fmatrix world = XFORM();
+            if (bone != u32(-1))
+                world.mul_43(XFORM(), smart_cast<IKinematics*>(Visual())->LL_GetBoneInstance((u16)bone).mRenderTransform);
+            world.transform_tiny(source, local);
+        }
+        light_render->set_position(source);
 
         // update T&R from ambient bone
         if (light_ambient)
@@ -282,6 +347,7 @@ void CHangingLamp::UpdateCL()
 
     if (light_ambient)
         light_ambient->set_active(light_status);
+    FixtureState::Set(Visual(), light_status ? FixtureState::State::On : FixtureState::State::Off, light_render ? light_render->get_color() : Fcolor{}, light_render ? light_render->get_range() : 0.f);
 }
 
 void CHangingLamp::TurnOn()
@@ -290,6 +356,7 @@ void CHangingLamp::TurnOn()
     light_render->set_active(true);
     if (light_ambient)
         light_ambient->set_active(true);
+    FixtureState::Set(Visual(), FixtureState::State::On, light_render->get_color(), light_render->get_range());
     if (Visual())
     {
         IKinematics* K = smart_cast<IKinematics*>(Visual());
@@ -306,6 +373,7 @@ void CHangingLamp::TurnOff()
     light_render->set_active(false);
     if (light_ambient)
         light_ambient->set_active(false);
+    FixtureState::Set(Visual(), FixtureState::State::Off);
     if (Visual())
         smart_cast<IKinematics*>(Visual())->LL_SetBoneVisible(light_bone, FALSE, TRUE);
     processing_deactivate();

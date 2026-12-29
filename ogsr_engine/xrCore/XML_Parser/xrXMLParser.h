@@ -58,21 +58,12 @@ public:
     int GetNodesNum(LPCSTR path, int index, LPCSTR tag_name);
     int GetNodesNum(XML_NODE* node, LPCSTR tag_name);
 
-#ifdef DEBUG // debug & mixed
-    //проверка того, что аттрибуты у тегов уникальны
-    //(если не NULL, то уникальность нарушена и возврашается имя
-    //повторяющегося атрибута)
-    LPCSTR CheckUniqueAttrib(XML_NODE* start_node, LPCSTR tag_name, LPCSTR attrib_name);
-#endif
-
     //переместиться по XML дереву
     //путь задается в форме PARENT:CHILD:CHIDLS_CHILD
     // node_index - номер, если узлов с одним именем несколько
     XML_NODE* NavigateToNode(LPCSTR path, int index = 0);
     XML_NODE* NavigateToNode(XML_NODE* start_node, LPCSTR path, int index = 0);
     XML_NODE* NavigateToNodeWithAttribute(LPCSTR tag_name, LPCSTR attrib_name, LPCSTR attrib_value);
-    bool HasNode(LPCSTR path, int index);
-    bool HasNodeAttribute(LPCSTR path, int index, LPCSTR attrib);
 
     void SetLocalRoot(XML_NODE* pLocalRoot) { m_pLocalRoot = pLocalRoot; }
     XML_NODE* GetLocalRoot() { return m_pLocalRoot; }
@@ -83,10 +74,6 @@ protected:
     XML_NODE* m_root;
     XML_NODE* m_pLocalRoot;
 
-#ifdef DEBUG // debug & mixed
-    //буфферный вектор для проверки уникальность аттрибутов
-    xr_vector<shared_str> m_AttribValues;
-#endif
 public:
     virtual shared_str correct_file_name(LPCSTR path, LPCSTR fn) { return fn; }
 

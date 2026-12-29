@@ -1,5 +1,5 @@
-#include "stdafx.h"
-#include "weapongroza.h"
+#include "StdAfx.h"
+#include "WeaponGroza.h"
 
 CWeaponGroza::CWeaponGroza(void) : CWeaponMagazinedWGrenade("GROZA", SOUND_TYPE_WEAPON_SUBMACHINEGUN)
 {

@@ -1,18 +1,11 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 
 #include "PHDynamicData.h"
 #include "Physics.h"
 #include "ExtendedGeom.h"
-#include "tri-colliderKNoOPC\__aabb_tri.h"
+#include "tri-colliderknoopc/__aabb_tri.h"
 
-#include "phaicharacter.h"
-
-#ifdef DEBUG
-#include "../xr_3da/StatGraph.h"
-#include "PHDebug.h"
-#include "level.h"
-#include "debug_renderer.h"
-#endif
+#include "PHAICharacter.h"
 
 CPHAICharacter::CPHAICharacter() { m_forced_physics_control = false; }
 void CPHAICharacter::Create(dVector3 sizes)
@@ -83,16 +76,6 @@ bool CPHAICharacter::TryPosition(Fvector pos, bool exact_state)
     SetVelocity(cur_vel);
     Fvector pos_new;
     GetPosition(pos_new);
-
-#if 0
-	Fvector	dif;dif .sub( pos, pos_new );
-	float	dif_m = dif.magnitude();
-	if(ret&&dif_m>EPS_L)
-	{
-		Msg("dif vec %f,%f,%f \n",dif.x,dif.y,dif.z);
-		Msg("dif mag %f \n",dif_m);
-	}
-#endif
 
     SetPosition(pos_new);
     m_last_move.sub(pos_new, current_pos).mul(1.f / Device.fTimeDelta);
@@ -175,30 +158,4 @@ void CPHAICharacter::InitContact(dContact* c, bool& do_collide, u16 material_idx
         b_on_object = true;
         b_valide_wall_contact = false;
     }
-#ifdef DEBUG
-    if (ph_dbg_draw_mask.test(phDbgNeverUseAiPhMove))
-        do_collide = false;
-#endif
 }
-#ifdef DEBUG
-void CPHAICharacter::OnRender()
-{
-    inherited::OnRender();
-
-    if (!b_exist)
-        return;
-
-    Fvector pos;
-    GetDesiredPosition(pos);
-    pos.y += m_radius;
-
-    Fvector scale;
-    scale.set(0.35f, 0.35f, 0.35f);
-    Fmatrix M;
-    M.identity();
-    M.scale(scale);
-    M.c.set(pos);
-
-    Level().debug_renderer().draw_ellipse(M, 0xffffffff);
-}
-#endif

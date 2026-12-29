@@ -1,18 +1,13 @@
 #include "stdafx.h"
-#include "igame_level.h"
+#include "IGame_Level.h"
 #include "xr_collide_form.h"
 #include "xr_object.h"
 #include "xr_area.h"
 #include "x_ray.h"
 #include "fmesh.h"
-#include "../xrCDB/frustum.h"
+#include "../xrCDB/Frustum.h"
 #include "../Include/xrRender/Kinematics.h"
 #include "bone.h"
-
-#ifdef DEBUG
-IC float DET(const Fmatrix& a) { return ((a._11 * (a._22 * a._33 - a._23 * a._32) - a._12 * (a._21 * a._33 - a._23 * a._31) + a._13 * (a._21 * a._32 - a._22 * a._31))); }
-#include "objectdump.h"
-#endif
 
 using namespace collide;
 //----------------------------------------------------------------------
@@ -108,6 +103,68 @@ CCF_Skeleton::CCF_Skeleton(CObject* O) : ICollisionForm(O, cftObject)
     vis_mask.zero();
 }
 
+// ⭐⭐⭐A body for a visual that has no bones.
+//
+// Every element of this collision form is a bone shape, so a visual with zero
+// bones produces zero elements -- and an object with zero elements cannot be
+// hit by anything. A ray does not glance off it; it passes through as if the
+// creature were not there.
+//
+// ⚠Measured 27-07: on the headless host that is exactly what happens. Its
+// visuals all come up through the null kinematics stub (LL_BoneCount() == 0),
+// so NPC bullets -- which are simulated by whoever owns the shooter, i.e. the
+// host -- went through their targets. Two stalkers emptied magazines at each
+// other from six metres and neither took a scratch. The client never sees this
+// because its skeletons are real; the server, which is the authority for every
+// NPC in the world, saw nothing else.
+//
+// So: one box around the whole body, from the visual's own bounding box. It is
+// deliberately not a guess at a human shape -- the box comes from the model, so
+// it is right for a dog and for a controller too. What it CANNOT do is tell a
+// head from a leg: every hit reports bone 0, and the damage model's bone factor
+// degrades to that bone's. Bone-accurate server hits need the .ogf's bind pose,
+// which is a separate piece of work.
+void CCF_Skeleton::BuildBodylessState()
+{
+    const Fbox& B = owner->Visual()->getVisData().box;
+    const Fmatrix& L2W = owner->XFORM();
+
+    elements.clear();
+
+    // An invalid or flat box would produce an element nothing can intersect,
+    // which is the very bug this exists to fix -- better to stay empty and let
+    // the one-time complaint say so than to pretend there is a body.
+    Fvector c, r;
+    if (B.min.x > B.max.x)
+    {
+        static bool s_warned = false;
+        if (!s_warned)
+        {
+            s_warned = true;
+            Msg("! [cform] '%s' has neither bones nor a bounding box -- it cannot be shot at in this process", owner->cNameVisual().c_str());
+        }
+        return;
+    }
+    B.getcenter(c);
+    B.getradius(r);
+    if (r.x < EPS_L || r.y < EPS_L || r.z < EPS_L)
+        return;
+
+    bv_box.set(B);
+    bv_box.getsphere(bv_sphere.P, bv_sphere.R);
+
+    Fmatrix T, TW;
+    T.translate(c);
+    TW.mul_43(L2W, T);
+
+    SElement element(0, SBoneShape::stBox); // bone 0: the root, and all the resolution there is
+    element.b_hsize.set(r);
+    if (!element.b_IM.invert_b(TW))
+        return;
+
+    elements.push_back(element);
+}
+
 void CCF_Skeleton::BuildState()
 {
     dwFrame = Device.dwFrame;
@@ -121,6 +178,16 @@ void CCF_Skeleton::BuildState()
     const Fmatrix& L2W = owner->XFORM();
 
     std::scoped_lock lock{skeleton_mtx};
+
+    // The mask is adopted rather than compared: there are no bones for it to
+    // describe, and leaving it stale would make Calculate() rebuild the body
+    // several times within one frame instead of once.
+    if (0 == K->LL_BoneCount())
+    {
+        vis_mask = K->LL_GetBonesVisible();
+        BuildBodylessState();
+        return;
+    }
 
     if (vis_mask != K->LL_GetBonesVisible())
     {
@@ -171,9 +238,6 @@ void CCF_Skeleton::BuildState()
                 Msg("! ERROR: bone_id=[%d], world_pos[%f,%f,%f]", element.elem_id, VPUSH(TW.c));
                 Msg("visual name %s", owner->cNameVisual().c_str());
                 Msg("object name %s", owner->cName().c_str());
-#ifdef DEBUG
-                Msg(dbg_object_full_dump_string(owner).c_str());
-#endif // #ifdef DEBUG
                 element.elem_id = u16(-1); //. hack - disable invalid bone
             }
         }

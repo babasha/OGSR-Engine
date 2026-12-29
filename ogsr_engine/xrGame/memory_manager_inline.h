@@ -8,6 +8,10 @@
 
 #pragma once
 
+// fill_enemies() calls visual().objects() — a non-dependent expression, so two-phase lookup needs the
+// complete type at the template definition (MSVC only checked it at instantiation).
+#include "visual_memory_manager.h"
+
 template <typename T, typename _predicate>
 IC void CMemoryManager::fill_enemies(const xr_deque<T>& objects, const _predicate& predicate) const
 {

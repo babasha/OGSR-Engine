@@ -11,7 +11,9 @@
 #include "stdafx.h"
 #include "vk_descriptors.h"     // VK::DescriptorWriter
 #include "vk_rendering.h"     // VK::RenderingBuilder
+namespace VK { VkExtent2D OutputExtent(); VkRect2D ScaleRectToOutput(VkRect2D r); }   // nfs28 CRender_Vulkan.cpp
 #include "vk_UIPipeline.h"
+#include "vk_render_view.h"        // RV(): the frame snapshot (screen size for the replay push)
 #include "vk_buffer.h"
 #include "vk_texture.h"
 #include "vk_shaders.h"
@@ -34,6 +36,7 @@ namespace VulkanUI
     // Resources --------------------------------------------------------------
     static VK::CVulkanBuffer  s_VertexBuffer;
     static VK::CVulkanTexture s_WhiteTexture;
+    static VK::CVulkanTexture s_PlainTexture;
     VkDescriptorSetLayout    s_DescriptorSetLayout = VK_NULL_HANDLE;
     VkDescriptorPool         s_DescriptorPool      = VK_NULL_HANDLE;
     VkPipelineLayout         s_PipelineLayout      = VK_NULL_HANDLE;
@@ -41,28 +44,19 @@ namespace VulkanUI
     VkPipeline               s_PipelineLineList    = VK_NULL_HANDLE;   // LINE_LIST  (crosshair)
     VkPipeline               s_PipelineLineStrip   = VK_NULL_HANDLE;   // LINE_STRIP (UIWindow borders)
     VkDescriptorSet          s_WhiteTextureSet     = VK_NULL_HANDLE;
+    VkDescriptorSet          s_PlainTextureSet     = VK_NULL_HANDLE;
 
     // Frame state ------------------------------------------------------------
     bool   s_bUIPassActive  = false;
-    bool   s_SceneDone      = false;   // see the header: gates the immediate path
     // ⚠Which buffer the open pass belongs to. vkCmdEndRendering on any OTHER one
     // is undefined behaviour, and this file has two ways to end up there: an
     // abandoned frame (see OnFrameBegin) and the async frame-split, which swaps
     // g_VkUI_FrameCmd to the second segment mid-frame (CRender_Vulkan.cpp).
     VkCommandBuffer s_UIPassCmd = VK_NULL_HANDLE;
-    u32    s_UIVertexOffset = 0;   // slot-relative write offset
-    u32    s_VBBase         = 0;   // byte base of this frame-slot's VB region
     void*  s_pMappedVB      = nullptr;
 
-    // Deferred command queue --------------------------------------------------
-    DeferredUICmd s_DeferredCmds[MAX_DEFERRED_CMDS];
-    u32           s_DeferredCmdCount = 0;
-
-    FrameStats s_FrameStats;
-
-    // ----- Helpers ----------------------------------------------------------
-    VkBuffer GetVertexBufferHandle() { return s_VertexBuffer.GetHandle(); }
-    void     FlushVertexBuffer()     { s_VertexBuffer.Flush(); }
+    // Deferred command queue + vertex ring cursor: one per frame slot (see UISlot).
+    RT::PerSlot<UISlot> g_UISlots;
 
     // Swapchain layout is managed centrally now (single-layout convention): the
     // image is in COLOR_ATTACHMENT for the whole frame, so the UI pass does no
@@ -147,6 +141,17 @@ namespace VulkanUI
             .ImageSampler(0, s_WhiteTexture.GetView(), s_WhiteTexture.GetSampler())
             .Flush();
 
+        // 6b. A REAL white, for shaders that have no texture by design (hud\crosshair,
+        // line primitives): R4 drew those with the vertex colour alone. Through the
+        // olive fallback above the white crosshair came out near-black (06-10). The
+        // olive stays for what it was meant for -- a texture NAME that did not load.
+        u32 plainWhite = 0xFFFFFFFFu;
+        s_PlainTexture.CreateFromData(&plainWhite, 1, 1, VK_FORMAT_R8G8B8A8_UNORM, 4);
+        VK_CHECK(vkAllocateDescriptorSets(VulkanHW.m_Device, &allocInfo, &s_PlainTextureSet));
+        VK::DescriptorWriter(s_PlainTextureSet)
+            .ImageSampler(0, s_PlainTexture.GetView(), s_PlainTexture.GetSampler())
+            .Flush();
+
         // 7. Lazily create the SPIR-V loader, then load UI shaders.
         if (!g_ShaderManager) {
             g_ShaderManager = xr_new<VK::CVulkanSPIRVLoader>();
@@ -190,7 +195,7 @@ namespace VulkanUI
     {
         if (VulkanHW.m_Device == VK_NULL_HANDLE) return;
         Msg("[Vulkan UI] Destroying UI infrastructure...");
-        vkDeviceWaitIdle(VulkanHW.m_Device);
+        VK_DeviceWaitIdleLocked();
 
         // Free the engine-lifetime UI texture cache (UI/map/font/HUD textures +
         // any video staging buffer) before we tear down the descriptor pool and
@@ -202,7 +207,8 @@ namespace VulkanUI
         if (s_PipelineLineStrip)   { vkDestroyPipeline(VulkanHW.m_Device, s_PipelineLineStrip, nullptr);          s_PipelineLineStrip   = VK_NULL_HANDLE; }
         if (s_PipelineLayout)      { vkDestroyPipelineLayout(VulkanHW.m_Device, s_PipelineLayout, nullptr);       s_PipelineLayout      = VK_NULL_HANDLE; }
         s_WhiteTexture.Destroy();
-        if (s_DescriptorPool)      { vkDestroyDescriptorPool(VulkanHW.m_Device, s_DescriptorPool, nullptr);       s_DescriptorPool      = VK_NULL_HANDLE; }
+        s_PlainTexture.Destroy();
+        if (s_DescriptorPool)     { vkDestroyDescriptorPool(VulkanHW.m_Device, s_DescriptorPool, nullptr);       s_DescriptorPool      = VK_NULL_HANDLE; }
         if (s_DescriptorSetLayout) { vkDestroyDescriptorSetLayout(VulkanHW.m_Device, s_DescriptorSetLayout, nullptr); s_DescriptorSetLayout = VK_NULL_HANDLE; }
         if (s_pMappedVB)           { s_VertexBuffer.Unmap(); s_pMappedVB = nullptr; }
         s_VertexBuffer.Destroy();
@@ -271,7 +277,8 @@ namespace VulkanUI
                         VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT);
 
         // loadOp LOAD preserves the clear colour already in the image.
-        VK::RenderingBuilder(Swapchain.m_Extent).Color(view).BeginPlain(cmd);
+        // nfs28: OutputExtent = the swapchain extent, or the render-res rectangle the display crop stretches.
+        VK::RenderingBuilder(VK::OutputExtent()).Color(view).BeginPlain(cmd);
 
         s_bUIPassActive = true;
         s_UIPassCmd     = cmd;
@@ -300,12 +307,8 @@ namespace VulkanUI
         // resets it when this slot's fence proves the read finished.
     }
 
-    void OnFrameBegin(u32 frameSlot)
+    void OnFrameBegin()
     {
-        if (frameSlot >= CVulkanCommandManager::FRAMES_IN_FLIGHT) frameSlot = 0;
-        s_VBBase         = frameSlot * (u32)VERTEX_BUFFER_SIZE;
-        s_UIVertexOffset = 0;
-
         // ⚠⚠A fresh command buffer has no rendering instance open, whatever the
         // last frame believed. Left sticky, this flag is a crash rather than a
         // glitch: BeginUIPassInternal returns early on it, every UI draw of the
@@ -317,18 +320,27 @@ namespace VulkanUI
         // long note in CRender::Begin.
         s_bUIPassActive = false;
         s_UIPassCmd     = VK_NULL_HANDLE;
-        // Nothing of this frame is drawn yet, so UI issued now belongs in the queue.
-        s_SceneDone     = false;
-        // Leftovers from an abandoned frame point into that frame's ring slot and
-        // must not be replayed into this one.
-        s_DeferredCmdCount = 0;
+    }
+
+    void BeginExtract(u32 ringSlot, bool ringReady)
+    {
+        // Main thread, start of EVERY extracted frame -- also one that never reaches End (no swapchain image, fence
+        // timeout, device lost): the old reset lived in Begin_Render and was skipped with it, so the count and the offset
+        // grew past the ring and "wrapped" over draws still pending, and the base kept pointing at a region that was in flight.
+        if (ringSlot >= CVulkanCommandManager::FRAMES_IN_FLIGHT) ringSlot = 0;
+        UISlot& s = UI();
+        s.count        = 0;
+        s.vertexOffset = 0;
+        s.vbBase       = ringSlot * (u32)VERTEX_BUFFER_SIZE;
+        s.dead         = !ringReady;
     }
 
     void ReplayDeferredUI()
     {
-        if (s_DeferredCmdCount == 0) return;
+        UISlot& q = UI();   // the slot of the frame being recorded (render thread)
+        if (q.count == 0) return;
         VkCommandBuffer cmd = g_VkUI_FrameCmd;
-        if (!cmd) { s_DeferredCmdCount = 0; return; }
+        if (!cmd) { q.count = 0; return; }
 
         s_VertexBuffer.Flush();
         BeginUIPassInternal();
@@ -337,18 +349,18 @@ namespace VulkanUI
         // row as "vkCmdDraw(): must be issued inside an active render pass" --
         // and the frame died on the vkCmdEndRendering that followed. Drop the
         // queue instead: a frame that cannot open its UI pass has no UI.
-        if (!s_bUIPassActive) { s_DeferredCmdCount = 0; return; }
-        if (s_Pipeline == VK_NULL_HANDLE) { s_DeferredCmdCount = 0; return; }
+        if (!s_bUIPassActive) { q.count = 0; return; }
+        if (s_Pipeline == VK_NULL_HANDLE) { q.count = 0; return; }
 
-        for (u32 i = 0; i < s_DeferredCmdCount; ++i)
+        for (u32 i = 0; i < q.count; ++i)
         {
-            const DeferredUICmd& dcmd = s_DeferredCmds[i];
+            const DeferredUICmd& dcmd = q.cmds[i];
             switch (dcmd.type)
             {
             case DeferredUICmd::Draw: {
                 VkPipeline pipe = dcmd.pipeline ? dcmd.pipeline : s_Pipeline;
                 vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
-                float screenSize[2] = { (float)Device.dwWidth, (float)Device.dwHeight };
+                float screenSize[2] = { (float)RV().dwWidth, (float)RV().dwHeight };   // the frame snapshot, not live Device
                 vkCmdPushConstants(cmd, s_PipelineLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, 8, screenSize);
                 VkBuffer     vbs[]     = { s_VertexBuffer.GetHandle() };
                 VkDeviceSize offsets[] = { dcmd.vertexBufferOffset };
@@ -359,16 +371,19 @@ namespace VulkanUI
                 break;
             }
             case DeferredUICmd::Scissor:
-                vkCmdSetScissor(cmd, 0, 1, &dcmd.scissorRect);
+            {
+                const VkRect2D sr = VK::ScaleRectToOutput(dcmd.scissorRect);   // nfs28: Device px -> output px
+                vkCmdSetScissor(cmd, 0, 1, &sr);
+            }
                 break;
             case DeferredUICmd::ResetScissor: {
                 VkRect2D fullScissor{};
-                fullScissor.extent = Swapchain.m_Extent;
+                fullScissor.extent = VK::OutputExtent();
                 vkCmdSetScissor(cmd, 0, 1, &fullScissor);
                 break;
             }
             }
         }
-        s_DeferredCmdCount = 0;
+        q.count = 0;
     }
 }  // namespace VulkanUI

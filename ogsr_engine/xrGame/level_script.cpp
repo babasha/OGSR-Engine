@@ -6,14 +6,15 @@
 //	Description : Level script export
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
-#include "level.h"
-#include "actor.h"
+#include "StdAfx.h"
+#include "Level.h"
+#include "Actor.h"
+#include "ui_rml.h"
 #include "script_game_object.h"
 #include "patrol_path_storage.h"
 #include "xrServer.h"
 #include "client_spawn_manager.h"
-#include "..\xr_3da\IGame_Persistent.h"
+#include "../xr_3da/IGame_Persistent.h"
 #include "game_cl_base.h"
 #include "ui/UIDialogWnd.h"
 #include "date_time.h"
@@ -28,8 +29,8 @@
 #include "alife_time_manager.h"
 #include "map_manager.h"
 #include "map_location.h"
-#include "phworld.h"
-#include "../xrcdb/xr_collide_defs.h"
+#include "PHWorld.h"
+#include "../xrCDB/xr_collide_defs.h"
 #include "script_rq_result.h"
 #include "monster_community.h"
 #include "GamePersistent.h"
@@ -39,48 +40,6 @@
 using namespace luabind;
 
 LPCSTR command_line() { return (Core.Params); }
-
-#ifdef DEBUG
-void check_object(CScriptGameObject* object)
-{
-    try
-    {
-        Msg("check_object %s", object->Name());
-    }
-    catch (...)
-    {
-        object = object;
-    }
-}
-
-CScriptGameObject* tpfGetActor()
-{
-    static bool first_time = true;
-    if (first_time)
-        ai().script_engine().script_log(eLuaMessageTypeError, "Do not use level.actor function!");
-    first_time = false;
-
-    CActor* l_tpActor = smart_cast<CActor*>(Level().CurrentEntity());
-    if (l_tpActor)
-        return (smart_cast<CGameObject*>(l_tpActor)->lua_game_object());
-    else
-        return (0);
-}
-
-CScriptGameObject* get_object_by_name(LPCSTR caObjectName)
-{
-    static bool first_time = true;
-    if (first_time)
-        ai().script_engine().script_log(eLuaMessageTypeError, "Do not use level.object function!");
-    first_time = false;
-
-    CGameObject* l_tpGameObject = smart_cast<CGameObject*>(Level().Objects.FindObjectByName(caObjectName));
-    if (l_tpGameObject)
-        return (l_tpGameObject->lua_game_object());
-    else
-        return (0);
-}
-#endif
 
 CScriptGameObject* get_object_by_id(u32 id)
 {
@@ -99,9 +58,27 @@ u32 get_weather_last_shift() { return g_pGamePersistent->Environment().GetWeathe
 
 extern bool s_ScriptWeather;
 
+// Scripts on a machine that only renders the host's world do not get to choose
+// the sky: how far and how well a player sees is the host's call, identical for
+// everyone in it. Reported once so a mod that keeps trying is visible in the log
+// without drowning it.
+static bool weather_is_ours(LPCSTR who)
+{
+    if (!is_network_client())
+        return true;
+
+    static bool s_reported = false;
+    if (!s_reported)
+    {
+        s_reported = true;
+        Msg("~ %s: the weather comes from the server, ignored (reported once)", who);
+    }
+    return false;
+}
+
 void set_weather(LPCSTR weather_name, bool forced)
 {
-    if (s_ScriptWeather)
+    if (s_ScriptWeather || !weather_is_ours("set_weather"))
         return;
 
     // KRodin: ТЧ погоду всегда надо обновлять форсировано, иначе она почему-то не всегда корректно обновляется. А для ЗП погоды так делать нельзя - будут очень резкие переходы!
@@ -113,7 +90,7 @@ void set_weather(LPCSTR weather_name, bool forced)
 
 void set_weather_next(LPCSTR weather_name)
 {
-    if (s_ScriptWeather)
+    if (s_ScriptWeather || !weather_is_ours("set_weather_next"))
         return;
 
     g_pGamePersistent->Environment().SetWeatherNext(weather_name);
@@ -121,7 +98,7 @@ void set_weather_next(LPCSTR weather_name)
 
 bool set_weather_fx(LPCSTR weather_name)
 {
-    if (s_ScriptWeather)
+    if (s_ScriptWeather || !weather_is_ours("set_weather_fx"))
         return false;
 
     return g_pGamePersistent->Environment().SetWeatherFX(weather_name);
@@ -129,7 +106,7 @@ bool set_weather_fx(LPCSTR weather_name)
 
 bool start_weather_fx_from_time(LPCSTR weather_name, float time)
 {
-    if (s_ScriptWeather)
+    if (s_ScriptWeather || !weather_is_ours("start_weather_fx_from_time"))
         return false;
 
     return g_pGamePersistent->Environment().SetWeatherFXFromTime(weather_name, time);
@@ -139,10 +116,67 @@ bool is_wfx_playing() { return (g_pGamePersistent->Environment().IsWeatherFXPlay
 
 float get_wfx_time() { return (g_pGamePersistent->Environment().wfx_time); }
 
-void stop_weather_fx() { g_pGamePersistent->Environment().StopWeatherFX(); }
+void stop_weather_fx()
+{
+    // Starting an effect was already refused on a network client; ending one has to be
+    // too, and for the same reason -- a storm or an emission sky cuts sight range, so
+    // dismissing it locally is an advantage, not a preference. The server ends it for
+    // everyone at once (sv_weather_fx_stop), and its next update header would restart
+    // this one anyway.
+    if (!weather_is_ours("stop_weather_fx"))
+        return;
+
+    // Guarded: StopWeatherFX restores Current[0]/[1] from descriptors that only hold
+    // anything while an effect is running.
+    if (g_pGamePersistent->Environment().IsWeatherFXPlaying())
+        g_pGamePersistent->Environment().StopWeatherFX();
+}
+
+// The world clock belongs to the process that hosts the world. Scripts running
+// on a machine that only renders it must not touch it (and used to dereference a
+// null server doing so) -- their clock arrives with every update from the host.
+static bool world_clock_is_ours(LPCSTR who)
+{
+    if (!(g_pGameLevel && Level().Server && Level().Server->game))
+    {
+        // No world of our own to run: our time of day arrives from the host with
+        // every update, and touching the local clock here used to dereference a
+        // server that isn't there.
+        static bool s_reported_noserver = false;
+        if (!s_reported_noserver)
+        {
+            s_reported_noserver = true;
+            Msg("~ %s: this process does not host the world, ignored (reported once)", who);
+        }
+        return false;
+    }
+
+    if (Level().Server->WorldTimeHostOwned())
+    {
+        // The operator placed the clock; scripts would otherwise drag it back to
+        // whatever pace they assume, for every connected client at once.
+        static bool s_reported_owned = false;
+        if (!s_reported_owned)
+        {
+            s_reported_owned = true;
+            Msg("~ %s: the host owns the world clock, ignored (sv_time_auto hands it back) (reported once)", who);
+        }
+        return false;
+    }
+
+    return true;
+}
 
 void set_time_factor(float time_factor)
 {
+    if (!world_clock_is_ours("set_time_factor"))
+        return;
+
+    // The clock rate is shipped to every client, so a change is worth a line:
+    // it is otherwise invisible which of the console, a script or the host moved
+    // it (and rate changes are rare enough that logging each is free).
+    Msg("* [worldtime] rate %.2f -> %.2f (script)", Level().Server->game->GetGameTimeFactor(), time_factor);
+
     Level().Server->game->SetGameTimeFactor(time_factor);
     GamePersistent().Environment().SetGameTime(Level().GetEnvironmentGameDayTimeSec(), Level().game->GetEnvironmentGameTimeFactor());
 }
@@ -300,48 +334,28 @@ void add_dialog_to_render(CUIDialogWnd* pDialog) { HUD().GetUI()->AddDialogToRen
 
 void remove_dialog_to_render(CUIDialogWnd* pDialog) { HUD().GetUI()->RemoveDialogToRender(pDialog); }
 
-CUIDialogWnd* main_input_receiver() { return HUD().GetUI()->MainInputReceiver(); }
+CUIDialogWnd* main_input_receiver()
+{
+    if (CUIDialogWnd* ir = HUD().GetUI()->MainInputReceiver())
+        return ir;
+    // An RmlUi game screen (inventory, search, trade, talk) is up: its stand-in.
+    return UIRml::ScreenProxy();
+}
 
 #include "UIGameCustom.h"
-#include "ui/UIInventoryWnd.h"
-#include "ui/UITradeWnd.h"
-#include "ui/UITalkWnd.h"
-#include "ui/UICarBodyWnd.h"
 #include "UIGameSP.h"
 #include "HUDManager.h"
 #include "HUDTarget.h"
 #include "InventoryBox.h"
+#include "inventory_item.h"
+#include "ui_rml.h"
 
-CUIWindow* GetInventoryWindow()
-{
-    CUIGameSP* pGameSP = smart_cast<CUIGameSP*>(HUD().GetUI()->UIGame());
-    if (!pGameSP)
-        return nullptr;
-    return (CUIWindow*)pGameSP->InventoryMenu;
-}
-CUIWindow* GetTradeWindow()
-{
-    CUIGameSP* pGameSP = smart_cast<CUIGameSP*>(HUD().GetUI()->UIGame());
-    if (!pGameSP)
-        return nullptr;
-    return (CUIWindow*)pGameSP->TalkMenu->GetTradeWnd();
-}
-CUIWindow* GetTalkWindow()
-{
-    CUIGameSP* pGameSP = smart_cast<CUIGameSP*>(HUD().GetUI()->UIGame());
-    if (!pGameSP)
-        return nullptr;
-    return (CUIWindow*)pGameSP->TalkMenu;
-}
+// ⭐The inventory, search, trade and talk windows are RmlUi screens now
+// (ui_rml_inv.cpp); scripts ask about them through the `rml` module below.
 CScriptGameObject* GetSecondTalker()
 {
-    CUIGameSP* pGameSP = smart_cast<CUIGameSP*>(HUD().GetUI()->UIGame());
-    if (!pGameSP)
-        return nullptr;
-    CUITalkWnd* wnd = pGameSP->TalkMenu;
-    if (wnd == nullptr)
-        return nullptr;
-    return smart_cast<CGameObject*>(wnd->GetSecondTalker())->lua_game_object();
+    auto go = smart_cast<CGameObject*>(UIRml::TalkPartner());
+    return go ? go->lua_game_object() : nullptr;
 }
 CUIWindow* GetPdaWindow()
 {
@@ -350,26 +364,10 @@ CUIWindow* GetPdaWindow()
         return nullptr;
     return (CUIWindow*)pGameSP->PdaMenu;
 }
-CUIWindow* GetCarBodyWindow()
-{
-    CUIGameSP* pGameSP = smart_cast<CUIGameSP*>(HUD().GetUI()->UIGame());
-    if (!pGameSP)
-        return nullptr;
-    return (CUIWindow*)pGameSP->UICarBodyMenu;
-}
 CScriptGameObject* GetCarBodyTarget()
 {
-    CUIGameSP* pGameSP = smart_cast<CUIGameSP*>(HUD().GetUI()->UIGame());
-    if (!pGameSP)
-        return nullptr;
-    CUICarBodyWnd* wnd = pGameSP->UICarBodyMenu;
-    if (wnd == nullptr)
-        return nullptr;
-    if (wnd->m_pOthersObject != nullptr)
-        return smart_cast<CGameObject*>(wnd->m_pOthersObject)->lua_game_object();
-    if (wnd->m_pInventoryBox != nullptr)
-        return (wnd->m_pInventoryBox->object().lua_game_object());
-    return nullptr;
+    CGameObject* go = UIRml::CarBodyTarget();
+    return go ? go->lua_game_object() : nullptr;
 }
 
 CUIWindow* GetUIChangeLevelWnd()
@@ -457,25 +455,21 @@ void remove_call(const luabind::functor<bool>& condition, const luabind::functor
 
 CPHCall* add_call(const luabind::object& lua_object, LPCSTR condition, LPCSTR action)
 {
-    //	try{
-    //		CPHScriptObjectCondition	*c=xr_new<CPHScriptObjectCondition>(lua_object,condition);
-    //		CPHScriptObjectAction		*a=xr_new<CPHScriptObjectAction>(lua_object,action);
     luabind::functor<bool> _condition = object_cast<luabind::functor<bool>>(lua_object[condition]);
     luabind::functor<void> _action = object_cast<luabind::functor<void>>(lua_object[action]);
     CPHScriptObjectConditionN* c = xr_new<CPHScriptObjectConditionN>(lua_object, _condition);
     CPHScriptObjectActionN* a = xr_new<CPHScriptObjectActionN>(lua_object, _action);
     return Level().ph_commander_scripts().add_call_unique(c, c, a, a);
-    //	}
-    //	catch(...)
-    //	{
-    //		Msg("add_call excepted!!");
-    //	}
 }
 
 void remove_call(const luabind::object& lua_object, LPCSTR condition, LPCSTR action)
 {
-    CPHScriptObjectCondition c(lua_object, condition);
-    CPHScriptObjectAction a(lua_object, action);
+    const luabind::object test = lua_object[condition];
+    const luabind::object run = lua_object[action];
+    if (test.type() != LUA_TFUNCTION || run.type() != LUA_TFUNCTION)
+        return;
+    CPHScriptObjectConditionN c(lua_object, object_cast<luabind::functor<bool>>(test));
+    CPHScriptObjectActionN a(lua_object, object_cast<luabind::functor<void>>(run));
     Level().ph_commander_scripts().remove_call(&c, &a);
 }
 
@@ -572,7 +566,7 @@ void iterate_sounds2(LPCSTR prefix, u32 max_count, const luabind::object& object
     iterate_sounds(prefix, max_count, temp);
 }
 
-#include "actoreffector.h"
+#include "ActorEffector.h"
 float add_cam_effector(LPCSTR fn, int id, bool cyclic, LPCSTR cb_func)
 {
     CAnimatorCamEffectorScriptCB* e = xr_new<CAnimatorCamEffectorScriptCB>(cb_func);
@@ -620,7 +614,7 @@ void add_complex_effector(LPCSTR section, int id) { AddEffector(Actor(), id, sec
 
 void remove_complex_effector(int id) { RemoveEffector(Actor(), id); }
 
-#include "postprocessanimator.h"
+#include "PostprocessAnimator.h"
 void add_pp_effector(LPCSTR fn, int id, bool cyclic)
 {
     CPostprocessAnimator* pp = xr_new<CPostprocessAnimator>(id, cyclic);
@@ -715,8 +709,14 @@ static void g_set_detector_params(const int _one, const int _two) { shader_expor
 #include "game_sv_single.h"
 void AdvanceGameTime(u32 _ms)
 {
-    auto game = smart_cast<game_sv_Single*>(Level().Server->game);
-    game->alife().time_manager().advance_game_time(_ms);
+    if (!world_clock_is_ours("advance_game_time"))
+        return;
+
+    // Goes through the game state rather than the simulation directly: that route
+    // lands on the simulation clock when it is up and on the local one when it is
+    // not, instead of assuming a simulation that a host may not be running.
+    game_sv_GameState* game = Level().Server->game;
+    game->SetGameTime(game->GetGameTime() + _ms);
 
     Level().game->SetGameTimeFactor(ai().get_alife() ? ai().alife().time().game_time() : Level().GetGameTime(), Level().game->GetGameTimeFactor());
     GamePersistent().Environment().SetGameTime(Level().GetEnvironmentGameDayTimeSec(), Level().game->GetEnvironmentGameTimeFactor());
@@ -750,12 +750,8 @@ u32 nearest_vertex_id(const Fvector& vec) { return ai().level_graph().nearest_ve
 
 void update_inventory_window() { HUD().GetUI()->UIGame()->ReInitShownUI(); }
 
-void update_inventory_weight()
-{
-    CUIGameSP* pGameSP = smart_cast<CUIGameSP*>(HUD().GetUI()->UIGame());
-    if (pGameSP)
-        pGameSP->InventoryMenu->UpdateWeight();
-}
+// The screens refresh the weight every frame; kept for the scripts that call it.
+void update_inventory_weight() { UIRml::InvInvalidate(); }
 
 void change_level(GameGraph::_GRAPH_ID game_vertex_id, u32 level_vertex_id, Fvector pos, Fvector dir)
 {
@@ -857,7 +853,7 @@ int get_character_community_team(LPCSTR comm)
     return community.team();
 }
 
-#include "../xr_3da/fdemorecord.h"
+#include "../xr_3da/FDemoRecord.h"
 
 void demo_record_start()
 { 
@@ -1044,9 +1040,6 @@ void CLevel::script_register(lua_State* L)
         module(L, "level")[
             // obsolete\deprecated
             def("object_by_id", &get_object_by_id), def("is_removing_objects", &is_removing_objects_script),
-#ifdef DEBUG
-            def("debug_object", &get_object_by_name), def("debug_actor", &tpfGetActor), def("check_object", &check_object),
-#endif
 
             def("get_weather", &get_weather), def("get_weather_prev", &get_weather_prev), def("get_weather_last_shift", &get_weather_last_shift), def("set_weather", &set_weather),
             def("set_weather_next", &set_weather_next), def("set_weather_fx", &set_weather_fx), def("start_weather_fx_from_time", &start_weather_fx_from_time),
@@ -1113,8 +1106,7 @@ void CLevel::script_register(lua_State* L)
 
             def("game_id", &GameID), def("set_ignore_game_state_update", &set_ignore_game_state_update),
 
-            def("get_inventory_wnd", &GetInventoryWindow), def("get_talk_wnd", &GetTalkWindow), def("get_trade_wnd", &GetTradeWindow), def("get_pda_wnd", &GetPdaWindow),
-            def("get_car_body_wnd", &GetCarBodyWindow), def("get_second_talker", &GetSecondTalker), def("get_car_body_target", &GetCarBodyTarget),
+            def("get_pda_wnd", &GetPdaWindow), def("get_second_talker", &GetSecondTalker), def("get_car_body_target", &GetCarBodyTarget),
             def("get_change_level_wnd", &GetUIChangeLevelWnd),
 
             def("ray_query", &PerformRayQuery),
@@ -1152,6 +1144,49 @@ void CLevel::script_register(lua_State* L)
                                    def("change_community_goodwill", &g_change_community_goodwill), def("get_personal_goodwill", &g_get_personal_goodwill),
                                    def("set_personal_goodwill", &g_set_personal_goodwill), def("change_personal_goodwill", &g_change_personal_goodwill),
                                    def("clear_personal_goodwill", &g_clear_personal_goodwill), def("clear_personal_relations", &g_clear_personal_relations)];
+
+    // ⭐The game screens on RmlUi (ui_rml_inv.cpp), for scripts. Screens are
+    // "inventory", "carbody", "trade", "talk" ("talk" stays shown through its trade), "dialog" (rml.open).
+    // Elements are reached by id in whichever screen is up; markup passed in is
+    // UTF-8 RML -- turn legacy (cp1251, %c[...]) text into it with rml.text.
+    // Hooks go in the markup: data-onclick="module.func" -> func(id),
+    // data-ondrop="module.func" -> func(id, item).
+    module(L, "rml")[def("is_shown", [](LPCSTR screen) { return UIRml::ScreenShown(screen); }), def("close", [](LPCSTR screen) { UIRml::ScreenClose(screen); }),
+                     def("set_inner", [](LPCSTR id, LPCSTR rml) { return UIRml::LuaSetInner(id, rml); }),
+                     def("show", [](LPCSTR id, bool show) { return UIRml::LuaShow(id, show); }),
+                     def("set_class", [](LPCSTR id, LPCSTR cls, bool on) { return UIRml::LuaSetClass(id, cls, on); }),
+                     // 13-10, the rest of the mod's windows: edit boxes (data-onchange / data-onsubmit), data-onkey /
+                     // data-onframe on <body>, properties and attributes; rml.hud_* for what stays over the game
+                     def("value", [](LPCSTR id) { return std::string(UIRml::LuaValue(id).c_str()); }),
+                     def("set_value", [](LPCSTR id, LPCSTR v) { return UIRml::LuaSetValue(id, v); }),
+                     def("set_property", [](LPCSTR id, LPCSTR name, LPCSTR v) { return UIRml::LuaSetProperty(id, name, v); }),
+                     def("set_attr", [](LPCSTR id, LPCSTR name, LPCSTR v) { return UIRml::LuaSetAttr(id, name, v); }),
+                     def("hud_set_inner", [](LPCSTR id, LPCSTR rml) { return UIRml::LuaHudSetInner(id, rml); }),
+                     def("hud_show", [](LPCSTR id, bool show) { return UIRml::LuaHudShow(id, show); }),
+                     def("hud_set_class", [](LPCSTR id, LPCSTR cls, bool on) { return UIRml::LuaHudSetClass(id, cls, on); }),
+                     def("hud_set_property", [](LPCSTR id, LPCSTR name, LPCSTR v) { return UIRml::LuaHudSetProperty(id, name, v); }),
+                     def("popup_at_mouse", [](LPCSTR id) { return UIRml::LuaPopupAtMouse(id); }),
+                     def("popup_beside", [](LPCSTR id, LPCSTR anchor) { return UIRml::LuaPopupBeside(id, anchor); }),
+                     def("text", [](LPCSTR legacy) { return std::string(UIRml::LuaText(legacy).c_str()); }),
+                     def("item_icon", [](LPCSTR section, float scale) { return std::string(UIRml::LuaItemIcon(section, scale).c_str()); }),
+                     def("selected_item", []() -> CScriptGameObject* {
+                         CInventoryItem* it = UIRml::InvSelectedItem();
+                         return it ? it->object().lua_game_object() : nullptr;
+                     }),
+                     def("switch_to_trade", []() { UIRml::TalkSwitchToTrade(); }),
+                     // a script's own window: rml.open("sleep.rml", "ui_sleep.on_rml_close"), then fill it by id
+                     def("open", [](LPCSTR leaf) { return UIRml::DialogOpen(leaf, ""); }),
+                     def("open", [](LPCSTR leaf, LPCSTR on_close) { return UIRml::DialogOpen(leaf, on_close); }),
+                     def("focus", []() { UIRml::DialogFocus(); }),
+                     def("hud_slot", [](int n, LPCSTR section, int count, bool have) { UIRml::LuaHudSlot(n, section, count, have); }),
+                     // the Switch: no keyboard, so hints name pad buttons and the comparison is on by default
+                     def("on_console", []() {
+#ifdef __SWITCH__
+                         return true;
+#else
+                         return false;
+#endif
+                     })];
     //установка параметров для шейдеров из скриптов
     module(L)[def("set_artefact_slot", &g_set_artefact_position), def("set_anomaly_slot", &g_set_anomaly_position), def("set_detector_mode", &g_set_detector_params),
               def("set_pda_params", [](const Fvector& p) { shader_exports.set_pda_params(p); }), def("update_inventory_window", &update_inventory_window),

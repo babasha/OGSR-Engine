@@ -36,10 +36,6 @@ public:
     //заново подготовить состояние
     virtual void Reset();
 
-    //подсвечен ли текст на кнопке
-    // принудительная подсветка
-    virtual void HighlightItem(bool bHighlight) { m_bCursorOverWindow = bHighlight; }
-
     //состояния в которых находится кнопка
     typedef enum
     {
@@ -63,11 +59,6 @@ public:
         VERIFY(idx == 0 || idx == 1);
         m_uAccelerator[idx] = iAccel;
     }
-    const int GetAccelerator(int idx) const
-    {
-        VERIFY(idx == 0 || idx == 1);
-        return m_uAccelerator[idx];
-    }
     IC bool IsAccelerator(int dik) const { return (m_uAccelerator[0] == dik) || m_uAccelerator[1] == dik || is_binded(m_uAcceleratorAction, dik); }
 
     void SetAcceleratorAction(EGameActions a)
@@ -76,10 +67,8 @@ public:
     }
 
     void SetPressMode(E_PRESS_MODE ePressMode) { m_ePressMode = ePressMode; }
-    E_PRESS_MODE GetPressMode() { return m_ePressMode; }
 
     void SetPushOffset(const Fvector2& offset) { m_PushOffset = offset; }
-    Fvector2 GetPushOffset() { return m_PushOffset; }
     void SetShadowOffset(const Fvector2& offset) { m_ShadowOffset = offset; }
     shared_str m_hint_text;
 

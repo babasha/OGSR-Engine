@@ -6,7 +6,7 @@
 //	Description : saved game wrapper class
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 
 #include <zstd.h>
 
@@ -107,9 +107,6 @@ CSavedGameWrapper::CSavedGameWrapper(LPCSTR saved_game_name)
 
     {
         R_ASSERT2(reader.find_chunk(OBJECT_CHUNK_DATA), "Can't find chunk OBJECT_CHUNK_DATA!");
-#ifdef DEBUG
-        u32 count =
-#endif
             reader.r_u32();
         VERIFY(count > 0);
         CSE_ALifeDynamicObject* object = CALifeObjectRegistry::get_object(reader);

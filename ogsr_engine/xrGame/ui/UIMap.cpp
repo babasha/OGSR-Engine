@@ -1,11 +1,9 @@
-#include "stdafx.h"
-#include "../level.h"
+#include "StdAfx.h"
+#include "../Level.h"
 #include "../map_location.h"
 #include "../map_manager.h"
 #include "../map_spot.h"
 #include "UIMap.h"
-#include "UIMapWnd.h"
-#include "../../xr_3da/xr_input.h" //remove me !!!
 
 CUICustomMap::CUICustomMap()
 {
@@ -234,351 +232,6 @@ bool CUICustomMap::NeedShowPointer(Frect r)
 
 void CUICustomMap::SendMessage(CUIWindow* pWnd, s16 msg, void* pData) { CUIWndCallback::OnEvent(pWnd, msg, pData); }
 
-bool CUIGlobalMap::OnMouse(float x, float y, EUIMessages mouse_action)
-{
-    if (inherited::OnMouse(x, y, mouse_action))
-        return true;
-
-    if (mouse_action == WINDOW_MOUSE_MOVE)
-    {
-        if (MapWnd() && !pInput->iGetAsyncKeyState(MOUSE_1))
-        {
-            MapWnd()->Hint(MapName());
-            return true;
-        }
-    }
-
-    return false;
-}
-
-CUIGlobalMap::CUIGlobalMap(CUIMapWnd* pMapWnd)
-{
-    m_mapWnd = pMapWnd;
-    m_min_zoom = 1.f;
-
-    Show(false);
-}
-
-CUIGlobalMap::~CUIGlobalMap() {}
-
-void CUIGlobalMap::Init(shared_str name, CInifile& gameLtx, LPCSTR sh_name)
-{
-    inherited::Init(name, gameLtx, sh_name);
-    SetMaxZoom(gameLtx.r_float(m_name, "max_zoom"));
-}
-
-void CUIGlobalMap::Update()
-{
-    for (auto& it : m_ChildWndList)
-    {
-        CUICustomMap* m = smart_cast<CUICustomMap*>(it);
-        if (!m)
-            continue;
-        m->DetachAll();
-    }
-
-    inherited::Update();
-}
-
-void CUIGlobalMap::DrawText()
-{
-    inherited::DrawText();
-
-    // что б не копировать весь код Draw будем рендерить метки тут.
-    // это нужно что б правильно применять clipper
-    for (auto& it : m_ChildWndList)
-    {
-        CUICustomMap* m = smart_cast<CUICustomMap*>(it);
-        if (!m)
-            continue;
-
-        for (auto& ms : m->GetChildWndList())
-        {
-            ms->Draw();
-        }
-    }
-}
-
-void CUIGlobalMap::ClipByVisRect()
-{
-    Frect r = GetWndRect();
-    const Frect clip = GetClipperRect();
-    if (r.x2 < clip.width())
-        r.x1 += clip.width() - r.x2;
-    if (r.y2 < clip.height())
-        r.y1 += clip.height() - r.y2;
-    if (r.x1 > 0.0f)
-        r.x1 = 0.0f;
-    if (r.y1 > 0.0f)
-        r.y1 = 0.0f;
-    SetWndPos(r.x1, r.y1);
-}
-
-Fvector2 CUIGlobalMap::ConvertRealToLocal(const Fvector2& src, bool for_drawing) // pixels->pixels (relatively own left-top pos)
-{
-    Fvector2 res;
-    res.x = (src.x - m_BoundRect.lt.x) * GetCurrentZoom();
-    res.y = (src.y - m_BoundRect.lt.y) * GetCurrentZoom();
-    return res;
-}
-
-void CUIGlobalMap::MoveWndDelta(const Fvector2& d)
-{
-    inherited::MoveWndDelta(d);
-    ClipByVisRect();
-    m_mapWnd->UpdateScroll();
-}
-
-float CUIGlobalMap::CalcOpenRect(const Fvector2& center_point, Frect& map_desired_rect, float tgt_zoom) const
-{
-    Fvector2 new_center_pt;
-    // calculate desired rect in new zoom
-    map_desired_rect.set(0.0f, 0.0f, BoundRect().width() * tgt_zoom, BoundRect().height() * tgt_zoom);
-    // calculate center point in new zoom (center_point is in identity global map space)
-    new_center_pt.set(center_point.x * tgt_zoom, center_point.y * tgt_zoom);
-    // get vis width & height
-    const Frect vis_abs_rect = m_mapWnd->ActiveMapRect();
-    const float vis_w = vis_abs_rect.width();
-    const float vis_h = vis_abs_rect.height();
-    // calculate center delta from vis rect
-    Fvector2 delta_pos;
-    delta_pos.set(new_center_pt.x - vis_w * 0.5f, new_center_pt.y - vis_h * 0.5f);
-    // correct desired rect
-    map_desired_rect.sub(delta_pos.x, delta_pos.y);
-    // clamp pos by vis rect
-    const Frect& r = map_desired_rect;
-    Fvector2 np = r.lt;
-    if (r.x2 < vis_w)
-        np.x += vis_w - r.x2;
-    if (r.y2 < vis_h)
-        np.y += vis_h - r.y2;
-    if (r.x1 > 0.0f)
-        np.x = 0.0f;
-    if (r.y1 > 0.0f)
-        np.y = 0.0f;
-    np.sub(r.lt);
-    map_desired_rect.add(np.x, np.y);
-
-    Frect s_rect, t_rect;
-    s_rect.div(GetWndRect(), GetCurrentZoom(), GetCurrentZoom());
-    t_rect.div(map_desired_rect, tgt_zoom, tgt_zoom);
-
-    Fvector2 cpS, cpT;
-    s_rect.getcenter(cpS);
-    t_rect.getcenter(cpT);
-
-    const float dist = cpS.distance_to(cpT);
-
-    return dist;
-}
-//////////////////////////////////////////////////////////////////////////
-
-CUILevelMap::CUILevelMap(CUIMapWnd* p)
-{
-    m_mapWnd = p;
-    Show(false);
-}
-
-CUILevelMap::~CUILevelMap() {}
-
-void CUILevelMap::Draw()
-{
-    if (MapWnd())
-    {
-        for (auto& it : m_ChildWndList)
-        {
-            CMapSpot* sp = smart_cast<CMapSpot*>(it);
-            if (sp && sp->m_bScale)
-            {
-                Fvector2 sz = sp->m_originSize;
-                sz.mul(MapWnd()->GlobalMap()->GetCurrentZoom());
-                sp->SetWndSize(sz);
-            }
-        }
-    }
-    inherited::Draw();
-}
-
-void CUILevelMap::Init(shared_str name, CInifile& gameLtx, LPCSTR sh_name)
-{
-    inherited::Init(name, gameLtx, sh_name);
-    Fvector4 tmp = gameLtx.r_fvector4(MapName(), "global_rect");
-    tmp.x *= UI()->get_current_kx();
-    tmp.z *= UI()->get_current_kx();
-    m_GlobalRect.set(tmp.x, tmp.y, tmp.z, tmp.w);
-
-#ifdef DEBUG
-    float kw = m_GlobalRect.width() / BoundRect().width();
-    float kh = m_GlobalRect.height() / BoundRect().height();
-
-    if (FALSE == fsimilar(kw, kh, EPS_L))
-    {
-        Msg(" --incorrect global rect definition for map [%s]  kw=%f kh=%f", *MapName(), kw, kh);
-        Msg(" --try x2=%f or  y2=%f", m_GlobalRect.x1 + kh * BoundRect().width(), m_GlobalRect.y1 + kw * BoundRect().height());
-    }
-#endif
-}
-
-void CUILevelMap::UpdateSpots()
-{
-    DetachAll();
-
-    if (fsimilar(MapWnd()->GlobalMap()->GetCurrentZoom(), MapWnd()->GlobalMap()->GetMinZoom(), EPS_L))
-        return;
-
-    Frect _r;
-    GetAbsoluteRect(_r);
-    if (FALSE == MapWnd()->ActiveMapRect().intersected(_r))
-        return;
-
-    Locations& ls = Level().MapManager().Locations();
-    for (auto& l : ls)
-    {
-        if (l.location->Update())
-            l.location->UpdateLevelMap(this);
-    }
-
-    for (auto& it : m_ChildWndList)
-    {
-        it->SetCustomDraw(true);
-    }
-}
-
-// Frect CUILevelMap::CalcWndRectOnGlobal()
-//{
-//     Frect res;
-//     CUIGlobalMap* globalMap = MapWnd()->GlobalMap();
-//
-//     res.lt = globalMap->ConvertRealToLocal(GlobalRect().lt, false);
-//     res.rb = globalMap->ConvertRealToLocal(GlobalRect().rb, false);
-//     res.add(globalMap->GetWndPos().x, globalMap->GetWndPos().y);
-//
-//     return res;
-// }
-
-void CUILevelMap::Update()
-{
-    CUIGlobalMap* w = MapWnd()->GlobalMap();
-
-    Frect rect;
-
-    Fvector2 tmp = w->ConvertRealToLocal(GlobalRect().lt, false);
-    rect.lt = tmp;
-    tmp = w->ConvertRealToLocal(GlobalRect().rb, false);
-    rect.rb = tmp;
-
-    SetWndRect(rect);
-
-    inherited::Update();
-
-    if (m_bCursorOverWindow)
-    {
-        VERIFY(m_dwFocusReceiveTime >= 0);
-        if (Device.dwTimeContinual > (m_dwFocusReceiveTime + 500))
-        {
-            if (fsimilar(MapWnd()->GlobalMap()->GetCurrentZoom(), MapWnd()->GlobalMap()->GetMinZoom(), EPS_L))
-                MapWnd()->ShowHint(this, *MapName());
-            else
-                MapWnd()->HideHint(this);
-        }
-    }
-}
-
-#include "../game_object_space.h"
-#include "../script_callback_ex.h"
-#include "../script_game_object.h"
-#include "../Actor.h"
-#include "../UICursor.h"
-#include "../UIGameSP.h"
-#include "../HUDManager.h"
-#include "UiPdaWnd.h"
-
-bool CUILevelMap::OnMouse(float x, float y, EUIMessages mouse_action)
-{
-    if (inherited::OnMouse(x, y, mouse_action))
-        return true;
-    if (MapWnd()->GlobalMap()->Locked())
-        return true;
-
-    if (mouse_action == WINDOW_LBUTTON_DB_CLICK)
-    {
-        const auto* ui_game_sp = smart_cast<CUIGameSP*>(HUD().GetUI()->UIGame());
-        if (ui_game_sp->PdaMenu->m_pActiveSection == EPdaTabs::eptMap)
-        {
-            Fvector real_position;
-            if (MapWnd()->ConvertCursorPosToMap(&real_position, this))
-            {
-                const CMapLocation* map_loc = MapWnd()->UnderSpot(real_position, this);
-                if (!map_loc)
-                {
-                    MapWnd()->CreateSpotWindow(real_position, MapName());
-                    return true;
-                }
-            }
-        }
-    }
-    else if (mouse_action == WINDOW_LBUTTON_DOWN)
-    {
-        // Real Wolf: Колбек с позицией и названием карты при клике по самой карте. 03.08.2014.
-        Fvector2 _p;
-        GetAbsolutePos(_p);
-
-        Fvector2 cursor_pos = GetUICursor()->GetCursorPosition();
-        cursor_pos.sub(_p);
-        const Fvector2 p = ConvertLocalToReal(cursor_pos);
-
-        Fvector pos;
-        pos.set(p.x, 0.0f, p.y);
-
-        Fvector real_position{};
-        if (!MapWnd()->ConvertCursorPosToMap(&real_position, this))
-        {
-            Msg("! Cannot get real location from map point");
-        }
-
-        g_actor->callback(GameObject::eUIMapClick)(pos, MapName().c_str(), real_position);
-    }
-    else if (mouse_action == WINDOW_MOUSE_MOVE)
-    {
-        if (MapWnd() && !pInput->iGetAsyncKeyState(MOUSE_1))
-        {
-            MapWnd()->Hint(MapName());
-            return true;
-        }
-    }
-
-    return false;
-}
-
-void CUILevelMap::SendMessage(CUIWindow* pWnd, s16 msg, void* pData)
-{
-    inherited::SendMessage(pWnd, msg, pData);
-
-    switch (msg)
-    {
-    case MAP_SELECT_SPOT2: {
-        const auto* ui_game_sp = smart_cast<CUIGameSP*>(HUD().GetUI()->UIGame());
-        if (ui_game_sp->PdaMenu->m_pActiveSection == EPdaTabs::eptMap) // Правильнее было бы проверять там, откуда вызвали, но надо кучу инклудов... Да ну нахер возиться.
-            MapWnd()->ActivatePropertiesBox(pWnd);
-    }
-    break;
-    case MAP_SHOW_HINT: {
-        CMapSpot* sp = smart_cast<CMapSpot*>(pWnd);
-        VERIFY(sp);
-        MapWnd()->ShowHint(pWnd, sp->GetHint());
-    }
-    break;
-    case MAP_HIDE_HINT: MapWnd()->HideHint(pWnd); break;
-    default: break;
-    }
-}
-
-void CUILevelMap::OnFocusLost()
-{
-    inherited::OnFocusLost();
-    MapWnd()->HideHint(this);
-}
-
 CUIMiniMap::CUIMiniMap() {}
 
 CUIMiniMap::~CUIMiniMap() {}
@@ -614,7 +267,7 @@ void CUIMiniMap::Draw()
         return;
     }
 
-    const u32 segments_count = 20;
+    const u32 segments_count = m_round_fill ? 48 : 20; // 20 reads as a polygon at radar size
 
     UIRender->SetShader(*m_UIStaticItem.GetShader());
     UIRender->StartPrimitive(segments_count * 3, IUIRender::ptTriList, UI()->m_currentPointType);
@@ -628,7 +281,7 @@ void CUIMiniMap::Draw()
     sPoly2D S;
     S.resize(segments_count);
     const float segment_ang = PI_MUL_2 / segments_count;
-    const float pt_radius = WorkingArea().width() / 2.0f;
+    const float pt_radius = RoundRadius();
     Fvector2 center;
     WorkingArea().getcenter(center);
 
@@ -695,7 +348,7 @@ bool CUIMiniMap::GetPointerTo(const Fvector2& src, float item_radius, Fvector2& 
     }
 
     const Fvector2 clip_center = GetStaticItem()->GetHeadingPivot();
-    const float map_radius = WorkingArea().width() / 2.0f;
+    const float map_radius = RoundRadius();
     Fvector2 direction;
 
     direction.sub(clip_center, src_local_calc);
@@ -721,10 +374,10 @@ bool CUIMiniMap::NeedShowPointer(Frect r)
     Fvector2 spot_pos;
     r.getcenter(spot_pos);
 
-    const float dist = clip_center.distance_to(spot_pos);
-    const float spot_radius = r.width() / 2.0f;
+    const float dist = RoundDist(clip_center, spot_pos);
+    const float spot_radius = (m_round_fill ? r.height() : r.width()) / 2.0f;
 
-    return dist + spot_radius > WorkingArea().width() / 2.0f;
+    return dist + spot_radius > RoundRadius();
 }
 
 bool CUIMiniMap::IsRectVisible(Frect r)
@@ -738,8 +391,19 @@ bool CUIMiniMap::IsRectVisible(Frect r)
     Fvector2 rect_center;
     r.getcenter(rect_center);
 
-    const float dist = clip_center.distance_to(rect_center);
-    const float spot_radius = r.width() / 2.0f;
+    const float dist = RoundDist(clip_center, rect_center);
+    const float spot_radius = (m_round_fill ? r.height() : r.width()) / 2.0f;
 
-    return dist + spot_radius < WorkingArea().width() / 2.0f; // assume that all minimap spots are circular
+    return dist + spot_radius < RoundRadius(); // assume that all minimap spots are circular
+}
+float CUIMiniMap::RoundRadius() { return (m_round_fill ? WorkingArea().height() : WorkingArea().width()) / 2.0f; }
+
+// A distance on screen, in UI y units: the x units are kx times narrower on a wide screen.
+float CUIMiniMap::RoundDist(const Fvector2& a, const Fvector2& b) const
+{
+    if (!m_round_fill)
+        return a.distance_to(b);
+    const float kx = UI()->get_current_kx();
+    const float dx = (a.x - b.x) / kx, dy = a.y - b.y;
+    return _sqrt(dx * dx + dy * dy);
 }

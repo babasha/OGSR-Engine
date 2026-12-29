@@ -17,7 +17,12 @@
 // gl_Position written here is the final one. Both paths share this shader.
 layout(location = 0) in vec3 inPos;
 layout(location = 1) in vec4 inNormal;     // D3DCOLOR @ 12 (BGRA in memory)
-layout(location = 2) in vec2 inUV_short;   // SHORT2 SSCALED (uv * 1024)
+layout(location = 2) in vec2 inUV_short_raw;   // SHORT2 SSCALED (uv * 1024)
+#ifndef XR_SHORT_ATTR_DECLARED
+#define XR_SHORT_ATTR_DECLARED
+layout(constant_id = 200) const float XR_SHORT_ATTR = 1.0; // 32767 where SSCALED is missing and SHORT2 comes as SNORM (vk_gfx_pipeline.cpp)
+#endif
+#define inUV_short (inUV_short_raw * XR_SHORT_ATTR)
 
 layout(push_constant) uniform PC {
     mat4 mvp;    // world -> clip (level water is identity-model, so mvp == viewProj)

@@ -1,13 +1,9 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "ElevatorState.h"
 #include "ClimableObject.h"
 #include "PHCharacter.h"
 #include "MathUtils.h"
 #include "PHWorld.h"
-#ifdef DEBUG
-#include "../xr_3da/Statgraph.h"
-#include "PHDebug.h"
-#endif
 
 static const float getting_on_dist = 0.3f;
 static const float getting_out_dist = 0.4f;
@@ -93,17 +89,10 @@ void CElevatorState::SetCharacter(CPHCharacter* character)
 }
 void CElevatorState::EvaluateState() { VERIFY(m_ladder && m_character); }
 
-#ifdef DEBUG
-const char* dbg_state[] = {"clbNone", "clbNearUp", "clbNearDown", "clbClimbingUp", "clbClimbingDown", "clbDepart", "clbNoLadder"};
-#endif
 void CElevatorState::SwitchState(Estate new_state)
 {
     if (!StateSwitchInertion(new_state))
         return;
-#ifdef DEBUG
-    if (ph_dbg_draw_mask.test(phDbgLadder))
-        Msg("%s", dbg_state[new_state]);
-#endif
     VERIFY(m_character);
     if ((m_state != clbClimbingUp && m_state != clbClimbingDown) && (new_state == clbClimbingUp || new_state == clbClimbingDown))
         dBodySetGravityMode(m_character->get_body(), 0);
@@ -236,12 +225,6 @@ void CElevatorState::UpdateClimbingCommon(const Fvector& d_to_ax, float to_ax, c
         SwitchState((clbNoLadder));
     if (fis_zero(ca) && d_to_ax.dotproduct(m_ladder->Norm()) < 0.f)
     {
-#ifdef DEBUG
-        if (ph_dbg_draw_mask.test(phDbgLadder))
-        {
-            //.			Msg("force applied");
-        }
-#endif
         m_character->ApplyForce(d_to_ax, m_character->Mass() * ph_world->Gravity()); //
     }
 }
@@ -283,12 +266,6 @@ bool CElevatorState::GetControlDir(Fvector& dir)
         }
         else
         {
-#ifdef DEBUG
-            if (ph_dbg_draw_mask.test(phDbgLadder))
-            {
-                Msg("no c dir");
-            }
-#endif
             ret = false;
         }
         break;

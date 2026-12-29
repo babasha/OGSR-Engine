@@ -1,9 +1,9 @@
-#include "stdafx.h"
-#include "mosquitobald.h"
-#include "hudmanager.h"
+#include "StdAfx.h"
+#include "MosquitoBald.h"
+#include "HUDManager.h"
 #include "ParticlesObject.h"
-#include "level.h"
-#include "physicsshellholder.h"
+#include "Level.h"
+#include "PhysicsShellHolder.h"
 CMosquitoBald::CMosquitoBald(void)
 {
     m_dwDeltaTime = 0;
@@ -46,13 +46,6 @@ void CMosquitoBald::Affect(SZoneObjectInfo* O)
 
     Fvector P;
     XFORM().transform_tiny(P, CFORM()->getSphere().P);
-
-#ifdef DEBUG
-    char l_pow[255];
-    sprintf_s(l_pow, "zone hit. %.1f", Power(pGameObject->Position().distance_to(P)));
-    if (bDebug)
-        Msg("%s %s", *pGameObject->cName(), l_pow);
-#endif
 
     Fvector hit_dir;
     hit_dir.set(::Random.randF(-.5f, .5f), ::Random.randF(.0f, 1.f), ::Random.randF(-.5f, .5f));

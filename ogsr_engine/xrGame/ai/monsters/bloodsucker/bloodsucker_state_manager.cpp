@@ -1,4 +1,4 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "bloodsucker_state_manager.h"
 #include "bloodsucker.h"
 
@@ -90,18 +90,6 @@ void CStateManagerBloodsucker::execute()
         else
             state_id = eStateRest;
     }
-
-    // check if start interesting sound state
-    // 	if ( (prev_substate != eStateHearInterestingSound) && (state_id == eStateHearInterestingSound) )
-    // 	{
-    // 		object->start_invisible_predator();
-    // 	}
-    // 	else
-    // 	// check if stop interesting sound state
-    // 	if ( (prev_substate == eStateHearInterestingSound) && (state_id != eStateHearInterestingSound) )
-    // 	{
-    // 		object->stop_invisible_predator();
-    // 	}
 
     select_state(state_id);
 

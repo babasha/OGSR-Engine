@@ -1,11 +1,11 @@
-#include "stdafx.h"
-#include "weaponshotgun.h"
-#include "entity.h"
+#include "StdAfx.h"
+#include "WeaponShotgun.h"
+#include "Entity.h"
 #include "ParticlesObject.h"
 #include "xr_level_controller.h"
-#include "inventory.h"
-#include "level.h"
-#include "actor.h"
+#include "Inventory.h"
+#include "Level.h"
+#include "Actor.h"
 #include "../xr_3da/x_ray.h"
 
 CWeaponShotgun::CWeaponShotgun(void) : CWeaponCustomPistol("TOZ34")
@@ -199,17 +199,6 @@ void CWeaponShotgun::switch2_Fire2()
         CEntity* E = smart_cast<CEntity*>(H_Parent());
         if (E)
         {
-#ifdef DEBUG
-            CInventoryOwner* io = smart_cast<CInventoryOwner*>(H_Parent());
-            if (NULL == io->inventory().ActiveItem())
-            {
-                Log("current_state", GetState());
-                Log("next_state", GetNextState());
-                Log("state_time", m_dwStateTime);
-                Log("item_sect", cNameSect().c_str());
-                Log("H_Parent", H_Parent()->cNameSect().c_str());
-            }
-#endif
             E->g_fireParams(this, p1, d);
         }
 
@@ -251,35 +240,8 @@ void CWeaponShotgun::UpdateSounds()
         m_sndBreechJammed.set_position(get_LastFP());
 }
 
-#ifdef DUPLET_STATE_SWITCH
-void CWeaponShotgun::SwitchDuplet() { is_duplet_enabled = !is_duplet_enabled; }
-#endif
-
 bool CWeaponShotgun::Action(s32 cmd, u32 flags)
 {
-#ifdef DUPLET_STATE_SWITCH
-
-    if (is_duplet_enabled)
-    {
-        switch (cmd)
-        {
-        case kWPN_FIRE: {
-            if (flags & CMD_START)
-            {
-                if (IsPending())
-                    return false;
-                Fire2Start();
-            }
-            else
-                Fire2End();
-
-            return true;
-        }
-        }
-    }
-
-#endif // !DUPLET_STATE_SWITCH
-
     if (inherited::Action(cmd, flags))
         return true;
 
@@ -297,8 +259,6 @@ bool CWeaponShotgun::Action(s32 cmd, u32 flags)
         }
     }
 
-#ifndef DUPLET_STATE_SWITCH
-
     //если оружие чем-то занято, то ничего не делать
     if (IsPending())
         return false;
@@ -313,8 +273,6 @@ bool CWeaponShotgun::Action(s32 cmd, u32 flags)
     }
         return true;
     }
-
-#endif // !DUPLET_STATE_SWITCH
 
     return false;
 }

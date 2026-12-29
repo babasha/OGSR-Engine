@@ -17,7 +17,7 @@ public:
     ~CGameTaskManager();
 
     void initialize(u16 id);
-    GameTasks& GameTasks();
+    ::GameTasks& GameTasks(); // qualified: see map_manager.h
     CGameTask* HasGameTask(const TASK_ID& id);
     CGameTask* GiveGameTaskToActor(const TASK_ID& id, u32 timeToComplete, bool bCheckExisting = true);
     CGameTask* GiveGameTaskToActor(CGameTask* t, u32 timeToComplete, bool bCheckExisting = true);

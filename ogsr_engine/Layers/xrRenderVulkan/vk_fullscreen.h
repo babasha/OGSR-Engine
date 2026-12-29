@@ -21,9 +21,6 @@ VkPipelineColorBlendAttachmentState OpaqueAttachment(
     VkColorComponentFlags writeMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
                                       VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT);
 
-// Additive (ONE, ONE / ADD) RGBA attachment — in-scatter layered over the scene.
-VkPipelineColorBlendAttachmentState AdditiveAttachment();
-
 // Build a fullscreen-triangle graphics pipeline. `tag` is only used in the
 // failure log. Returns VK_NULL_HANDLE on failure (logged).
 // `shadingRate` bakes a STATIC per-pipeline fragment shading rate (coarse shading)

@@ -10,69 +10,21 @@
 #include "UILine.h"
 #include "uilinestd.h"
 
-//#define LOG_ALL_LINES
-#ifdef LOG_ALL_LINES
-int ListLinesCount = 0;
-struct DBGList
-{
-    CUILine* wnd;
-    int num;
-};
-xr_vector<DBGList> dbg_list_lines;
-void dump_list_lines()
-{
-    Msg("------Total  Lines %d", dbg_list_lines.size());
-    xr_vector<DBGList>::iterator _it = dbg_list_lines.begin();
-    for (; _it != dbg_list_lines.end(); ++_it)
-        Msg("--leak detected ---- Line = %d", (*_it).num);
-}
-#else
-void dump_list_lines() {}
-#endif
 
 CUILine::CUILine()
 {
     m_tmpLine = nullptr;
-
-#ifdef LOG_ALL_LINES
-    ListLinesCount++;
-    dbg_list_lines.push_back(DBGList());
-    dbg_list_lines.back().wnd = this;
-    dbg_list_lines.back().num = ListLinesCount;
-#endif
 }
 
 CUILine::~CUILine()
 {
     xr_delete(m_tmpLine);
-
-#ifdef LOG_ALL_LINES
-    xr_vector<DBGList>::iterator _it = dbg_list_lines.begin();
-    bool bOK = false;
-    for (; _it != dbg_list_lines.end(); ++_it)
-    {
-        if ((*_it).wnd == this)
-        {
-            bOK = true;
-            dbg_list_lines.erase(_it);
-            break;
-        }
-    }
-    if (!bOK)
-        Msg("CUILine::~CUILine()!!!!!!!!!!!!!!!!!!!!!!! cannot find window in list");
-#endif
 }
 
 CUILine::CUILine(const CUILine& other)
 {
     m_subLines = other.m_subLines;
     m_tmpLine = NULL;
-#ifdef LOG_ALL_LINES
-    ListLinesCount++;
-    dbg_list_lines.push_back(DBGList());
-    dbg_list_lines.back().wnd = this;
-    dbg_list_lines.back().num = ListLinesCount;
-#endif
 }
 
 CUILine& CUILine::operator=(const CUILine& other)
@@ -238,9 +190,3 @@ int CUILine::GetSize()
     return sz;
 }
 
-const CUILine* CUILine::GetEmptyLine()
-{
-    xr_delete(m_tmpLine);
-    m_tmpLine = xr_new<CUILine>();
-    return m_tmpLine;
-}

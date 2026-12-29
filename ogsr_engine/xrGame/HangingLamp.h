@@ -4,8 +4,8 @@
 
 #pragma once
 
-#include "gameobject.h"
-#include "physicsshellholder.h"
+#include "GameObject.h"
+#include "PhysicsShellHolder.h"
 #include "PHSkeleton.h"
 #include "script_export_space.h"
 // refs

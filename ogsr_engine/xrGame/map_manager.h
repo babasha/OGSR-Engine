@@ -15,7 +15,7 @@ public:
     ~CMapManager();
     void Update();
     void initialize(u16 id);
-    Locations& Locations();
+    ::Locations& Locations(); // qualified: an unqualified type named like the method is ill-formed ([basic.scope.class])
     CMapLocation* AddMapLocation(const shared_str& spot_type, u16 id);
     CMapLocation* AddRelationLocation(CInventoryOwner* pInvOwner);
     CMapLocation* AddUserLocation(const shared_str& spot_type, const shared_str& level_name, Fvector position);
@@ -25,7 +25,4 @@ public:
     void RemoveMapLocation(CMapLocation* ml);
     CMapLocation* GetMapLocation(const shared_str& spot_type, u16 id);
     void DisableAllPointers();
-#ifdef DEBUG
-    void Dump();
-#endif
 };

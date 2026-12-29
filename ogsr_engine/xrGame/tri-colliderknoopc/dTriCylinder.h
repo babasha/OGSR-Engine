@@ -1,6 +1,6 @@
 #pragma once
 
-#include "../dCylinder/dCylinder.h"
+#include "../dcylinder/dCylinder.h"
 #include "TriPrimitiveCollideClassDef.h"
 #include "dcTriListCollider.h"
 

@@ -57,9 +57,7 @@ public:
     void init();
     virtual void unload();
     static int lua_panic(lua_State* L);
-#ifdef LUABIND_NO_EXCEPTIONS
     static void lua_error(lua_State* L);
-#endif
     static int lua_pcall_failed(lua_State* L);
     void setup_auto_load();
     bool process_file_if_exists(const char* file_name, bool warn_if_not_exist);

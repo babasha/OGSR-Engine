@@ -1,6 +1,6 @@
 #pragma once
 
-#include "entity.h"
+#include "Entity.h"
 
 DEFINE_VECTOR(shared_str, STR_VECTOR, STR_VECTOR_IT);
 
@@ -132,7 +132,6 @@ protected:
     static FactoryPtr<IWallMarkArray>* m_pBloodDropsVector;
     //список ран с которых капает кровь
 
-    DEFINE_VECTOR(CWound*, WOUND_VECTOR, WOUND_VECTOR_IT);
     WOUND_VECTOR m_BloodWounds;
     //размер раны, чтоб начала капать кровь
     static float m_fStartBloodWoundSize;
@@ -161,6 +160,12 @@ protected:
     virtual CEntityConditionSimple* create_entity_condition(CEntityConditionSimple* ec);
 
 public:
+    // The server put this body back on its feet (GE_REVIVE). Undoes the three
+    // layers of death -- condition, entity death time, ragdoll -- in that order.
+    // See sv_revive.h for why a persistent world cannot answer death with a new
+    // body instead.
+    virtual void OnServerRevive(float health_fraction) override;
+
     IC CEntityCondition& conditions() const;
     IC CMaterialManager& material() const
     {

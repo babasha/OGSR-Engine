@@ -6,7 +6,7 @@
 //	Description : ALife monster detail path manager class
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "alife_monster_detail_path_manager.h"
 #include "ai_space.h"
 #include "alife_simulator.h"
@@ -107,20 +107,6 @@ void CALifeMonsterDetailPathManager::actualize()
     CGameVertexParams temp = CGameVertexParams(object().m_tpaTerrain);
     bool failed = !ai().graph_engine().search(ai().game_graph(), object().m_tGraphID, m_destination.m_game_vertex_id, &m_path, temp);
 
-#ifdef DEBUG
-    if (failed)
-    {
-        Msg("! %s couldn't build game path from", object().name_replace());
-        {
-            const CGameGraph::CVertex* vertex = ai().game_graph().vertex(object().m_tGraphID);
-            Msg("! [%d][%s][%f][%f][%f]", object().m_tGraphID, *ai().game_graph().header().level(vertex->level_id()).name(), VPUSH(vertex->level_point()));
-        }
-        {
-            const CGameGraph::CVertex* vertex = ai().game_graph().vertex(m_destination.m_game_vertex_id);
-            Msg("! [%d][%s][%f][%f][%f]", m_destination.m_game_vertex_id, *ai().game_graph().header().level(vertex->level_id()).name(), VPUSH(vertex->level_point()));
-        }
-    }
-#endif
     if (failed)
         return;
 
@@ -179,11 +165,6 @@ void CALifeMonsterDetailPathManager::follow_path(const ALife::_TIME_ID& time_del
         m_walked_distance = 0.f;
         object().m_tNodeID = m_destination.m_level_vertex_id;
         object().o_Position = m_destination.m_position;
-#ifdef DEBUG
-        object().m_fDistanceFromPoint = 0.f;
-        object().m_fDistanceToPoint = 0.f;
-        object().m_tNextGraphID = object().m_tGraphID;
-#endif
         return;
     }
 
@@ -202,11 +183,6 @@ void CALifeMonsterDetailPathManager::follow_path(const ALife::_TIME_ID& time_del
         if (distance_between > (update_distance + m_walked_distance))
         {
             m_walked_distance += update_distance;
-#ifdef DEBUG
-            object().m_fDistanceFromPoint = m_walked_distance;
-            object().m_fDistanceToPoint = distance_between;
-            object().m_tNextGraphID = (GameGraph::_GRAPH_ID)m_path[m_path.size() - 2];
-#endif
             return;
         }
 

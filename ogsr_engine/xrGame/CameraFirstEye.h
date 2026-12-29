@@ -1,6 +1,6 @@
 #pragma once
 
-#include "../xr_3da/camerabase.h"
+#include "../xr_3da/CameraBase.h"
 
 class CCameraFirstEye : public CCameraBase
 {

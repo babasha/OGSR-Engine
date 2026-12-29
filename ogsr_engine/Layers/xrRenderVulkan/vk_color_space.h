@@ -73,6 +73,42 @@ inline void Linearize(float& r, float& g, float& b)
     b = SrgbToLinear(b);
 }
 
+// 11-10-2026: the same curve from a 1024-step table with linear interpolation, for colours that end up as 8 bits a
+// channel anyway (CPU particle sprites: vkCParticleEffect::BuildVertices packs it with color_rgba_f). Three powf a
+// particle were ~4 % of Particles_Extract on the Switch main thread; the table's error is ~1e-5, far under 1/255.
+// Outside [0, 1] the exact curve.
+struct SrgbLut
+{
+    static constexpr int N = 1024;
+    float v[N + 1];
+    SrgbLut()
+    {
+        for (int i = 0; i <= N; ++i)
+            v[i] = SrgbToLinear(float(i) / float(N));
+    }
+};
+inline const SrgbLut g_srgbLut;
+
+inline float SrgbToLinearFast(float c)
+{
+    if (!(c >= 0.f && c <= 1.f))
+        return SrgbToLinear(c);
+    const float x = c * float(SrgbLut::N);
+    const int i = int(x);
+    if (i >= SrgbLut::N)
+        return g_srgbLut.v[SrgbLut::N];
+    const float f = x - float(i);
+    return g_srgbLut.v[i] + (g_srgbLut.v[i + 1] - g_srgbLut.v[i]) * f;
+}
+
+inline void LinearizeFast(float& r, float& g, float& b)
+{
+    if (!Active()) return;
+    r = SrgbToLinearFast(r);
+    g = SrgbToLinearFast(g);
+    b = SrgbToLinearFast(b);
+}
+
 inline void Linearize(Fvector3& c)   { Linearize(c.x, c.y, c.z); }
 inline void Linearize(Fcolor& c)     { Linearize(c.r, c.g, c.b); }   // .a untouched (coverage, not colour)
 

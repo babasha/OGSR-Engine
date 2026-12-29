@@ -60,6 +60,12 @@ void DestroyBuffer(VmaAllocator allocator, VkBuffer buf, VmaAllocation alloc);
 VkResult CreateImage(VmaAllocator allocator, const VkImageCreateInfo* ici, const VmaAllocationCreateInfo* aci, VkImage* img, VmaAllocation* alloc, VmaAllocationInfo* info);
 void DestroyImage(VmaAllocator allocator, VkImage img, VmaAllocation alloc);
 
+// Device-local heap totals in MB (the same numbers [VK VRAM] prints). For code
+// that must reason about headroom BEFORE it allocates — notably the DLSS/NGX
+// feature creation, whose allocations bypass VMA entirely and are therefore
+// invisible to every bucket above (they land in "untracked").
+void HeapTotalsMB(double& usedMB, double& budgetMB);
+
 // Log output. Compact = one "[VK VRAM]" line, top buckets + untagged + total.
 // Full = sorted table, one line per bucket with live count.
 void LogCompact();

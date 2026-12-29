@@ -1,26 +1,27 @@
-#include "stdafx.h"
+#include "StdAfx.h"
+#include "../xrCore/load_prof.h"   // per-spawn breakdown
 #include "InventoryOwner.h"
 #include "entity_alive.h"
-#include "pda.h"
-#include "actor.h"
+#include "PDA.h"
+#include "Actor.h"
 #include "trade.h"
-#include "inventory.h"
-#include "xrserver_objects_alife_items.h"
+#include "Inventory.h"
+#include "xrServer_Objects_ALife_Items.h"
 #include "character_info.h"
 #include "script_game_object.h"
 #include "script_engine.h"
 #include "AI_PhraseDialogManager.h"
-#include "level.h"
+#include "Level.h"
 #include "game_base_space.h"
 #include "PhraseDialog.h"
-#include "xrserver.h"
+#include "xrServer.h"
 #include "xrServer_Objects_ALife_Monsters.h"
 #include "alife_registry_wrappers.h"
 #include "relation_registry.h"
 #include "ai_object_location.h"
 #include "script_callback_ex.h"
 #include "game_object_space.h"
-#include "AI/Monsters/BaseMonster/base_monster.h"
+#include "ai/monsters/basemonster/base_monster.h"
 #include "trade_parameters.h"
 #include "purchase_list.h"
 #include "clsid_game.h"
@@ -104,6 +105,7 @@ void CInventoryOwner::reinit()
 // call this after CGameObject::net_Spawn
 BOOL CInventoryOwner::net_Spawn(CSE_Abstract* DC)
 {
+    LoadProf::Scope _lpNetSpawn("invowner.net_Spawn");
     if (!m_pTrade)
         m_pTrade = xr_new<CTrade>(this);
 
@@ -258,8 +260,7 @@ void CInventoryOwner::StartTalk(CInventoryOwner* talk_partner, bool start_trade)
         GetTrade()->StartTrade(talk_partner);
 }
 #include "UIGameSP.h"
-#include "HUDmanager.h"
-#include "ui\UITalkWnd.h"
+#include "HUDManager.h"
 #include <string_table.h>
 
 void CInventoryOwner::StopTalk()
@@ -268,10 +269,7 @@ void CInventoryOwner::StopTalk()
     m_bTalking = false;
 
     GetTrade()->StopTrade();
-
-    CUIGameSP* ui_sp = smart_cast<CUIGameSP*>(HUD().GetUI()->UIGame());
-    if (ui_sp && ui_sp->TalkMenu->IsShown())
-        ui_sp->TalkMenu->Stop();
+    // The talk screen notices the end of the talk on its next frame (IsTalking).
 }
 
 bool CInventoryOwner::IsTalking() { return m_bTalking; }
@@ -385,6 +383,13 @@ void CInventoryOwner::SetCommunity(CHARACTER_COMMUNITY_INDEX new_community)
     CEntityAlive* EA = smart_cast<CEntityAlive*>(this);
     VERIFY(EA);
 
+    // A thin network client has no A-Life simulator, and ai().alife() on it is
+    // a null deref, not an assert. These setters are reachable there: a hit or
+    // death on a networked NPC runs the relation registry, which adjusts the
+    // killer's reputation.
+    if (!ai().get_alife())
+        return;
+
     CSE_Abstract* e_entity = ai().alife().objects().object(EA->ID(), false);
     if (!e_entity)
         return;
@@ -403,6 +408,8 @@ void CInventoryOwner::SetRank(CHARACTER_RANK_VALUE rank)
 {
     CEntityAlive* EA = smart_cast<CEntityAlive*>(this);
     VERIFY(EA);
+    if (!ai().get_alife()) // no A-Life on a network client -- see SetCommunity
+        return;
     CSE_Abstract* e_entity = ai().alife().objects().object(EA->ID(), false);
     if (!e_entity)
         return;
@@ -420,6 +427,8 @@ void CInventoryOwner::SetReputation(CHARACTER_REPUTATION_VALUE reputation)
 {
     CEntityAlive* EA = smart_cast<CEntityAlive*>(this);
     VERIFY(EA);
+    if (!ai().get_alife()) // no A-Life on a network client -- see SetCommunity
+        return;
     CSE_Abstract* e_entity = ai().alife().objects().object(EA->ID(), false);
     if (!e_entity)
         return;
@@ -550,9 +559,6 @@ bool CInventoryOwner::use_default_throw_force() { return (true); }
 float CInventoryOwner::missile_throw_force()
 {
     NODEFAULT;
-#ifdef DEBUG
-    return (0.f);
-#endif
 }
 
 bool CInventoryOwner::use_throw_randomness() { return (true); }

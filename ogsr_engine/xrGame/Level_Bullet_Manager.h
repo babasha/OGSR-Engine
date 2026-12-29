@@ -4,8 +4,8 @@
 
 #pragma once
 
-#include "weaponammo.h"
-#include "tracer.h"
+#include "WeaponAmmo.h"
+#include "Tracer.h"
 //структура, описывающая пулю и ее свойства в полете
 struct SBullet
 {
@@ -21,6 +21,7 @@ struct SBullet
             u16 allow_sendhit : 1; // statistics
             u16 skipped_frame : 1; //пропуск первой отрисовки
             u16 aim_bullet : 1; //прицеленная пуля( вылетевшая первой после длительного молчания оружия (1-3 сек.))
+            u16 near_miss : 1; // already counted as passing close to the player
         };
         u16 _storage;
     } flags;
@@ -128,6 +129,15 @@ protected:
     static float m_fMinBulletSpeed;
 
     float m_fHPMaxDist;
+
+    // Near misses on the player, ActorSuppression. The listener is taken on the
+    // main thread before the bullets fly (CommitRenderSet), the sum is filled
+    // by the bullet step (it may run on a worker) and handed over at the start
+    // of the next frame (CommitEvents) -- the same hand-over the hit events use.
+    u16 m_listener_id{u16(-1)};
+    Fvector m_listener_pos{};
+    float m_near_miss_sum{};
+    u32 m_near_miss_count{};
 
     //константа G
     float m_fGravityConst;

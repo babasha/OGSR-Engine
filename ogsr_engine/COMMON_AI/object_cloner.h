@@ -8,22 +8,30 @@
 
 #pragma once
 
+#include <type_traits>
+
 struct CCloner
 {
     template <typename T>
     struct CHelper
     {
-        template <bool a>
-        IC static void clone(const T& _1, T& _2)
+        // See object_comparer.h's CHelper for why this can't be a nested
+        // explicit specialization (illegal at namespace scope) and is
+        // instead std::bool_constant tag dispatch under an unchanged
+        // clone<flag>(...) call syntax.
+        IC static void clone(const T& _1, T& _2, std::false_type)
         {
             _2 = _1;
         }
-
-        template <>
-        IC static void clone<true>(const T& _1, T& _2)
+        IC static void clone(const T& _1, T& _2, std::true_type)
         {
-            _2 = xr_new<object_type_traits::remove_pointer<T>::type>(*_1);
+            _2 = xr_new<typename object_type_traits::remove_pointer<T>::type>(*_1);
             CCloner::clone(*_1, *_2);
+        }
+        template <bool a>
+        IC static void clone(const T& _1, T& _2)
+        {
+            clone(_1, _2, std::bool_constant<a>{});
         }
     };
 
@@ -51,7 +59,7 @@ struct CCloner
             clone(*I, *J);
     }
 
-    template <template <typename _1, typename _2> class T1, typename T2, typename T3>
+    template <template <typename, typename> class T1, typename T2, typename T3>
     IC static void clone(const T1<T2, T3>& __1, T1<T2, T3>& __2, bool)
     {
         T1<T2, T3> _1 = __1;
@@ -71,7 +79,7 @@ struct CCloner
         }
     }
 
-    template <template <typename _1, typename _2, typename _3> class T1, typename T2, typename T3, typename T4>
+    template <template <typename, typename, typename> class T1, typename T2, typename T3, typename T4>
     IC static void clone(const T1<T2, T3, T4>& __1, T1<T2, T3, T4>& __2, bool)
     {
         T1<T2, T3, T4> _1 = __1;
@@ -100,14 +108,14 @@ struct CCloner
 
     struct CHelper3
     {
-        template <template <typename _1> class T1, typename T2>
+        template <template <typename> class T1, typename T2>
         IC static void add(T1<T2>& data, typename T1<T2>::value_type& value)
         {
             data.push_back(value);
         }
 
         template <typename T1, typename T2>
-        IC static void add(T1& data, typename T2& value)
+        IC static void add(T1& data, T2& value)
         {
             data.insert(value);
         }
@@ -130,23 +138,25 @@ struct CCloner
     template <typename T>
     struct CHelper4
     {
+        IC static void clone(const T& _1, T& _2, std::false_type)
+        {
+            CHelper<T>::template clone<object_type_traits::is_pointer<T>::value>(_1, _2);
+        }
+        IC static void clone(const T& _1, T& _2, std::true_type)
+        {
+            CHelper3::clone(_1, _2);
+        }
         template <bool a>
         IC static void clone(const T& _1, T& _2)
         {
-            CHelper<T>::clone<object_type_traits::is_pointer<T>::value>(_1, _2);
-        }
-
-        template <>
-        IC static void clone<true>(const T& _1, T& _2)
-        {
-            CHelper3::clone(_1, _2);
+            clone(_1, _2, std::bool_constant<a>{});
         }
     };
 
     template <typename T>
     IC static void clone(const T& _1, T& _2)
     {
-        CHelper4<T>::clone<object_type_traits::is_stl_container<T>::value>(_1, _2);
+        CHelper4<T>::template clone<object_type_traits::is_stl_container<T>::value>(_1, _2);
     }
 };
 

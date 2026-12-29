@@ -16,10 +16,6 @@ private:
     typedef CSpaceRestrictionAbstract inherited;
 
 public:
-#ifdef DEBUG
-    xr_vector<u32> m_test_storage;
-    bool m_correct;
-#endif
 
 protected:
     void process_borders();
@@ -33,9 +29,6 @@ public:
     virtual Fsphere sphere() const = 0;
 
 public:
-#ifdef DEBUG
-    IC bool correct() const;
-#endif
 };
 
 #include "space_restriction_base_inline.h"

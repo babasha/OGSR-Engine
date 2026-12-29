@@ -1,10 +1,10 @@
 #pragma once
 
 // KRodin: это инклудить только здесь и нигде больше!
-#if __has_include("..\build_config_overrides\build_config_defines.h")
-#include "..\build_config_overrides\build_config_defines.h"
+#if __has_include("../build_config_overrides/build_config_defines.h")
+#include "../build_config_overrides/build_config_defines.h"
 #else
-#include "..\build_config_defines.h"
+#include "../build_config_defines.h"
 #endif
 
 #if defined(__MSVC_RUNTIME_CHECKS) && defined(__SANITIZE_ADDRESS__)
@@ -18,25 +18,12 @@
 #error Please enable multi-threaded library...
 #endif
 
-#if defined(_DEBUG) && !defined(DEBUG) // Visual Studio defines _DEBUG when you specify the /MTd or /MDd option
-#define DEBUG
-#endif
-
 #if defined(_DEBUG) && defined(NDEBUG)
-#error Something strange...
-#endif
-
-#if defined(DEBUG) && defined(NDEBUG)
 #error Something strange...
 #endif
 
 #if defined(_DEBUG) && defined(DISABLE_DBG_ASSERTIONS)
 #define NDEBUG
-#undef DEBUG
-#endif
-
-#ifndef DEBUG
-#define MASTER_GOLD
 #endif
 
 #include "xrCore_platform.h"
@@ -47,12 +34,27 @@
 #include <math.h>
 
 #define IC inline
+// ⚠19-09: __forceinline/__declspec(noinline) -- MSVC keywords, GCC/Clang
+// принимают их только под -fms-extensions. Портируемая ветка использует их
+// собственные атрибуты силы; семантика та же (просьба компилятору, не
+// гарантия).
+#ifdef _MSC_VER
 #define ICF __forceinline // !!! this should be used only in critical places found by PROFILER
 #define ICN __declspec(noinline)
+#else
+#define ICF inline __attribute__((always_inline))
+#define ICN __attribute__((noinline))
+#endif
 
 #include <time.h>
 #define ALIGN(a) alignas(a)
-#include <sys\utime.h>
+// ⚠19-09: `\` в системном include -- MSVC-специфичный путь (реальный POSIX
+// заголовок называется <utime.h>, без sys/). Ничто в движке не зовёт
+// utime()/_utimbuf (грепом проверено) -- заголовок мёртвый, оставлен
+// MSVC-only, не портирован на пустом месте.
+#ifdef _MSC_VER
+#include <sys/utime.h>
+#endif
 
 // Warnings
 #pragma warning(disable : 4251) // object needs DLL interface
@@ -82,15 +84,8 @@
 #pragma warning(pop)
 
 // Our headers
-#ifdef XRCORE_STATIC
+// All engine modules are static libraries linked into one binary (XRCORE_STATIC everywhere).
 #define XRCORE_API
-#else
-#ifdef XRCORE_EXPORTS
-#define XRCORE_API __declspec(dllexport)
-#else
-#define XRCORE_API __declspec(dllimport)
-#endif
-#endif
 
 #include <tracy/Tracy.hpp>
 
@@ -127,7 +122,7 @@ DEFINE_SET(shared_str, RStringSet, RStringSetIt);
 #include "xr_trims.h"
 #include "xr_ini.h"
 
-#if defined(_DEBUG) || defined(OGSR_TOTAL_DBG)
+#ifdef _DEBUG
 #define LogDbg Log
 #define MsgDbg Msg
 #define FuncDbg(...) __VA_ARGS__
@@ -138,16 +133,12 @@ DEFINE_SET(shared_str, RStringSet, RStringSetIt);
 #define FuncDbg __noop
 #endif
 
-#ifdef OGSR_TOTAL_DBG
-#define ASSERT_FMT_DBG ASSERT_FMT
-#else
 #define ASSERT_FMT_DBG(cond, ...) \
     do \
     { \
         if (!(cond)) \
             Msg(__VA_ARGS__); \
     } while (0) //Вылета не будет, просто в лог напишем
-#endif
 
 #include "LocatorAPI.h"
 #include "FTimer.h"

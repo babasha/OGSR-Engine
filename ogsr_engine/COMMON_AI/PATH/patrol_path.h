@@ -25,9 +25,6 @@ protected:
     typedef CGraphAbstractSerialize<CPatrolPoint, float, u32> inherited;
 
 public:
-#ifdef DEBUG
-    shared_str m_name;
-#endif
 
 public:
     CPatrolPath(shared_str name = "");
@@ -41,12 +38,6 @@ public:
     CPatrolPoint add_point(Fvector);
     CPatrolPoint point(u32);
     CPatrolPoint* point_raw(u32);
-
-#ifdef DEBUG
-public:
-    virtual void load(IReader& stream);
-    IC void name(const shared_str& name);
-#endif
 };
 
 #include "patrol_path_inline.h"

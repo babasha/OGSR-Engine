@@ -3,8 +3,8 @@
 //////////////////////////////////////////////////////////////////////
 
 #include "stdafx.h"
-#include "igame_level.h"
-#include "igame_persistent.h"
+#include "IGame_Level.h"
+#include "IGame_Persistent.h"
 
 #include "Environment.h"
 #include "CameraBase.h"
@@ -13,8 +13,8 @@
 #include "EffectorPP.h"
 
 #include "x_ray.h"
-#include "gamefont.h"
-#include "render.h"
+#include "GameFont.h"
+#include "Render.h"
 
 #define effCustomEffectorStartID 10000
 
@@ -136,10 +136,6 @@ SPPInfo& SPPInfo::lerp(const SPPInfo& def, const SPPInfo& to, float factor)
 
 CCameraManager::CCameraManager(bool bApplyOnUpdate)
 {
-#ifdef DEBUG
-    dbg_upd_frame = 0;
-#endif
-
     m_bAutoApply = bApplyOnUpdate;
 
     pp_identity.blur = 0;
@@ -220,14 +216,6 @@ void CCameraManager::RemoveCamEffector(ECamEffectorType type)
         }
 }
 
-void CCameraManager::RemoveAllCamEffector()
-{
-    while (!m_EffectorsCam.empty())
-    {
-        RemoveCamEffector(m_EffectorsCam.back()->eType);
-    }
-}
-
 CEffectorPP* CCameraManager::GetPPEffector(EEffectorPPType type)
 {
     for (auto& it : m_EffectorsPP)
@@ -278,14 +266,6 @@ void CCameraManager::RemovePPEffector(EEffectorPPType type)
         }
 }
 
-void CCameraManager::RemoveAllPPEffector()
-{
-    while (!m_EffectorsPP.empty())
-    {
-        RemovePPEffector(m_EffectorsPP.back()->Type());
-    }
-}
-
 void CCameraManager::OnEffectorAdded(SBaseEffector* e) { }
 
 void CCameraManager::OnEffectorReleased(SBaseEffector* e)
@@ -296,17 +276,13 @@ void CCameraManager::OnEffectorReleased(SBaseEffector* e)
 
 void CCameraManager::UpdateFromCamera(const CCameraBase* C)
 {
-    Update(C->vPosition, C->vDirection, C->vNormal, C->f_fov, C->f_aspect, g_pGamePersistent->Environment().CurrentEnv->far_plane, C->m_Flags.flags);
+    Update(C->vPosition, C->vDirection, C->vNormal, C->f_fov, C->f_aspect, g_pGamePersistent->Environment().CurrentEnv->far_plane_render, C->m_Flags.flags);
 }
 
 void CCameraManager::Update(const Fvector& P, const Fvector& D, const Fvector& N, float fFOV_Dest, float fASPECT_Dest, float fFAR_Dest, u32 flags)
 {
     ZoneScoped;
 
-#ifdef DEBUG
-    VERIFY(dbg_upd_frame != Device.dwFrame); // already updated !!!
-    dbg_upd_frame = Device.dwFrame;
-#endif
     float v = psCamInert;
 
     // camera

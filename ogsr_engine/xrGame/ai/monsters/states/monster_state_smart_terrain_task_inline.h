@@ -2,6 +2,7 @@
 
 #include "../../../alife_simulator.h"
 #include "../../../alife_object_registry.h"
+#include "../../../sv_world_lookup.h"
 #include "xrServer_Objects_ALife_Monsters.h"
 #include "alife_monster_brain.h"
 
@@ -30,8 +31,19 @@ void CStateMonsterSmartTerrainTaskAbstract::initialize()
     inherited::initialize();
 
     // save current task
-    CSE_ALifeMonsterAbstract* monster = smart_cast<CSE_ALifeMonsterAbstract*>(ai().alife().objects().object(object->ID()));
-    VERIFY(monster);
+    //
+    // ⚠⚠The monsters' copy of the read that cost 05-08-2026 three thousand
+    // swallowed faults on the stalker side: the ALife registry is asked for
+    // this creature's OWN entity and the answer is walked into immediately,
+    // with `VERIFY` -- which is nothing in Release -- as the only check. A
+    // mutant that outlived its despawn reaches every one of these.
+    CSE_ALifeMonsterAbstract* monster = smart_cast<CSE_ALifeMonsterAbstract*>(ai().alife().objects().object(object->ID(), true));
+    if (!monster)
+    {
+        SVWorld::NoteOrphanRead(object->ID(), *object->cName(), "monster smart-terrain task");
+        m_current_task = nullptr;
+        return;
+    }
     VERIFY(monster->m_smart_terrain_id != 0xffff);
 
     m_current_task = monster->brain().smart_terrain().task(monster);
@@ -43,8 +55,12 @@ bool CStateMonsterSmartTerrainTaskAbstract::check_start_conditions()
     if (!ai().get_alife())
         return false;
 
-    CSE_ALifeMonsterAbstract* monster = smart_cast<CSE_ALifeMonsterAbstract*>(ai().alife().objects().object(object->ID()));
-    VERIFY(monster);
+    CSE_ALifeMonsterAbstract* monster = smart_cast<CSE_ALifeMonsterAbstract*>(ai().alife().objects().object(object->ID(), true));
+    if (!monster)
+    {
+        SVWorld::NoteOrphanRead(object->ID(), *object->cName(), "monster smart-terrain task");
+        return false; // no entity, no smart terrain, nothing to start
+    }
 
     CSE_ALifePsyDogPhantom* phantom = smart_cast<CSE_ALifePsyDogPhantom*>(monster);
     if (phantom)
@@ -66,8 +82,12 @@ bool CStateMonsterSmartTerrainTaskAbstract::check_start_conditions()
 TEMPLATE_SPECIALIZATION
 bool CStateMonsterSmartTerrainTaskAbstract::check_completion()
 {
-    CSE_ALifeMonsterAbstract* monster = smart_cast<CSE_ALifeMonsterAbstract*>(ai().alife().objects().object(object->ID()));
-    VERIFY(monster);
+    CSE_ALifeMonsterAbstract* monster = smart_cast<CSE_ALifeMonsterAbstract*>(ai().alife().objects().object(object->ID(), true));
+    if (!monster)
+    {
+        SVWorld::NoteOrphanRead(object->ID(), *object->cName(), "monster smart-terrain task");
+        return true; // a task that cannot be read is a task that is over
+    }
 
     if (monster->m_smart_terrain_id == 0xffff)
         return true;
@@ -86,6 +106,9 @@ void CStateMonsterSmartTerrainTaskAbstract::setup_substates()
 
     if (current_substate == eStateSmartTerrainTaskLevelPathWalk)
     {
+        if (!m_current_task)
+            return; // initialize() found no entity to read a task from
+
         SStateDataMoveToPointEx data;
 
         data.vertex = m_current_task->level_vertex_id();
@@ -153,8 +176,13 @@ TEMPLATE_SPECIALIZATION
 void CStateMonsterSmartTerrainTaskAbstract::check_force_state()
 {
     // check smart terrain became busy
-    CSE_ALifeMonsterAbstract* monster = smart_cast<CSE_ALifeMonsterAbstract*>(ai().alife().objects().object(object->ID()));
-    VERIFY(monster);
+    CSE_ALifeMonsterAbstract* monster = smart_cast<CSE_ALifeMonsterAbstract*>(ai().alife().objects().object(object->ID(), true));
+    if (!monster)
+    {
+        SVWorld::NoteOrphanRead(object->ID(), *object->cName(), "monster smart-terrain task");
+        select_state(eStateSmartTerrainTaskWaitCapture); // same as having no task
+        return;
+    }
 
     if ((monster->m_smart_terrain_id == 0xffff) || monster->m_task_reached)
     {

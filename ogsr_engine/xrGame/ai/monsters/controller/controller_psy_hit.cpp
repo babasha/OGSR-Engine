@@ -1,19 +1,18 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "controller_psy_hit.h"
-#include "../BaseMonster/base_monster.h"
+#include "../basemonster/base_monster.h"
 #include "controller.h"
 #include "../control_animation_base.h"
 #include "../control_direction_base.h"
 #include "../control_movement_base.h"
-#include "../../../level.h"
-#include "../../../actor.h"
+#include "../../../Level.h"
+#include "../../../Actor.h"
 #include "../../../ActorEffector.h"
 #include "../../../../xr_3da/CameraBase.h"
 #include "../../../CharacterPhysicsSupport.h"
-#include "../../../level_debug.h"
 #include "../../../ActorCondition.h"
-#include "../../../HudManager.h"
-#include "../../../inventory.h"
+#include "../../../HUDManager.h"
+#include "../../../Inventory.h"
 
 void CControllerPsyHit::load(LPCSTR section)
 {
@@ -143,22 +142,6 @@ void CControllerPsyHit::play_anim()
 
 namespace detail
 {
-
-bool check_actor_visibility(const Fvector trace_from, const Fvector trace_to, CObject* object)
-{
-    const float dist = trace_from.distance_to(trace_to);
-    Fvector trace_dir;
-    trace_dir.sub(trace_to, trace_from);
-
-    // DBG().level_info(this).add_item	(trace_from,trace_to,D3DCOLOR_XRGB(0,150,150));
-
-    collide::rq_result l_rq;
-    l_rq.O = NULL;
-    Level().ObjectSpace.RayPick(trace_from, trace_dir, dist, collide::rqtBoth, l_rq, object);
-
-    return l_rq.O == Actor() || (l_rq.range >= dist - 0.1f);
-}
-
 } // namespace detail
 
 bool CControllerPsyHit::see_enemy() { return m_object->EnemyMan.see_enemy_now(Actor()); }
@@ -274,13 +257,6 @@ void CControllerPsyHit::death_glide_end()
 
 void CControllerPsyHit::update_frame()
 {
-    // if (m_sound_state == eStart) {
-    //	CController *monster = smart_cast<CController *>(m_object);
-    //	if (!monster->m_sound_tube_start._feedback()) {
-    //		m_sound_state = ePull;
-    //		monster->m_sound_tube_pull.play_at_pos(Actor(), Fvector().set(0.f, 0.f, 0.f), sm_2D);
-    //	}
-    // }
 }
 
 void CControllerPsyHit::set_sound_state(ESoundState state)

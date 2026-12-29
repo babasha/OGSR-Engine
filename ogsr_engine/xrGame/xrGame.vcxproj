@@ -58,7 +58,7 @@
       <OmitFramePointers>false</OmitFramePointers>
       <EnableFiberSafeOptimizations>true</EnableFiberSafeOptimizations>
       <WholeProgramOptimization>true</WholeProgramOptimization>
-      <PreprocessorDefinitions>XRGAME_STATIC;XRENGINE_STATIC;XRCORE_STATIC;XRCDB_STATIC;XRSOUND_STATIC;XR_PARTICLES_STATIC;LUABIND_STATIC;NDEBUG;_WINDOWS;_USRDLL;XRGAME_EXPORTS;dSINGLE;MSVC;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>XRGAME_STATIC;XRENGINE_STATIC;XRCORE_STATIC;XRCDB_STATIC;XRSOUND_STATIC;XR_PARTICLES_STATIC;LUABIND_STATIC;RMLUI_STATIC_LIB;NDEBUG;_WINDOWS;_USRDLL;XRGAME_EXPORTS;dSINGLE;MSVC;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <StringPooling>true</StringPooling>
       <ExceptionHandling>
       </ExceptionHandling>
@@ -79,7 +79,7 @@
       <SuppressStartupBanner>true</SuppressStartupBanner>
       <DebugInformationFormat>ProgramDatabase</DebugInformationFormat>
       <DisableSpecificWarnings>4100;4456;4457;4458;4459;4091;4589;4995;4577;5037;4315;4267;</DisableSpecificWarnings>
-      <AdditionalIncludeDirectories>.\;..\COMMON_AI;..\COMMON_AI\PATH;..\COMMON_AI\GRAPH;..\COMMON_AI\ALGORITHMS;..\xrCore;$(SolutionDir)\3rd_party\Src\ode;..\LuaJIT\src;..\Luabind;$(SolutionDir)\3rd_party\Src\d3dx\include;$(SolutionDir)\3rd_party\Src\imgui;$(SolutionDir)\3rd_party\Src\zstd\zstd\lib;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>.\;..\COMMON_AI;..\COMMON_AI\PATH;..\COMMON_AI\GRAPH;..\COMMON_AI\ALGORITHMS;..\xrCore;$(SolutionDir)\3rd_party\Src\ode;..\LuaJIT\src;..\Luabind;$(SolutionDir)\3rd_party\Src\imgui;$(SolutionDir)\3rd_party\Src\RmlUi\Include;$(SolutionDir)\3rd_party\Src\zstd\zstd\lib;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <MultiProcessorCompilation>true</MultiProcessorCompilation>
     </ClCompile>
     <ResourceCompile>
@@ -98,7 +98,7 @@
       <EnableCOMDATFolding>true</EnableCOMDATFolding>
       <LinkTimeCodeGeneration>
       </LinkTimeCodeGeneration>
-      <AdditionalDependencies>xrEngine.lib;ode.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>xrEngine.lib;ode.lib;$(SolutionDir)\3rd_party\Src\RmlUi\build\Release\rmlui.lib;$(SolutionDir)\3rd_party\Src\freetype\build\Release\freetype.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
@@ -115,7 +115,7 @@
       <OmitFramePointers>false</OmitFramePointers>
       <EnableFiberSafeOptimizations>false</EnableFiberSafeOptimizations>
       <WholeProgramOptimization>false</WholeProgramOptimization>
-      <PreprocessorDefinitions>XRGAME_STATIC;XRENGINE_STATIC;XRCORE_STATIC;XRCDB_STATIC;XRSOUND_STATIC;XR_PARTICLES_STATIC;LUABIND_STATIC;_WINDOWS;_USRDLL;XRGAME_EXPORTS;dSINGLE;MSVC;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>XRGAME_STATIC;XRENGINE_STATIC;XRCORE_STATIC;XRCDB_STATIC;XRSOUND_STATIC;XR_PARTICLES_STATIC;LUABIND_STATIC;RMLUI_STATIC_LIB;_WINDOWS;_USRDLL;XRGAME_EXPORTS;dSINGLE;MSVC;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <StringPooling>false</StringPooling>
       <ExceptionHandling>
       </ExceptionHandling>
@@ -136,7 +136,7 @@
       <SuppressStartupBanner>true</SuppressStartupBanner>
       <DebugInformationFormat>ProgramDatabase</DebugInformationFormat>
       <DisableSpecificWarnings>4100;4456;4457;4458;4459;4091;4589;4995;4577;5037;4315;4267;</DisableSpecificWarnings>
-      <AdditionalIncludeDirectories>.\;..\COMMON_AI;..\COMMON_AI\PATH;..\COMMON_AI\GRAPH;..\COMMON_AI\ALGORITHMS;..\xrCore;$(SolutionDir)\3rd_party\Src\ode;..\LuaJIT\src;..\Luabind;$(SolutionDir)\3rd_party\Src\d3dx\include;$(SolutionDir)\3rd_party\Src\imgui;$(SolutionDir)\3rd_party\Src\zstd\zstd\lib;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>.\;..\COMMON_AI;..\COMMON_AI\PATH;..\COMMON_AI\GRAPH;..\COMMON_AI\ALGORITHMS;..\xrCore;$(SolutionDir)\3rd_party\Src\ode;..\LuaJIT\src;..\Luabind;$(SolutionDir)\3rd_party\Src\imgui;$(SolutionDir)\3rd_party\Src\RmlUi\Include;$(SolutionDir)\3rd_party\Src\zstd\zstd\lib;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <MultiProcessorCompilation>true</MultiProcessorCompilation>
       <BasicRuntimeChecks Condition="$(Configuration.Contains('Debug')) And '$(EnableASAN)'=='true'"></BasicRuntimeChecks>
       <BasicRuntimeChecks Condition="$(Configuration.Contains('Debug')) And '$(EnableASAN)'!='true'">EnableFastChecks</BasicRuntimeChecks>
@@ -159,7 +159,7 @@
       </EnableCOMDATFolding>
       <LinkTimeCodeGeneration>
       </LinkTimeCodeGeneration>
-      <AdditionalDependencies>xrEngine.lib;ode.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>xrEngine.lib;ode.lib;$(SolutionDir)\3rd_party\Src\RmlUi\build\Release\rmlui.lib;$(SolutionDir)\3rd_party\Src\freetype\build\Release\freetype.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
   <ItemGroup>
@@ -225,8 +225,6 @@
     <ClInclude Include="..\COMMON_AI\PATH\path_manager_level_flooder.h" />
     <ClInclude Include="..\COMMON_AI\PATH\path_manager_level_flooder_inline.h" />
     <ClInclude Include="..\COMMON_AI\PATH\path_manager_level_inline.h" />
-    <ClInclude Include="..\COMMON_AI\PATH\path_manager_level_straight_line.h" />
-    <ClInclude Include="..\COMMON_AI\PATH\path_manager_level_straight_line_inline.h" />
     <ClInclude Include="..\COMMON_AI\PATH\path_manager_params.h" />
     <ClInclude Include="..\COMMON_AI\PATH\path_manager_params_flooder.h" />
     <ClInclude Include="..\COMMON_AI\PATH\path_manager_params_game_level.h" />
@@ -277,7 +275,6 @@
     <ClInclude Include="ai\monsters\group_states\group_state_rest_inline.h" />
     <ClInclude Include="ai\monsters\group_states\group_state_squad_move_to_radius.h" />
     <ClInclude Include="ai\monsters\group_states\group_state_squad_move_to_radius_inline.h" />
-    <ClInclude Include="ai\monsters\group_states\state_adapter.h" />
     <ClInclude Include="ai\monsters\monster_aura.h" />
     <ClInclude Include="ai\monsters\states\monster_state_attack_on_run.h" />
     <ClInclude Include="ai\monsters\states\monster_state_attack_on_run_inline.h" />
@@ -288,7 +285,6 @@
     <ClInclude Include="ik_calculate_data.h" />
     <ClInclude Include="ik_calculate_state.h" />
     <ClInclude Include="ik_collide_data.h" />
-    <ClInclude Include="ik_dbg_matrix.h" />
     <ClInclude Include="ik_foot_collider.h" />
     <ClInclude Include="ik_limb_state.h" />
     <ClInclude Include="ik_limb_state_predict.h" />
@@ -308,18 +304,11 @@
     <ClInclude Include="script_vars_storage.h" />
     <ClInclude Include="SimpleDetectorSHOC.h" />
     <ClInclude Include="steering_behaviour.h" />
-    <ClInclude Include="steering_behaviour_alignment.h" />
-    <ClInclude Include="steering_behaviour_base.h" />
-    <ClInclude Include="steering_behaviour_base_inline.h" />
-    <ClInclude Include="steering_behaviour_cohesion.h" />
-    <ClInclude Include="steering_behaviour_manager.h" />
-    <ClInclude Include="steering_behaviour_separation.h" />
     <ClInclude Include="trajectories.h" />
     <ClInclude Include="ui\ArtefactDetectorUI.h" />
     <ClInclude Include="ui\UIHelper.h" />
     <ClInclude Include="ui\UIIconParams.h" />
     <ClInclude Include="ui\UILoadingScreen.h" />
-    <ClInclude Include="ui\UIPdaSpot.h" />
     <ClInclude Include="ui_defs.h" />
     <ClInclude Include="wrapper_abstract.h" />
     <ClInclude Include="wrapper_abstract_inline.h" />
@@ -378,7 +367,6 @@
     <ClInclude Include="vision_client.h" />
     <ClInclude Include="vision_client_inline.h" />
     <ClInclude Include="movement_manager.h" />
-    <ClInclude Include="movement_manager_impl.h" />
     <ClInclude Include="movement_manager_inline.h" />
     <ClInclude Include="movement_manager_space.h" />
     <ClInclude Include="location_manager.h" />
@@ -524,6 +512,7 @@
     <ClInclude Include="alife_simulator_base_inline.h" />
     <ClInclude Include="alife_simulator_header.h" />
     <ClInclude Include="alife_simulator_header_inline.h" />
+    <ClInclude Include="alife_version.h" />
     <ClInclude Include="alife_abstract_registry.h" />
     <ClInclude Include="alife_abstract_registry_inline.h" />
     <ClInclude Include="alife_registry_wrapper.h" />
@@ -535,6 +524,7 @@
     <ClInclude Include="alife_group_registry_inline.h" />
     <ClInclude Include="alife_object_registry.h" />
     <ClInclude Include="alife_object_registry_inline.h" />
+    <ClInclude Include="alife_ext_hooks.h" />
     <ClInclude Include="safe_map_iterator.h" />
     <ClInclude Include="safe_map_iterator_inline.h" />
     <ClInclude Include="alife_schedule_registry.h" />
@@ -620,8 +610,6 @@
     <ClInclude Include="ai\Monsters\States\state_data.h" />
     <ClInclude Include="ai\Monsters\States\state_hide_from_point.h" />
     <ClInclude Include="ai\Monsters\States\state_hide_from_point_inline.h" />
-    <ClInclude Include="ai\Monsters\States\state_move_around_point.h" />
-    <ClInclude Include="ai\Monsters\States\state_move_around_point_inline.h" />
     <ClInclude Include="ai\Monsters\States\state_move_to_point.h" />
     <ClInclude Include="ai\Monsters\States\state_move_to_point_inline.h" />
     <ClInclude Include="ai\Monsters\States\state_move_to_restrictor.h" />
@@ -634,8 +622,6 @@
     <ClInclude Include="ai\Monsters\States\state_custom_action_inline.h" />
     <ClInclude Include="ai\Monsters\States\state_custom_action_look.h" />
     <ClInclude Include="ai\Monsters\States\state_custom_action_look_inline.h" />
-    <ClInclude Include="ai\Monsters\States\state_hit_object.h" />
-    <ClInclude Include="ai\Monsters\States\state_hit_object_inline.h" />
     <ClInclude Include="ai\Monsters\States\state_test_look_actor.h" />
     <ClInclude Include="ai\Monsters\States\state_test_look_actor_inline.h" />
     <ClInclude Include="ai\Monsters\States\state_test_state.h" />
@@ -702,7 +688,6 @@
     <ClInclude Include="ai\Monsters\ai_monster_motion_stats.h" />
     <ClInclude Include="ai\Monsters\corpse_cover.h" />
     <ClInclude Include="ai\Monsters\telekinesis.h" />
-    <ClInclude Include="ai\Monsters\telekinesis_inline.h" />
     <ClInclude Include="ai\Monsters\telekinetic_object.h" />
     <ClInclude Include="TeleWhirlwind.h" />
     <ClInclude Include="ai\Monsters\invisibility.h" />
@@ -714,7 +699,6 @@
     <ClInclude Include="ai\Monsters\energy_holder.h" />
     <ClInclude Include="ai\Monsters\monster_event_manager.h" />
     <ClInclude Include="ai\Monsters\monster_event_manager_defs.h" />
-    <ClInclude Include="ai\Monsters\custom_events.h" />
     <ClInclude Include="ai\Monsters\melee_checker.h" />
     <ClInclude Include="ai\Monsters\melee_checker_inline.h" />
     <ClInclude Include="ai\Monsters\monster_morale.h" />
@@ -768,10 +752,6 @@
     <ClInclude Include="ai\Monsters\Pseudodog\psy_dog.h" />
     <ClInclude Include="ai\Monsters\Pseudodog\psy_dog_aura.h" />
     <ClInclude Include="ai\Monsters\Pseudodog\psy_dog_state_manager.h" />
-    <ClInclude Include="ai\Monsters\Pseudodog\psy_dog_state_psy_attack.h" />
-    <ClInclude Include="ai\Monsters\Pseudodog\psy_dog_state_psy_attack_hide.h" />
-    <ClInclude Include="ai\Monsters\Pseudodog\psy_dog_state_psy_attack_hide_inline.h" />
-    <ClInclude Include="ai\Monsters\Pseudodog\psy_dog_state_psy_attack_inline.h" />
     <ClInclude Include="ai\Monsters\Burer\burer.h" />
     <ClInclude Include="ai\Monsters\Burer\burer_state_manager.h" />
     <ClInclude Include="ai\Monsters\Burer\burer_state_attack.h" />
@@ -795,12 +775,6 @@
     <ClInclude Include="ai\Monsters\Chimera\chimera_state_threaten_steal_inline.h" />
     <ClInclude Include="ai\Monsters\Chimera\chimera_state_threaten_walk.h" />
     <ClInclude Include="ai\Monsters\Chimera\chimera_state_threaten_walk_inline.h" />
-    <ClInclude Include="ai\Monsters\Chimera\chimera_state_hunting.h" />
-    <ClInclude Include="ai\Monsters\Chimera\chimera_state_hunting_come_out.h" />
-    <ClInclude Include="ai\Monsters\Chimera\chimera_state_hunting_come_out_inline.h" />
-    <ClInclude Include="ai\Monsters\Chimera\chimera_state_hunting_inline.h" />
-    <ClInclude Include="ai\Monsters\Chimera\chimera_state_hunting_move_to_cover.h" />
-    <ClInclude Include="ai\Monsters\Chimera\chimera_state_hunting_move_to_cover_inline.h" />
     <ClInclude Include="ai\Monsters\PseudoGigant\pseudo_gigant.h" />
     <ClInclude Include="ai\Monsters\PseudoGigant\pseudo_gigant_step_effector.h" />
     <ClInclude Include="ai\Monsters\PseudoGigant\pseudogigant_state_manager.h" />
@@ -822,11 +796,7 @@
     <ClInclude Include="ai\Monsters\Controller\controller_psy_aura.h" />
     <ClInclude Include="ai\Monsters\Controller\controller_state_manager.h" />
     <ClInclude Include="ai\Monsters\Controller\controller_state_attack.h" />
-    <ClInclude Include="ai\Monsters\Controller\controller_state_attack_fast_move.h" />
-    <ClInclude Include="ai\Monsters\Controller\controller_state_attack_fast_move_inline.h" />
     <ClInclude Include="ai\Monsters\Controller\controller_state_attack_inline.h" />
-    <ClInclude Include="ai\Monsters\Controller\controller_state_control_hit.h" />
-    <ClInclude Include="ai\Monsters\Controller\controller_state_control_hit_inline.h" />
     <ClInclude Include="ai\Monsters\Controller\controller_tube.h" />
     <ClInclude Include="ai\Monsters\Controller\controller_tube_inline.h" />
     <ClInclude Include="ai\Monsters\Controller\controller_state_attack_camp.h" />
@@ -839,8 +809,6 @@
     <ClInclude Include="ai\Monsters\Controller\controller_state_attack_hide_lite_inline.h" />
     <ClInclude Include="ai\Monsters\Controller\controller_state_attack_moveout.h" />
     <ClInclude Include="ai\Monsters\Controller\controller_state_attack_moveout_inline.h" />
-    <ClInclude Include="ai\Monsters\Controller\controller_state_panic.h" />
-    <ClInclude Include="controller_state_panic_inline.h" />
     <ClInclude Include="ai\Monsters\Controller\controller_animation.h" />
     <ClInclude Include="ai\Monsters\Controller\controller_direction.h" />
     <ClInclude Include="ai\Monsters\Controller\controller_psy_hit.h" />
@@ -865,6 +833,7 @@
     <ClInclude Include="stalker_animation_data.h" />
     <ClInclude Include="stalker_animation_names.h" />
     <ClInclude Include="stalker_animation_pair.h" />
+    <ClInclude Include="stalker_animation_trace.h" />
     <ClInclude Include="stalker_animation_pair_inline.h" />
     <ClInclude Include="stalker_animation_script.h" />
     <ClInclude Include="stalker_animation_script_inline.h" />
@@ -900,6 +869,39 @@
     <ClInclude Include="stalker_death_actions.h" />
     <ClInclude Include="stalker_property_evaluators.h" />
     <ClInclude Include="stalker_movement_manager.h" />
+    <ClInclude Include="sv_telemetry.h" />
+    <ClInclude Include="sv_health.h" />
+    <ClInclude Include="sv_damage_model.h" />
+    <ClInclude Include="sv_world_lookup.h" />
+    <ClInclude Include="sv_npc.h" />
+    <ClInclude Include="sv_motion_audit.h" />
+    <ClInclude Include="sv_anomaly.h" />
+    <ClInclude Include="sv_prop.h" />
+    <ClInclude Include="sv_scenario.h" />
+    <ClInclude Include="sv_perf.h" />
+    <ClInclude Include="shot_latency.h" />
+    <ClInclude Include="sv_npc_health.h" />
+    <ClInclude Include="sv_bone_names.h" />
+    <ClInclude Include="sv_visual_armour.h" />
+    <ClInclude Include="sv_revive.h" />
+    <ClInclude Include="sv_npc_fight.h" />
+    <ClInclude Include="sv_npc_gear.h" />
+    <ClInclude Include="sv_loot.h" />
+    <ClInclude Include="cl_bolt_test.h" />
+    <ClInclude Include="cl_zone_debug.h" />
+    <ClInclude Include="cl_zone_edit.h" />
+    <ClInclude Include="cl_prop_edit.h" />
+    <ClInclude Include="ai_debug_draw.h" />
+    <ClInclude Include="ai_test.h" />
+    <ClInclude Include="perf_route.h" />
+    <ClInclude Include="ai_position_query.h" />
+    <ClInclude Include="ai_house.h" />
+    <ClInclude Include="ai_commander.h" />
+    <ClInclude Include="ai_threat_map.h" />
+    <ClInclude Include="sound_propagation.h" />
+    <ClInclude Include="stalker_combat_task_actions.h" />
+    <ClInclude Include="ui_rml.h" />
+    <ClInclude Include="cl_fire_test.h" />
     <ClInclude Include="stalker_movement_manager_inline.h" />
     <ClInclude Include="stalker_movement_manager_space.h" />
     <ClInclude Include="stalker_movement_params.h" />
@@ -916,14 +918,6 @@
     <ClInclude Include="stalker_sound_data_inline.h" />
     <ClInclude Include="ai_object_location.h" />
     <ClInclude Include="ai_object_location_inline.h" />
-    <ClInclude Include="path_manager_game_vertex.h" />
-    <ClInclude Include="path_manager_game_vertex_inline.h" />
-    <ClInclude Include="path_manager_level_nearest_vertex.h" />
-    <ClInclude Include="path_manager_level_nearest_vertex_inline.h" />
-    <ClInclude Include="path_manager_params_game_vertex.h" />
-    <ClInclude Include="path_manager_params_nearest_vertex.h" />
-    <ClInclude Include="path_manager_solver.h" />
-    <ClInclude Include="path_manager_solver_inline.h" />
     <ClInclude Include="..\COMMON_AI\script_export_macroses.h" />
     <ClInclude Include="..\COMMON_AI\script_export_space.h" />
     <ClInclude Include="script_bind_macroses.h" />
@@ -977,6 +971,12 @@
     <ClInclude Include="..\COMMON_AI\script_reader.h" />
     <ClInclude Include="fs_registrator.h" />
     <ClInclude Include="console_registrator.h" />
+    <ClInclude Include="cl_console_watch.h" />
+    <ClInclude Include="cl_bone_audit.h" />
+    <ClInclude Include="cl_anim_blendspace.h" />
+    <ClInclude Include="cl_anim_ledger.h" />
+    <ClInclude Include="sv_accuracy.h" />
+    <ClInclude Include="sv_hit_trail.h" />
     <ClInclude Include="base_client_classes.h" />
     <ClInclude Include="base_client_classes_wrappers.h" />
     <ClInclude Include="script_callback_ex.h" />
@@ -1024,13 +1024,13 @@
     <ClInclude Include="debug_renderer.h" />
     <ClInclude Include="debug_renderer_inline.h" />
     <ClInclude Include="xr_level_controller.h" />
-    <ClInclude Include="level_debug.h" />
     <ClInclude Include="Actor.h" />
     <ClInclude Include="actor_anim_defs.h" />
     <ClInclude Include="actor_defs.h" />
     <ClInclude Include="Actor_Flags.h" />
     <ClInclude Include="actor_input_handler.h" />
     <ClInclude Include="ActorCondition.h" />
+    <ClInclude Include="ActorFirstPersonBody.h" />
     <ClInclude Include="actor_memory.h" />
     <ClInclude Include="Entity.h" />
     <ClInclude Include="entity_alive.h" />
@@ -1254,12 +1254,14 @@
     <ClInclude Include="xrServer.h" />
     <ClInclude Include="..\COMMON_AI\xrServer_Space.h" />
     <ClInclude Include="game_base.h" />
-    <ClInclude Include="game_base_kill_type.h" />
-    <ClInclude Include="game_base_menu_events.h" />
     <ClInclude Include="..\COMMON_AI\game_base_space.h" />
     <ClInclude Include="game_cl_single.h" />
     <ClInclude Include="game_cl_base.h" />
     <ClInclude Include="game_sv_base.h" />
+    <ClInclude Include="goap_stats.h" />
+    <ClInclude Include="npc_perf.h" />
+    <ClInclude Include="actor_suppression.h" />
+    <ClInclude Include="actor_aim_assist.h" />
     <ClInclude Include="game_sv_event_queue.h" />
     <ClInclude Include="xr_time.h" />
     <ClInclude Include="game_sv_single.h" />
@@ -1278,7 +1280,6 @@
     <ClInclude Include="ExtendedGeom.h" />
     <ClInclude Include="ode_include.h" />
     <ClInclude Include="ode_redefine.h" />
-    <ClInclude Include="PHDebug.h" />
     <ClInclude Include="phvalide.h" />
     <ClInclude Include="PHWorld.h" />
     <ClInclude Include="Physics.h" />
@@ -1333,7 +1334,6 @@
     <ClInclude Include="PHScriptCall.h" />
     <ClInclude Include="PHSimpleCalls.h" />
     <ClInclude Include="PHImpact.h" />
-    <ClInclude Include="character_hit_animations.h" />
     <ClInclude Include="CharacterPhysicsSupport.h" />
     <ClInclude Include="death_anims.h" />
     <ClInclude Include="interactive_motion.h" />
@@ -1371,53 +1371,24 @@
     <ClInclude Include="UI.h" />
     <ClInclude Include="ui_base.h" />
     <ClInclude Include="UIDialogHolder.h" />
-    <ClInclude Include="ui\UIInventoryWnd.h" />
-    <ClInclude Include="ui\UIOutfitSlot.h" />
-    <ClInclude Include="ui\UITradeWnd.h" />
     <ClInclude Include="ui\UIPdaAux.h" />
-    <ClInclude Include="ui\UIPdaContactsWnd.h" />
-    <ClInclude Include="ui\UIPdaListItem.h" />
     <ClInclude Include="ui\UIPdaWnd.h" />
-    <ClInclude Include="ui\map_hint.h" />
     <ClInclude Include="map_spot.h" />
     <ClInclude Include="ui\UIMap.h" />
-    <ClInclude Include="ui\UIMapWnd.h" />
-    <ClInclude Include="ui\UIMapWndActions.h" />
-    <ClInclude Include="ui\UIMapWndActionsSpace.h" />
-    <ClInclude Include="ui\UITalkDialogWnd.h" />
-    <ClInclude Include="ui\UITalkWnd.h" />
-    <ClInclude Include="ui\UICarBodyWnd.h" />
-    <ClInclude Include="ui\UIDiaryWnd.h" />
-    <ClInclude Include="ui\UIEncyclopediaArticleWnd.h" />
-    <ClInclude Include="ui\UIEncyclopediaWnd.h" />
-    <ClInclude Include="ui\UINewsItemWnd.h" />
-    <ClInclude Include="ui\UINewsWnd.h" />
     <ClInclude Include="ui\UIArtefactPanel.h" />
     <ClInclude Include="ui\UICarPanel.h" />
     <ClInclude Include="ui\UIMainIngameWnd.h" />
-    <ClInclude Include="ui\UIMessagesWindow.h" />
     <ClInclude Include="ui\UIMotionIcon.h" />
-    <ClInclude Include="ui\UIPdaMsgListItem.h" />
     <ClInclude Include="UIZoneMap.h" />
     <ClInclude Include="ui\UIColorAnimatorWrapper.h" />
-    <ClInclude Include="ui\UIActorInfo.h" />
-    <ClInclude Include="ui\UIStalkersRankingWnd.h" />
-    <ClInclude Include="ui\UIDebugFonts.h" />
     <ClInclude Include="ui\UIOptionsItem.h" />
     <ClInclude Include="ui\UIOptionsManager.h" />
     <ClInclude Include="ui\UIOptionsManagerScript.h" />
-    <ClInclude Include="ui\UIEventsWnd.h" />
-    <ClInclude Include="ui\UITaskDescrWnd.h" />
-    <ClInclude Include="ui\UITaskItem.h" />
-    <ClInclude Include="ui\MMSound.h" />
-    <ClInclude Include="ui\UIMMShniaga.h" />
     <ClInclude Include="ui\UIEditKeyBind.h" />
     <ClInclude Include="ui\UIKeyBinding.h" />
     <ClInclude Include="ui\UICharacterInfo.h" />
     <ClInclude Include="ui\ui_af_params.h" />
-    <ClInclude Include="ui\UIItemInfo.h" />
     <ClInclude Include="ui\UIWpnParams.h" />
-    <ClInclude Include="ui\UIOutfitInfo.h" />
     <ClInclude Include="ui\UIInventoryUtilities.h" />
     <ClInclude Include="callback_info.h" />
     <ClInclude Include="ui\uiabstract.h" />
@@ -1458,7 +1429,6 @@
     <ClInclude Include="ui\UI_IB_Static.h" />
     <ClInclude Include="ui\UIInteractiveBackground.h" />
     <ClInclude Include="ui\UITrackBar.h" />
-    <ClInclude Include="ui\UITrackButton.h" />
     <ClInclude Include="ui\UIFrameLine.h" />
     <ClInclude Include="UIFrameRect.h" />
     <ClInclude Include="ui\UIScrollView.h" />
@@ -1468,11 +1438,6 @@
     <ClInclude Include="ui\UILines.h" />
     <ClInclude Include="ui\uilinestd.h" />
     <ClInclude Include="ui\UISubLine.h" />
-    <ClInclude Include="ui\UIVideoPlayerWnd.h" />
-    <ClInclude Include="ui\UICellCustomItems.h" />
-    <ClInclude Include="ui\UICellItem.h" />
-    <ClInclude Include="ui\UICellItemFactory.h" />
-    <ClInclude Include="ui\UIDragDropListEx.h" />
     <ClInclude Include="ui\UILabel.h" />
     <ClInclude Include="ui\UIScrollBar.h" />
     <ClInclude Include="ui\UIScrollBox.h" />
@@ -1483,12 +1448,10 @@
     <ClInclude Include="ui\UIListWnd.h" />
     <ClInclude Include="ui\UIListWnd_inline.h" />
     <ClInclude Include="ui\UIListItemEx.h" />
-    <ClInclude Include="ContextMenu.h" />
     <ClInclude Include="HitMarker.h" />
     <ClInclude Include="HUDManager.h" />
     <ClInclude Include="UIGameCustom.h" />
     <ClInclude Include="UIGameSP.h" />
-    <ClInclude Include="ui\UIGameLog.h" />
     <ClInclude Include="HUDCrosshair.h" />
     <ClInclude Include="HUDTarget.h" />
     <ClInclude Include="UICursor.h" />
@@ -1514,7 +1477,6 @@
     <ClCompile Include="EliteDetector.cpp" />
     <ClCompile Include="IKFoot.cpp" />
     <ClCompile Include="ik_calculate_data.cpp" />
-    <ClCompile Include="ik_dbg_matrix.cpp" />
     <ClCompile Include="ik_foot_collider.cpp" />
     <ClCompile Include="ik_limb_state.cpp" />
     <ClCompile Include="ik_object_shift.cpp" />
@@ -1552,7 +1514,6 @@
     <ClCompile Include="ui\UIHelper.cpp" />
     <ClCompile Include="ui\UIIconParams.cpp" />
     <ClCompile Include="ui\UILoadingScreen.cpp" />
-    <ClCompile Include="ui\UIPdaSpot.cpp" />
     <ClCompile Include="visual_memory_manager.cpp" />
     <ClCompile Include="visual_memory_params.cpp" />
     <ClCompile Include="vision_client.cpp" />
@@ -1588,7 +1549,6 @@
     <ClCompile Include="step_manager.cpp" />
     <ClCompile Include="cover_manager.cpp" />
     <ClCompile Include="cover_point_script.cpp" />
-    <ClCompile Include="dbg_draw_frustum.cpp" />
     <ClCompile Include="ef_primary.cpp" />
     <ClCompile Include="ef_pattern.cpp" />
     <ClCompile Include="ef_storage.cpp" />
@@ -1642,6 +1602,7 @@
     <ClCompile Include="alife_graph_registry.cpp" />
     <ClCompile Include="alife_group_registry.cpp" />
     <ClCompile Include="alife_object_registry.cpp" />
+    <ClCompile Include="alife_ext_hooks.cpp" />
     <ClCompile Include="alife_schedule_registry.cpp" />
     <ClCompile Include="alife_smart_terrain_registry.cpp" />
     <ClCompile Include="alife_spawn_registry.cpp" />
@@ -1667,7 +1628,6 @@
     <ClCompile Include="script_object.cpp" />
     <ClCompile Include="ai\Monsters\BaseMonster\base_monster.cpp" />
     <ClCompile Include="ai\Monsters\BaseMonster\base_monster_anim.cpp" />
-    <ClCompile Include="ai\Monsters\BaseMonster\base_monster_debug.cpp" />
     <ClCompile Include="ai\Monsters\BaseMonster\base_monster_feel.cpp" />
     <ClCompile Include="ai\Monsters\BaseMonster\base_monster_misc.cpp" />
     <ClCompile Include="ai\Monsters\BaseMonster\base_monster_net.cpp" />
@@ -1798,10 +1758,10 @@
     <ClCompile Include="stalker_animation_head.cpp" />
     <ClCompile Include="stalker_animation_legs.cpp" />
     <ClCompile Include="stalker_animation_manager.cpp" />
-    <ClCompile Include="stalker_animation_manager_debug.cpp" />
     <ClCompile Include="stalker_animation_manager_update.cpp" />
     <ClCompile Include="stalker_animation_script.cpp" />
     <ClCompile Include="stalker_animation_torso.cpp" />
+    <ClCompile Include="stalker_animation_trace.cpp" />
     <ClCompile Include="stalker_animation_data_storage.cpp" />
     <ClCompile Include="stalker_animation_data.cpp" />
     <ClCompile Include="stalker_animation_names.cpp" />
@@ -1838,7 +1798,6 @@
     <ClCompile Include="stalker_velocity_holder.cpp" />
     <ClCompile Include="ai_stalker_alife.cpp" />
     <ClCompile Include="ai\stalker\ai_stalker_cover.cpp" />
-    <ClCompile Include="ai\stalker\ai_stalker_debug.cpp" />
     <ClCompile Include="Ai\Stalker\ai_stalker_events.cpp" />
     <ClCompile Include="Ai\Stalker\ai_stalker_feel.cpp" />
     <ClCompile Include="Ai\Stalker\ai_stalker_fire.cpp" />
@@ -1969,7 +1928,6 @@
     <ClCompile Include="level_sounds.cpp" />
     <ClCompile Include="debug_renderer.cpp" />
     <ClCompile Include="xr_level_controller.cpp" />
-    <ClCompile Include="level_debug.cpp" />
     <ClCompile Include="Actor.cpp" />
     <ClCompile Include="actor_communication.cpp" />
     <ClCompile Include="Actor_Events.cpp" />
@@ -1981,6 +1939,7 @@
     <ClCompile Include="ActorAnimation.cpp" />
     <ClCompile Include="ActorCameras.cpp" />
     <ClCompile Include="ActorCondition.cpp" />
+    <ClCompile Include="ActorFirstPersonBody.cpp" />
     <ClCompile Include="ActorInput.cpp" />
     <ClCompile Include="ActorMountedWeapon.cpp" />
     <ClCompile Include="ActorVehicle.cpp" />
@@ -1991,6 +1950,10 @@
     <ClCompile Include="hit_immunity.cpp" />
     <ClCompile Include="Wound.cpp" />
     <ClCompile Include="GameObject.cpp" />
+    <ClCompile Include="goap_stats.cpp" />
+    <ClCompile Include="npc_perf.cpp" />
+    <ClCompile Include="actor_suppression.cpp" />
+    <ClCompile Include="actor_aim_assist.cpp" />
     <ClCompile Include="holder_custom.cpp" />
     <ClCompile Include="holder_custom_script.cpp" />
     <ClCompile Include="ParticlesPlayer.cpp" />
@@ -2163,7 +2126,6 @@
     <ClCompile Include="CarScript.cpp" />
     <ClCompile Include="CarSound.cpp" />
     <ClCompile Include="CarWheels.cpp" />
-    <ClCompile Include="DBG_Car.cpp" />
     <ClCompile Include="CarWeapon.cpp" />
     <ClCompile Include="car_memory.cpp" />
     <ClCompile Include="Helicopter.cpp" />
@@ -2176,6 +2138,12 @@
     <ClCompile Include="ParticlesObject.cpp" />
     <ClCompile Include="xrGame.cpp" />
     <ClCompile Include="console_commands.cpp" />
+    <ClCompile Include="cl_console_watch.cpp" />
+    <ClCompile Include="cl_bone_audit.cpp" />
+    <ClCompile Include="cl_anim_blendspace.cpp" />
+    <ClCompile Include="cl_anim_ledger.cpp" />
+    <ClCompile Include="sv_accuracy.cpp" />
+    <ClCompile Include="sv_hit_trail.cpp" />
     <ClCompile Include="date_time.cpp" />
     <ClCompile Include="xrgame_dll_detach.cpp" />
     <ClCompile Include="..\COMMON_AI\object_factory.cpp" />
@@ -2227,7 +2195,45 @@
     <ClCompile Include="xrServer_process_event_reject.cpp" />
     <ClCompile Include="xrServer_process_spawn.cpp" />
     <ClCompile Include="xrServer_process_update.cpp" />
-    <ClCompile Include="PHDebug.cpp" />
+    <ClCompile Include="sv_telemetry.cpp" />
+    <ClCompile Include="sv_health.cpp" />
+    <ClCompile Include="sv_damage_model.cpp" />
+    <ClCompile Include="sv_world_lookup.cpp" />
+    <ClCompile Include="sv_npc.cpp" />
+    <ClCompile Include="sv_motion_audit.cpp" />
+    <ClCompile Include="sv_anomaly.cpp" />
+    <ClCompile Include="sv_prop.cpp" />
+    <ClCompile Include="sv_scenario.cpp" />
+    <ClCompile Include="sv_perf.cpp" />
+    <ClCompile Include="shot_latency.cpp" />
+    <ClCompile Include="sv_npc_health.cpp" />
+    <ClCompile Include="sv_bone_names.cpp" />
+    <ClCompile Include="sv_visual_armour.cpp" />
+    <ClCompile Include="sv_revive.cpp" />
+    <ClCompile Include="sv_npc_fight.cpp" />
+    <ClCompile Include="sv_npc_gear.cpp" />
+    <ClCompile Include="sv_loot.cpp" />
+    <ClCompile Include="cl_bolt_test.cpp" />
+    <ClCompile Include="cl_zone_debug.cpp" />
+    <ClCompile Include="cl_zone_edit.cpp" />
+    <ClCompile Include="cl_prop_edit.cpp" />
+    <ClCompile Include="ai_debug_draw.cpp" />
+    <ClCompile Include="ai_test.cpp" />
+    <ClCompile Include="perf_route.cpp" />
+    <ClCompile Include="ai_position_query.cpp" />
+    <ClCompile Include="ai_house.cpp" />
+    <ClCompile Include="ai_commander.cpp" />
+    <ClCompile Include="ai_threat_map.cpp" />
+    <ClCompile Include="sound_propagation.cpp" />
+    <ClCompile Include="stalker_combat_task_actions.cpp" />
+    <ClCompile Include="ui_rml.cpp" />
+    <ClCompile Include="ui_rml_inv.cpp" />
+    <ClCompile Include="ui_rml_hud.cpp" />
+    <ClCompile Include="ui_rml_menu.cpp" />
+    <ClCompile Include="ui_rml_load.cpp" />
+    <ClCompile Include="ui_rml_pda.cpp" />
+    <ClCompile Include="ui_rml_touch.cpp" />
+    <ClCompile Include="cl_fire_test.cpp" />
     <ClCompile Include="PHWorld.cpp" />
     <ClCompile Include="PHWorldScript.cpp" />
     <ClCompile Include="Physics.cpp" />
@@ -2235,8 +2241,6 @@
     <ClCompile Include="PhysicsGamePars.cpp" />
     <ClCompile Include="PHShellCreator.cpp" />
     <ClCompile Include="PHStaticGeomShell.cpp" />
-    <ClCompile Include="MathUtils.cpp" />
-    <ClCompile Include="PHDynamicData.cpp" />
     <ClCompile Include="PHInterpolation.cpp" />
     <ClCompile Include="PHContactBodyEffector.cpp" />
     <ClCompile Include="..\COMMON_AI\PHNetState.cpp" />
@@ -2274,7 +2278,6 @@
     <ClCompile Include="PHScriptCall.cpp" />
     <ClCompile Include="PHSimpleCalls.cpp" />
     <ClCompile Include="PHSimpleCallsScript.cpp" />
-    <ClCompile Include="character_hit_animations.cpp" />
     <ClCompile Include="CharacterPhysicsSupport.cpp" />
     <ClCompile Include="death_anims.cpp" />
     <ClCompile Include="interactive_motion.cpp" />
@@ -2306,54 +2309,23 @@
     <ClCompile Include="UI.cpp" />
     <ClCompile Include="ui_base.cpp" />
     <ClCompile Include="UIDialogHolder.cpp" />
-    <ClCompile Include="ui\UIInventoryWnd.cpp" />
-    <ClCompile Include="ui\uiinventorywnd2.cpp" />
-    <ClCompile Include="ui\UIInventoryWnd3.cpp" />
-    <ClCompile Include="ui\UIOutfitSlot.cpp" />
-    <ClCompile Include="ui\UITradeWnd.cpp" />
-    <ClCompile Include="ui\UIPdaAux.cpp" />
-    <ClCompile Include="ui\UIPdaContactsWnd.cpp" />
-    <ClCompile Include="ui\UIPdaListItem.cpp" />
     <ClCompile Include="ui\UIPdaWnd.cpp" />
-    <ClCompile Include="ui\map_hint.cpp" />
     <ClCompile Include="map_spot.cpp" />
     <ClCompile Include="ui\UIMap.cpp" />
-    <ClCompile Include="ui\UIMapWnd.cpp" />
-    <ClCompile Include="ui\UIMapWndActions.cpp" />
-    <ClCompile Include="ui\UITalkDialogWnd.cpp" />
-    <ClCompile Include="ui\UITalkWnd.cpp" />
-    <ClCompile Include="ui\UICarBodyWnd.cpp" />
-    <ClCompile Include="ui\UIDiaryWnd2.cpp" />
-    <ClCompile Include="ui\UIEncyclopediaArticleWnd.cpp" />
-    <ClCompile Include="ui\UIEncyclopediaWnd.cpp" />
-    <ClCompile Include="ui\UINewsItemWnd.cpp" />
-    <ClCompile Include="ui\UINewsWnd.cpp" />
     <ClCompile Include="ui\UIArtefactPanel.cpp" />
     <ClCompile Include="ui\UICarPanel.cpp" />
     <ClCompile Include="ui\UIMainIngameWnd.cpp" />
-    <ClCompile Include="ui\UIMessagesWindow.cpp" />
     <ClCompile Include="ui\UIMotionIcon.cpp" />
-    <ClCompile Include="ui\UIPdaMsgListItem.cpp" />
     <ClCompile Include="UIZoneMap.cpp" />
     <ClCompile Include="ui\UIColorAnimatorWrapper.cpp" />
-    <ClCompile Include="ui\UIActorInfo.cpp" />
-    <ClCompile Include="ui\UIStalkersRankingWnd.cpp" />
-    <ClCompile Include="ui\UIDebugFonts.cpp" />
     <ClCompile Include="ui\UIOptionsItem.cpp" />
     <ClCompile Include="ui\UIOptionsManager.cpp" />
     <ClCompile Include="ui\UIOptionsManagerScript.cpp" />
-    <ClCompile Include="ui\UIEventsWnd.cpp" />
-    <ClCompile Include="ui\UITaskDescrWnd.cpp" />
-    <ClCompile Include="ui\UITaskItem.cpp" />
-    <ClCompile Include="ui\MMSound.cpp" />
-    <ClCompile Include="ui\UIMMShniaga.cpp" />
     <ClCompile Include="ui\UIEditKeyBind.cpp" />
     <ClCompile Include="ui\UIKeyBinding.cpp" />
     <ClCompile Include="ui\UICharacterInfo.cpp" />
     <ClCompile Include="ui\UIWpnParams.cpp" />
     <ClCompile Include="ui\ui_af_params.cpp" />
-    <ClCompile Include="ui\UIItemInfo.cpp" />
-    <ClCompile Include="ui\UIOutfitInfo.cpp" />
     <ClCompile Include="ui\UIInventoryUtilities.cpp" />
     <ClCompile Include="ui\UIBtnHint.cpp" />
     <ClCompile Include="ui\UIWndCallback.cpp" />
@@ -2408,10 +2380,6 @@
     <ClCompile Include="ui\UILine.cpp" />
     <ClCompile Include="ui\UILines.cpp" />
     <ClCompile Include="ui\UISubLine.cpp" />
-    <ClCompile Include="ui\UICellCustomItems.cpp" />
-    <ClCompile Include="ui\UICellItem.cpp" />
-    <ClCompile Include="ui\UICellItemFactory.cpp" />
-    <ClCompile Include="ui\UIDragDropListEx.cpp" />
     <ClCompile Include="ui\UILabel.cpp" />
     <ClCompile Include="ui\UIScrollBar.cpp" />
     <ClCompile Include="ui\UIScrollBox.cpp" />
@@ -2427,7 +2395,6 @@
     <ClCompile Include="UIGameCustom.cpp" />
     <ClCompile Include="UIGameCustom_script.cpp" />
     <ClCompile Include="UIGameSP.cpp" />
-    <ClCompile Include="ui\UIGameLog.cpp" />
     <ClCompile Include="HUDCrosshair.cpp" />
     <ClCompile Include="HUDTarget.cpp" />
     <ClCompile Include="UICursor.cpp" />

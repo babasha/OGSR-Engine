@@ -52,7 +52,7 @@
       <PrecompiledHeader>Use</PrecompiledHeader>
       <WarningLevel>Level4</WarningLevel>
       <DisableSpecificWarnings>4456;4457;4458;4459;4315;4267;</DisableSpecificWarnings>
-      <AdditionalIncludeDirectories>./;..\..\xrCore;..\..\Luabind;..\..\LuaJIT\src;$(SolutionDir)\3rd_party\Src\NVIDIA_DLSS\DLSS\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>./;..\..\xrCore;..\..\Luabind;..\..\LuaJIT\src;$(SolutionDir)\3rd_party\Src\NVIDIA_DLSS\DLSS\include;$(SolutionDir)\3rd_party\Src\AMD_FidelityFX\sdk\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <MultiProcessorCompilation>true</MultiProcessorCompilation>
       <DebugInformationFormat>ProgramDatabase</DebugInformationFormat>
     </ClCompile>
@@ -63,7 +63,7 @@
       <IntrinsicFunctions>true</IntrinsicFunctions>
       <FavorSizeOrSpeed>Speed</FavorSizeOrSpeed>
       <WholeProgramOptimization>true</WholeProgramOptimization>
-      <AdditionalIncludeDirectories>./;..\..\xrCore;..\..\Luabind;..\..\LuaJIT\src;$(SolutionDir)\3rd_party\Src\NVIDIA_DLSS\DLSS\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>./;..\..\xrCore;..\..\Luabind;..\..\LuaJIT\src;$(SolutionDir)\3rd_party\Src\NVIDIA_DLSS\DLSS\include;$(SolutionDir)\3rd_party\Src\AMD_FidelityFX\sdk\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <PreprocessorDefinitions>WIN32;NDEBUG;_WINDOWS;_USRDLL;XRENGINE_STATIC;XRCORE_STATIC;XRCDB_STATIC;XR_PARTICLES_STATIC;LUABIND_STATIC;XRRENDER_STATIC;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <StringPooling>true</StringPooling>
       <RuntimeLibrary>MultiThreadedDLL</RuntimeLibrary>
@@ -87,7 +87,6 @@
     <ClInclude Include="stdafx.h" />
     <ClInclude Include="HW_Vulkan.h" />
     <ClInclude Include="HWCaps_Vulkan.h" />
-    <ClInclude Include="SH_RT_Vulkan.h" />
     <ClInclude Include="vk_RenderDeviceRender.h" />
     <ClInclude Include="vk_RenderFactory.h" />
     <ClInclude Include="vk_barriers.h" />
@@ -105,9 +104,13 @@
     <ClInclude Include="vk_UIPipeline.h" />
     <ClInclude Include="vk_ui_shader.h" />
     <ClInclude Include="vk_Visual.h" />
+    <ClInclude Include="vk_hd_decor.h" />
     <ClInclude Include="vk_ModelPool.h" />
     <ClInclude Include="vk_FBasicVisual.h" />
     <ClInclude Include="vk_pass_context.h" />
+    <ClInclude Include="vk_pass_registry.h" />
+    <ClInclude Include="vk_pass_secondary.h" />
+    <ClInclude Include="vk_pass_deps.h" />
     <ClInclude Include="vk_rendering.h" />
     <ClInclude Include="vk_cull.h" />
     <ClInclude Include="vk_exposure.h" />
@@ -121,6 +124,8 @@
     <ClInclude Include="vk_shadow.h" />
     <ClInclude Include="vk_pass_shadow.h" />
     <ClInclude Include="vk_pass_lightcones.h" />
+    <ClInclude Include="vk_pass_capsule_shadow.h" />
+    <ClInclude Include="vk_nx_bench.h" />
     <ClInclude Include="vk_pass_water.h" />
     <ClInclude Include="vk_water_ripple.h" />
     <ClInclude Include="vk_water_fft.h" />
@@ -128,9 +133,24 @@
     <ClInclude Include="vk_scene_color.h" />
     <ClInclude Include="vk_pass_tonemap.h" />
     <ClInclude Include="vk_pass_bloom.h" />
+    <ClInclude Include="vk_ddgi.h" />
+    <ClInclude Include="vk_ddgi_indoor.h" />
+    <ClInclude Include="vk_gi_froxel.h" />
+    <ClInclude Include="vk_gi_probe.h" />
+    <ClInclude Include="vk_pass_gather.h" />
+    <ClInclude Include="vk_wrc.h" />
+    <ClInclude Include="vk_pass_rtao.h" />
+    <ClInclude Include="vk_pass_rtgi.h" />
     <ClInclude Include="vk_pass_ssao.h" />
+    <ClInclude Include="vk_rt_scene.h" />
+    <ClInclude Include="vk_rt_dyn.h" />
+    <ClInclude Include="vk_rt_world.h" />
     <ClInclude Include="vk_motionvec.h" />
+    <ClInclude Include="vk_rr_guides.h" />
     <ClInclude Include="vk_dlss.h" />
+    <ClInclude Include="vk_fsr.h" />
+    <ClInclude Include="vk_fsr_dll.h" />
+    <ClInclude Include="vk_fsr1.h" />
     <ClInclude Include="vk_sl.h" />
     <ClInclude Include="vk_gpu_particles.h" />
     <ClInclude Include="vk_parallel.h" />
@@ -147,6 +167,8 @@
     <ClInclude Include="vk_instance_gpu.h" />
     <ClInclude Include="vk_world_gpu.h" />
     <ClInclude Include="vk_clustered.h" />
+    <ClInclude Include="vk_lamp_rays.h" />
+    <ClInclude Include="vk_surface_rays.h" />
     <ClInclude Include="vk_color_space.h" />
     <ClInclude Include="vk_ibl.h" />
     <ClInclude Include="vk_clouds.h" />
@@ -165,10 +187,14 @@
     <ClCompile Include="vk_instance_gpu.cpp" />  <!-- GPU-driven instanced rigid casters (host/editor scenes) -->
     <ClCompile Include="vk_world_gpu.cpp" />
     <ClCompile Include="vk_clustered.cpp" />
+    <ClCompile Include="vk_lamp_rays.cpp" />
+    <ClCompile Include="vk_surface_rays.cpp" />
     <ClCompile Include="vk_ibl.cpp" />          <!-- sky specular IBL prefilter (compute) -->
     <ClCompile Include="vk_clouds.cpp" />       <!-- volumetric cloud noise bake (compute) -->
     <ClCompile Include="vk_volumetrics.cpp" />
     <ClCompile Include="vk_framegraph.cpp" />   <!-- render graph: frame-wide resource-state tracker -->
+    <ClCompile Include="vk_pass_registry.cpp" /> <!-- pass registry + declared-dependency validator -->
+    <ClCompile Include="vk_pass_secondary.cpp" /> <!-- secondary command buffers per pass (r_mt_record) -->
     <ClCompile Include="vk_async.cpp" />        <!-- async compute foundation (cross-queue timeline) -->
     <ClCompile Include="stdafx.cpp">
       <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">Create</PrecompiledHeader>
@@ -190,15 +216,12 @@
     <ClCompile Include="vk_image.cpp" />
     <ClCompile Include="vk_descriptors.cpp" />
     <ClCompile Include="vk_fullscreen.cpp" />
-    <ClCompile Include="vk_DynamicStream.cpp" />
-    <ClCompile Include="vk_ring_allocator.cpp" />
     <ClCompile Include="vk_shader.cpp" />
     <ClCompile Include="vk_shaders.cpp" />
     <ClCompile Include="vk_texture.cpp" />
     <ClCompile Include="vk_cluster_stream.cpp" />
     <ClCompile Include="vk_texture_stream.cpp" />
     <ClCompile Include="vk_UIPipeline.cpp" />
-    <ClCompile Include="vk_vertex_formats.cpp" />
     <ClCompile Include="vk_engine_stubs.cpp" />
     <ClCompile Include="vk_RenderDeviceRender.cpp" />
     <ClCompile Include="vk_RenderFactory.cpp" />
@@ -208,14 +231,35 @@
     <ClCompile Include="vk_Visual.cpp" />
     <ClCompile Include="vk_ModelPool.cpp" />
     <ClCompile Include="rvk_loader.cpp" />
+    <ClCompile Include="vk_hd_decor.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ExceptionHandling>Sync</ExceptionHandling>
+    </ClCompile>
     <ClCompile Include="vk_pass_world.cpp" />
     <ClCompile Include="vk_pass_sky.cpp" />
     <ClCompile Include="vk_scene_color.cpp" />
     <ClCompile Include="vk_pass_tonemap.cpp" />
     <ClCompile Include="vk_pass_bloom.cpp" />
+    <ClCompile Include="vk_ddgi.cpp" />
+    <ClCompile Include="vk_gi_froxel.cpp" />
+    <ClCompile Include="vk_gi_probe.cpp" />
+    <ClCompile Include="vk_hom.cpp" />
+    <ClCompile Include="vk_hzb_readback.cpp" />
+    <ClCompile Include="vk_bad_value.cpp" />
+    <ClCompile Include="vk_pass_gather.cpp" />
+    <ClCompile Include="vk_wrc.cpp" />
+    <ClCompile Include="vk_pass_rtao.cpp" />
+    <ClCompile Include="vk_pass_rtgi.cpp" />
     <ClCompile Include="vk_pass_ssao.cpp" />
+    <ClCompile Include="vk_rt_scene.cpp" />
+    <ClCompile Include="vk_rt_dyn.cpp" />
+    <ClCompile Include="vk_rt_world.cpp" />
     <ClCompile Include="vk_motionvec.cpp" />
+    <ClCompile Include="vk_rr_guides.cpp" />
     <ClCompile Include="vk_dlss.cpp" />
+    <ClCompile Include="vk_fsr.cpp" />
+    <ClCompile Include="vk_fsr_dll.cpp" />
+    <ClCompile Include="vk_fsr1.cpp" />
     <ClCompile Include="vk_sl.cpp" />
     <ClCompile Include="vk_gpu_particles.cpp" />
     <ClCompile Include="vk_gpu_particles_translate.cpp" />
@@ -226,6 +270,8 @@
     <ClCompile Include="vk_shadow.cpp" />
     <ClCompile Include="vk_pass_shadow.cpp" />
     <ClCompile Include="vk_pass_lightcones.cpp" />
+    <ClCompile Include="vk_pass_capsule_shadow.cpp" />
+    <ClCompile Include="vk_nx_bench.cpp" />
     <ClCompile Include="vk_pass_water.cpp" />
     <ClCompile Include="vk_water_ripple.cpp" />
     <ClCompile Include="vk_water_fft.cpp" />
@@ -264,6 +310,7 @@
     <ClCompile Include="vk_DetailManager_Render.cpp" />
     <ClCompile Include="vk_TreeManager.cpp" />
     <ClCompile Include="vk_TreeManager_Render.cpp" />
+    <ClCompile Include="vk_TreeManager_Stats.cpp" />
     <ClCompile Include="vk_LODManager.cpp" />
     <ClCompile Include="..\xrRender\ETextureParams.cpp" />
     <ClCompile Include="..\xrRender\Animation.cpp" />  <!-- animation::channels for CKinematicsAnimated -->

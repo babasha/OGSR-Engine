@@ -6,14 +6,14 @@
 //	Description : Events handling for monster "Stalker"
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "ai_stalker.h"
-#include "../../pda.h"
-#include "../../inventory.h"
-#include "xrmessages.h"
-#include "../../shootingobject.h"
-#include "../../../xr_3da/NET_Server_Trash/net_utils.h"
-#include "level.h"
+#include "../../PDA.h"
+#include "../../Inventory.h"
+#include "xrMessages.h"
+#include "../../ShootingObject.h"
+#include "../../../xr_3da/NET_Server_Trash/NET_utils.h"
+#include "Level.h"
 #include "../../ai_monster_space.h"
 #include "../../stalker_planner.h"
 #include "../../script_game_object.h"
@@ -21,8 +21,6 @@
 
 using namespace StalkerSpace;
 using namespace MonsterSpace;
-
-#define SILENCE
 
 void CAI_Stalker::OnEvent(NET_Packet& P, u16 type)
 {
@@ -40,9 +38,6 @@ void CAI_Stalker::OnEvent(NET_Packet& P, u16 type)
 
         R_ASSERT(O);
 
-#ifndef SILENCE
-        Msg("Trying to take - %s (%d)", *O->cName(), O->ID());
-#endif
         CGameObject* _O = smart_cast<CGameObject*>(O);
         if (inventory().CanTakeItem(smart_cast<CInventoryItem*>(_O)))
         { // GetScriptControl()
@@ -52,9 +47,6 @@ void CAI_Stalker::OnEvent(NET_Packet& P, u16 type)
                 CObjectHandler::set_goal(eObjectActionIdle, _O);
 
             on_after_take(_O);
-#ifndef SILENCE
-            Msg("TAKE - %s (%d)", *O->cName(), O->ID());
-#endif
         }
         else
         {
@@ -63,10 +55,6 @@ void CAI_Stalker::OnEvent(NET_Packet& P, u16 type)
             u_EventGen(_P, GE_OWNERSHIP_REJECT, ID());
             _P.w_u16(u16(O->ID()));
             u_EventSend(_P);
-
-#ifndef SILENCE
-            Msg("TAKE - can't take! - Dropping for valid server information %s (%d)", *O->cName(), O->ID());
-#endif
         }
         break;
     }
@@ -139,9 +127,6 @@ void CAI_Stalker::feel_touch_new(CObject* O)
 
     if (!wounded() && !critically_wounded() && I && I->useful_for_NPC() && can_take(I))
     {
-#ifndef SILENCE
-        Msg("Taking item %s (%d)!", I->object().cName().c_str(), I->object().ID());
-#endif
         NET_Packet P;
         u_EventGen(P, GE_OWNERSHIP_TAKE, ID());
         P.w_u16(u16(I->object().ID()));
@@ -154,9 +139,6 @@ void CAI_Stalker::DropItemSendMessage(CObject* O)
     if (!O || !O->H_Parent() || (this != O->H_Parent()))
         return;
 
-#ifndef SILENCE
-    Msg("Dropping item!");
-#endif
     // We doesn't have similar weapon - pick up it
     NET_Packet P;
     u_EventGen(P, GE_OWNERSHIP_REJECT, ID());
@@ -167,30 +149,7 @@ void CAI_Stalker::DropItemSendMessage(CObject* O)
 /////////////////////////
 // PDA functions
 /////////////////////////
-/*
-void CAI_Stalker::ReceivePdaMessage(u16 who, EPdaMsg msg, shared_str info_id)
-{
-    CInventoryOwner::ReceivePdaMessage(who, msg, info_id);
-}*/
-
 void CAI_Stalker::UpdateAvailableDialogs(CPhraseDialogManager* partner)
 {
-    /*	m_AvailableDialogs.clear();
-        m_CheckedDialogs.clear();
-
-        if(CInventoryOwner::m_known_info_registry->registry().objects_ptr())
-        {
-            for(KNOWN_INFO_VECTOR::const_iterator it = CInventoryOwner::m_known_info_registry->registry().objects_ptr()->begin();
-                CInventoryOwner::m_known_info_registry->registry().objects_ptr()->end() != it; ++it)
-            {
-                //подгрузить кусочек информации с которым мы работаем
-                CInfoPortion info_portion;
-                info_portion.Load((*it).id);
-
-                for(u32 i = 0; i<info_portion.DialogNames().size(); i++)
-                    AddAvailableDialog(*info_portion.DialogNames()[i], partner);
-            }
-        }
-    */
     CAI_PhraseDialogManager::UpdateAvailableDialogs(partner);
 }

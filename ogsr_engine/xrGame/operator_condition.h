@@ -8,12 +8,12 @@
 
 #pragma once
 
-template <typename _condition_type, typename _value_type>
+template <typename _condition_type_, typename _value_type_>
 class COperatorConditionAbstract
 {
 public:
-    typedef _condition_type _condition_type;
-    typedef _value_type _value_type;
+    typedef _condition_type_ _condition_type;
+    typedef _value_type_ _value_type;
 
 protected:
     typedef COperatorConditionAbstract<_condition_type, _value_type> COperatorCondition;

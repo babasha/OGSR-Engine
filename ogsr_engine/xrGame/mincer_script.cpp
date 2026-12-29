@@ -1,5 +1,5 @@
-#include "stdafx.h"
-#include "mincer.h"
+#include "StdAfx.h"
+#include "Mincer.h"
 
 using namespace luabind;
 

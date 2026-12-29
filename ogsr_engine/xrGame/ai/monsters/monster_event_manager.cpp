@@ -1,35 +1,9 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "monster_event_manager.h"
 
 CMonsterEventManager::CMonsterEventManager() {}
 
 CMonsterEventManager::~CMonsterEventManager() { clear(); }
-
-void CMonsterEventManager::add_delegate(EEventType event, typeEvent delegate)
-{
-    EVENT_MAP_IT it = m_event_storage.find(event);
-    if (it == m_event_storage.end())
-    {
-        std::pair<EVENT_MAP_IT, bool> res;
-        res = m_event_storage.insert(mk_pair(event, EVENT_VECTOR()));
-        it = res.first;
-    }
-
-    it->second.push_back(event_struc(delegate));
-}
-
-void CMonsterEventManager::remove_delegate(EEventType event, typeEvent delegate)
-{
-    EVENT_MAP_IT it = m_event_storage.find(event);
-    if (it == m_event_storage.end())
-        return;
-
-    for (EVENT_VECTOR_IT it_del = it->second.begin(); it_del != it->second.end(); ++it_del)
-    {
-        if (it_del->delegate == delegate)
-            it_del->need_remove = true;
-    }
-}
 
 void CMonsterEventManager::raise(EEventType event, IEventData* data)
 {

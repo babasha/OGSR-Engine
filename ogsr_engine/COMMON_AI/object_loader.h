@@ -8,40 +8,50 @@
 
 #pragma once
 
+#include <type_traits>
+
 template <class M, typename P>
 struct CLoader
 {
     template <typename T>
     struct CHelper1
     {
-        template <bool a>
-        IC static void load_data(T& data, M& stream, const P& p)
+        // See object_comparer.h's CHelper for why a nested explicit
+        // specialization (illegal at namespace scope) is rewritten as
+        // std::bool_constant tag dispatch under an unchanged load_data<flag>(...)
+        // call syntax.
+        IC static void load_data(T& data, M& stream, const P& p, std::false_type)
         {
             static_assert(!std::is_polymorphic_v<T>, "Cannot_load_polymorphic_classes_as_binary_data");
             stream.r(&data, sizeof(T));
         }
-
-        template <>
-        IC static void load_data<true>(T& data, M& stream, const P& p)
+        IC static void load_data(T& data, M& stream, const P& p, std::true_type)
         {
             T* data1 = const_cast<T*>(&data);
             data1->load(stream);
+        }
+        template <bool a>
+        IC static void load_data(T& data, M& stream, const P& p)
+        {
+            load_data(data, stream, p, std::bool_constant<a>{});
         }
     };
 
     template <typename T>
     struct CHelper
     {
+        IC static void load_data(T& data, M& stream, const P& p, std::false_type)
+        {
+            CHelper1<T>::template load_data<object_type_traits::is_base_and_derived_or_same_from_template<IPureLoadableObject, T>::value>(data, stream, p);
+        }
+        IC static void load_data(T& data, M& stream, const P& p, std::true_type)
+        {
+            CLoader<M, P>::load_data(*(data = xr_new<typename object_type_traits::remove_pointer<T>::type>()), stream, p);
+        }
         template <bool pointer>
         IC static void load_data(T& data, M& stream, const P& p)
         {
-            CHelper1<T>::load_data<object_type_traits::is_base_and_derived_or_same_from_template<IPureLoadableObject, T>::value>(data, stream, p);
-        }
-
-        template <>
-        IC static void load_data<true>(T& data, M& stream, const P& p)
-        {
-            CLoader<M, P>::load_data(*(data = xr_new<object_type_traits::remove_pointer<T>::type>()), stream, p);
+            load_data(data, stream, p, std::bool_constant<pointer>{});
         }
     };
 
@@ -69,23 +79,25 @@ struct CLoader
         template <typename T1, typename T2>
         struct add_helper
         {
-            template <bool>
-            IC static void add(T1& data, T2& value)
+            IC static void add(T1& data, T2& value, std::false_type)
             {
                 data.push_back(value);
             }
-
-            template <>
-            IC static void add<true>(T1& data, T2& value)
+            IC static void add(T1& data, T2& value, std::true_type)
             {
                 data.insert(value);
+            }
+            template <bool a>
+            IC static void add(T1& data, T2& value)
+            {
+                add(data, value, std::bool_constant<a>{});
             }
         };
 
         template <typename T1, typename T2>
         IC static void add(T1& data, T2& value)
         {
-            add_helper<T1, T2>::add<is_tree_structure<T1>::value>(data, value);
+            add_helper<T1, T2>::template add<is_tree_structure<T1>::value>(data, value);
         }
 
         template <typename T>
@@ -107,14 +119,16 @@ struct CLoader
     template <typename T>
     struct CHelper4
     {
+        IC static void load_data(T& data, M& stream, const P& p, std::false_type)
+        {
+            CHelper<T>::template load_data<object_type_traits::is_pointer<T>::value>(data, stream, p);
+        }
         template <bool a>
         IC static void load_data(T& data, M& stream, const P& p)
         {
-            CHelper<T>::load_data<object_type_traits::is_pointer<T>::value>(data, stream, p);
+            load_data(data, stream, p, std::bool_constant<a>{});
         }
-
-        template <>
-        IC static void load_data<true>(T& data, M& stream, const P& p)
+        IC static void load_data(T& data, M& stream, const P& p, std::true_type)
         {
             CHelper3::load_data(data, stream, p);
         }
@@ -186,7 +200,7 @@ struct CLoader
         }
     }
 
-    template <template <typename _1, typename _2> class T1, typename T2, typename T3>
+    template <template <typename, typename> class T1, typename T2, typename T3>
     IC static void load_data(T1<T2, T3>& data, M& stream, const P& p, bool)
     {
         if (p.can_clear())
@@ -207,7 +221,7 @@ struct CLoader
             data.push(temp.top());
     }
 
-    template <template <typename _1, typename _2, typename _3> class T1, typename T2, typename T3, typename T4>
+    template <template <typename, typename, typename> class T1, typename T2, typename T3, typename T4>
     IC static void load_data(T1<T2, T3, T4>& data, M& stream, const P& p, bool)
     {
         if (p.can_clear())
@@ -238,7 +252,7 @@ struct CLoader
     template <typename T>
     IC static void load_data(T& data, M& stream, const P& p)
     {
-        CHelper4<T>::load_data<object_type_traits::is_stl_container<T>::value>(data, stream, p);
+        CHelper4<T>::template load_data<object_type_traits::is_stl_container<T>::value>(data, stream, p);
     }
 };
 

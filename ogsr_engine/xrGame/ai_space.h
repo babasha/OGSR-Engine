@@ -62,11 +62,10 @@ public:
     IC const CALifeSimulator& alife() const;
     IC const CALifeSimulator* get_alife() const;
     IC const CCoverManager& cover_manager() const;
+    // Join the background static-cover build (no-op if it ran inline or is done).
+    // Called before anything can query a cover — see CLevel::Load_GameSpecific_Before.
+    void wait_cover_ready();
     IC CScriptEngine& script_engine() const;
-
-#ifdef DEBUG
-    void validate(const u32 level_id) const;
-#endif
 };
 
 IC CAI_Space& ai();

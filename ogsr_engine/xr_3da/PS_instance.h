@@ -1,8 +1,8 @@
 #pragma once
 
-#include "../xrcdb/ispatial.h"
-#include "isheduled.h"
-#include "irenderable.h"
+#include "../xrCDB/ISpatial.h"
+#include "ISheduled.h"
+#include "IRenderable.h"
 
 class ENGINE_API CPS_Instance : public ISpatial, public ISheduled, public IRenderable
 {

@@ -46,6 +46,9 @@ layout(set = 0, binding = 4) buffer Indirect    { uint indirect[]; };           
 layout(set = 0, binding = 5) buffer ComboCount  { uint comboCount[]; };           // per buffer-combo: # commands
 layout(set = 0, binding = 6) buffer Stats       { uint stats[]; };                // [0]=draws [1]=instances [2]=maxPages [3]=lodCulled [4]=arena cursor [5]=arena drops
 layout(set = 0, binding = 7) readonly buffer SlotDirty { uint slotDirty[]; };
+
+#include "vsm_dirty.glsl"   // touchesDirty
+
 layout(set = 0, binding = 8) readonly buffer Bases     { uint comboBase[]; };     // per-combo cmd-region base
 // Stage B page streaming (see world_cull.comp): bit0 drawable, bit1 leaf.
 layout(set = 0, binding = 9)  readonly buffer SBits { uint streamBits[]; };
@@ -56,6 +59,7 @@ layout(push_constant) uniform Push {
     uint  candCount;
     uint  arenaSlots;    // casterPages capacity (overflow guard)
     float errK;          // quality k: LOD error budget in level texels (r_vsm_cluster_lod)
+    uint diagnostics;
 } pc;
 
 void main()
@@ -78,6 +82,7 @@ void main()
     float R  = m.sphere.w;
 
     // Pass 1: COUNT the dirty allocated pages, per level, gated by the LOD cut.
+    uvec4 first = uvec4(0);
     uint cnt = 0u;
     bool lodDropped = false;
     for (int L = 0; L < VSM_LEVELS; ++L) {
@@ -86,42 +91,50 @@ void main()
         if ((m.selfError > errB && !sleaf) || m.parentError <= errB) { lodDropped = true; continue; }
 
         VSM_PAGE_RANGE(L, lp, R, lo, hi, p0, p1);
+        if (!touchesDirty(L, p0, p1)) continue;
         for (int py = p0.y; py <= p1.y; ++py)
         for (int px = p0.x; px <= p1.x; ++px) {
             uint slot = pageTable[vsmPageIndex(L, ivec2(px, py))];
             if (slot == VSM_UNMAPPED) continue;
             if (slotDirty[slot] == 0u) continue;   // cached this frame → keep its depth
+            if (cnt < 4u) first[cnt] = slot;
             ++cnt;
         }
     }
-    atomicMax(stats[2], cnt);
-    if (cnt == 0u) { if (lodDropped) atomicAdd(stats[3], 1u); return; }
+    bool diag = pc.diagnostics != 0u;
+    if (diag) atomicMax(stats[2], cnt);
+    if (cnt == 0u) { if (diag && lodDropped) atomicAdd(stats[3], 1u); return; }
 
     // Reserve an exact contiguous arena run for this entry's page list.
     uint base = atomicAdd(stats[4], cnt);
     if (base >= pc.arenaSlots) { atomicAdd(stats[5], 1u); return; }
     uint inst = min(cnt, pc.arenaSlots - base);
 
-    // Pass 2: WRITE the same pages (identical tests — nothing raced between the
-    // passes: pageTable/slotDirty are read-only for this whole dispatch).
-    uint w = 0u;
-    for (int L = 0; L < VSM_LEVELS; ++L) {
-        float errB = vsm.level[L].z / float(VSM_VIRTUAL_RES) * pc.errK;
-        if ((m.selfError > errB && !sleaf) || m.parentError <= errB) continue;
+    // Most casters fit in four slots. Replay the range only on overflow.
+    if (cnt <= 4u) {
+        for (uint i = 0u; i < inst; ++i) casterPages[base+i] = first[i] | (m.flags & 0xffffe000u);
+    } else {
+        // Pass 2: WRITE the same pages (identical tests — nothing raced between the
+        // passes: pageTable/slotDirty are read-only for this whole dispatch).
+        uint w = 0u;
+        for (int L = 0; L < VSM_LEVELS; ++L) {
+            float errB = vsm.level[L].z / float(VSM_VIRTUAL_RES) * pc.errK;
+            if ((m.selfError > errB && !sleaf) || m.parentError <= errB) continue;
 
-        VSM_PAGE_RANGE(L, lp, R, lo, hi, p0, p1);
-        for (int py = p0.y; py <= p1.y; ++py)
-        for (int px = p0.x; px <= p1.x; ++px) {
-            uint slot = pageTable[vsmPageIndex(L, ivec2(px, py))];
-            if (slot == VSM_UNMAPPED) continue;
-            if (slotDirty[slot] == 0u) continue;
-            if (w < inst) casterPages[base + w] = slot;
-            ++w;
+            VSM_PAGE_RANGE(L, lp, R, lo, hi, p0, p1);
+            if (!touchesDirty(L, p0, p1)) continue;
+            for (int py = p0.y; py <= p1.y; ++py)
+            for (int px = p0.x; px <= p1.x; ++px) {
+                uint slot = pageTable[vsmPageIndex(L, ivec2(px, py))];
+                if (slot == VSM_UNMAPPED) continue;
+                if (slotDirty[slot] == 0u) continue;
+                if (w < inst) casterPages[base + w] = slot | (m.flags & 0xffffe000u);
+                ++w;
+            }
         }
-    }
 
-    atomicAdd(stats[1], inst);
-    atomicAdd(stats[0], 1u);
+    }
+    if (diag) { atomicAdd(stats[1], inst); atomicAdd(stats[0], 1u); }
 
     uint slotG = atomicAdd(comboCount[combo], 1u);
     uint cbase = (comboBase[combo] + slotG) * 5u;       // exact region: capacity == combo candidate count

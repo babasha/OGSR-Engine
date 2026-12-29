@@ -1,12 +1,12 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 
 #include "BreakableObject.h"
-#include "xrserver_objects_alife.h"
+#include "xrServer_Objects_ALife.h"
 #include "PHStaticGeomShell.h"
 #include "PhysicsShell.h"
 #include "Physics.h"
 #include "../xr_3da/xr_collide_form.h"
-#include "../xr_3da/NET_Server_Trash/net_utils.h"
+#include "../xr_3da/NET_Server_Trash/NET_utils.h"
 #include "clsid_game.h"
 #include "../Include/xrRender/Kinematics.h"
 
@@ -106,30 +106,6 @@ void CBreakableObject::DestroyUnbroken()
     xr_delete(m_pUnbrokenObject);
 }
 
-// void CBreakableObject::CreateBroken()
-//{
-// CPhysicsShell* shell=P_create_splited_Shell();
-// shell->preBuild_FromKinematics(smart_cast<IKinematics*>(Visual()));
-// shell->mXFORM.set(XFORM());
-// shell->set_PhysicsRefObject(this);
-////m_Shell->Build();
-// shell->setDensity(1000.f);
-// dMass m;
-// dMassSetBox(&m,m_Shell->getMass()/100.f,1.f,1.f,1.f);
-// shell->addEquelInertiaToEls(m);
-// shell->SmoothElementsInertia(0.3f);
-////shell->SetAirResistance(0.002f*skel_airr_lin_factor,
-////	0.3f*skel_airr_ang_factor);
-// ELEMENT_STORAGE& elements = pshell->Elements();
-// ELEMENT_I i=elements.begin(),e=elements.end();
-// for(;e!=i;i++)
-//{
-//	m_Shells.push_back(P_create_splited_Shell());
-//	m_Shells.back()->mXFORM.set(XFORM());
-//	m_Shells.back()->add_Element	(*i);
-//	m_Shells.back()->Build();
-// }
-
 //}
 void CBreakableObject::CreateBroken()
 {
@@ -184,13 +160,6 @@ void CBreakableObject::net_Destroy()
 void CBreakableObject::Split()
 {
     // for (u16 k=0; k<K->LL_BoneCount(); k++){
-
-    //		Fmatrix& M = K->LL_GetTransform(k);
-    //		Fmatrix R; R.setHPB(-0.1,-0.1,-0.1);
-    //		M.mulB		(R);
-    //		Fmatrix S;	S.scale(0.98f,0.98f,0.98f);
-    //		M.mulB		(S);
-    //}
 }
 
 void CBreakableObject::Break()
@@ -219,7 +188,6 @@ void CBreakableObject::SendDestroy()
         DestroyObject();
     //	NET_Packet		P;
     //	u_EventGen		(P,GE_DESTROY,ID());
-    //	Msg				("ge_destroy: [%d] - %s",ID(),*cName());
     //	if (Local())	u_EventSend			(P);
     bRemoved = true;
 }

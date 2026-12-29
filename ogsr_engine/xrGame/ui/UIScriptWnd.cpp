@@ -1,6 +1,6 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "UIScriptWnd.h"
-#include "../HudManager.h"
+#include "../HUDManager.h"
 #include "../object_broker.h"
 #include "../callback_info.h"
 

@@ -6,7 +6,7 @@
 //	Description : Server objects factory
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "object_factory.h"
 #include "clsid_game.h"
 

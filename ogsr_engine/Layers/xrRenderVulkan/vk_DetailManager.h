@@ -18,6 +18,8 @@
 // See `memory/vulkan_grass_port_plan.md` for the full plan.
 
 #pragma once
+#include <memory>
+#include "vk_render_view.h"
 #include "vk_core.h"
 #include "vk_buffer.h"
 #include "vk_Detail.h"
@@ -60,7 +62,12 @@ inline constexpr u32   MAX_GRASS_INTERACTORS = 4;
 // ============================================================================
 
 // Per-instance compacted by the gen compute, used as VB binding 1 in draw.
-// Channel layout: row0..2 = 3×4 transform, color = (sun, trail, objId, hemi).
+// Channel layout: row0..2 = 3×4 transform, color = (sun, giPacked, tuft coverage, hemi).
+// color.g carries the per-tuft DDGI field sample as rgb9e5 BITS (packed by
+// detail_generate.comp, fetched by detail.vert through an R32_UINT attribute
+// view of the same bytes — r_grass_gi_inst). It held the trail press-down
+// before that feature died; any future float use of .g is off the table while
+// the field rides here.
 struct DetailInstance
 {
     Fvector4 row0, row1, row2;
@@ -111,8 +118,7 @@ struct DetailGenPushConstants
 };
 static_assert(sizeof(DetailGenPushConstants) == 224, "Gen push must be 224 B");
 
-// Generator UBO (64 B) — params that don't fit in push. Mapped host-visible
-// and rewritten each frame (or on level load if unchanging).
+// Generator UBO (64 B), updated on the graphics queue.
 struct DetailGenUBO
 {
     float hmOriginX, hmOriginZ;
@@ -129,25 +135,27 @@ struct DetailGenUBO
 };
 static_assert(sizeof(DetailGenUBO) == 64, "Gen UBO must be 64 B");
 
-// Graphics push (224 B) — SSFX wind / lighting / interactors.
+// Graphics push (144 B) — SSFX wind / lighting. Layout mirror of
+// shaders/detail_gfx_push.glsl — ONE header per side, keep them in step.
+// (vHemiColor used to close this struct: filled and linearised every frame,
+// read by no shader — the grass hemi side is lit through the sky SH + ambient
+// UBO terms, not a pushed colour. Deleted 26-08.)
 struct DetailGfxPushConstants
 {
     Fmatrix  mViewProj;                            // 64
-    Fvector4 wind_params;                          // 16  (wind_direction, wind_velocity, treeAmplitude, _)
+    Fvector4 wind_params;                          // 16  (wind_direction, wind_velocity, per-type grass AO, per-type wind scale)
     Fvector4 wsetup_grass;                         // 16  SSFX (animspeed, turbulence, push, wave)
     Fvector4 wind_anim;                            // 16  Environment.wind_anim (xyz drift) + w = minWindSpeed
-    Fvector4 vConsts;                              // 16  (1, 1, sun.y, ambient_floor)
-    Fvector4 vInteractors[MAX_GRASS_INTERACTORS];  // 64  xyz=pos, w=radius (0=unused)
-    Fvector4 vSunColor;                            // 16  env sun colour (rgb); w unused
-    Fvector4 vHemiColor;                           // 16  env hemi colour (rgb); w unused
+    Fvector4 vConsts;                              // 16  (r_grass_aref, r_grass_asharp, 0, 0) — zw spare
+    Fvector4 vSunColor;                            // 16  env sun colour (rgb), pre-boosted; w unused
 };
-static_assert(sizeof(DetailGfxPushConstants) == 224, "Gfx push must be 224 B");
+static_assert(sizeof(DetailGfxPushConstants) == 144, "Gfx push must be 144 B");
 
 // Grass motion-vector push (VS-only) — pairs with detail_motion.vert. Projects the
 // cur AND prev wind-displaced pose so blades swaying in the wind carry their TRUE
 // screen motion; the fullscreen MV pass only reconstructs camera reprojection from
 // depth and misses the sway. wind_params.w = per-type wind scale (patched per draw,
-// shared by cur+prev since DO_NO_WAVING is frame-stable). 208 B.
+// shared by cur+prev since DO_NO_WAVING is frame-stable). 224 B.
 struct DetailMotionPushConstants
 {
     Fmatrix  curVP;             // 0    this frame's view-proj, UNJITTERED (jitter-free MV)
@@ -157,7 +165,7 @@ struct DetailMotionPushConstants
     Fvector4 wind_anim;         // 160  cur drift (Environment.wind_anim) + w = minWindSpeed
     Fvector4 wind_params_prev;  // 176  previous frame's wind params
     Fvector4 wind_anim_prev;    // 192  previous frame's drift
-    Fvector4 jitter;            // 208  xy = this frame's sub-pixel jitter (D3D-NDC), re-applied to gl_Position
+    Fvector4 jitter;            // 208  xy = raster jitter (D3D-NDC), zw = grass cutoff and mip compensation
 };
 static_assert(sizeof(DetailMotionPushConstants) == 224, "Grass MV push must be 224 B");
 
@@ -180,6 +188,7 @@ static_assert(sizeof(HZBBuildPush) == 32, "HZB build push must be 32 B");
 class CDetailManager
 {
 public:
+    void RequestSunGrass();
     struct SSwingValue
     {
         float rot1 = 0.0f, rot2 = 0.0f;
@@ -233,6 +242,7 @@ private:
     DetailGfxPushConstants m_GfxConstants{};
     struct FrameState
     {
+        DetailGenUBO gen{};
         int  slotMinSX     = 0;
         int  slotMinSZ     = 0;
         int  slotCountX    = 0;
@@ -261,6 +271,7 @@ private:
     float           m_HMWorldSizeZ     = 0.0f;
 
     // Packed slot payload — size_x * size_z * 32 B.
+    VK::CVulkanBuffer* m_CoverageSSBO  = nullptr;
     VK::CVulkanBuffer* m_SlotDataSSBO  = nullptr;
     u32                m_TotalSlots    = 0;
 
@@ -274,7 +285,7 @@ private:
     VK::CVulkanBuffer* m_VisibleSSBO   = nullptr;     // m_OutputCapacity × 64 B (auto-grows)
     VK::CVulkanBuffer* m_IndirectCmdBuf= nullptr;     // 64 × 20 B
     VK::CVulkanBuffer* m_AtomicCounters= nullptr;     // 132 × 4 B ([64..127] = per-type overflow-drop counters)
-    VK::CVulkanBuffer* m_GenUBO        = nullptr;     // 64 B host-visible
+    VK::CVulkanBuffer* m_GenUBO        = nullptr;     // 64 B, updated by transfer
     // Live output capacity (instances). Starts at GPU_OUTPUT_CAPACITY; Render
     // grows m_VisibleSSBO when the gen reports section overflow (grass holes).
     u32                m_OutputCapacity  = GPU_OUTPUT_CAPACITY;
@@ -294,6 +305,24 @@ private:
 
     // Compute (generator) pipeline.
     VkPipeline             m_GenPipeline      = VK_NULL_HANDLE;
+    VkPipeline             m_GenPipelineLean  = VK_NULL_HANDLE;   // nfs34 Switch: slot pre-cull, no GI, aggregated append
+    VkPipeline             m_GenPipelineLean2 = VK_NULL_HANDLE;   // nfs38 Switch: lean without local memory / HZB code
+    // nfs40 Switch: R1-style tuft cache -- bake the slots entering the window once, cull the cached tufts per frame.
+    VkPipeline             m_CacheBakePipeline   = VK_NULL_HANDLE;
+    VkPipeline             m_CacheCullPipeline   = VK_NULL_HANDLE;
+    VkPipelineLayout       m_CachePipelineLayout = VK_NULL_HANDLE;   // { gen set 0, EnvLight, cache set 2 }
+    VkDescriptorSetLayout  m_CacheDescLayout     = VK_NULL_HANDLE;
+    VkDescriptorPool       m_CacheDescPool       = VK_NULL_HANDLE;
+    VkDescriptorSet        m_CacheDescSet        = VK_NULL_HANDLE;
+    VK::CVulkanBuffer*     m_CacheEntries  = nullptr;   // W*W*posPerSlot x 32 B
+    VK::CVulkanBuffer*     m_CacheHeaders  = nullptr;   // W*W x 16 B
+    VK::CVulkanBuffer*     m_CacheBakeList = nullptr;   // kCacheRing x W*W x 16 B, host-visible
+    u32*                   m_CacheBakePtr  = nullptr;
+    u32                    m_CacheW = 0, m_CachePPS = 0, m_CacheRing = 0;
+    xr_vector<s32>         m_CacheCellCoord;            // per cell: the (sx, sz) baked there
+    bool CacheEnsure(u32 W, u32 pps);
+    void CacheDestroy();
+    VkPipeline             m_CountersPipeline = VK_NULL_HANDLE;   // nfs35 Switch: counter reset / publish without transfers
     VkPipelineLayout       m_GenPipelineLayout= VK_NULL_HANDLE;
     VkDescriptorSetLayout  m_GenDescLayout    = VK_NULL_HANDLE;
     VkDescriptorPool       m_GenDescPool      = VK_NULL_HANDLE;
@@ -323,9 +352,10 @@ private:
     u32             m_HZBWidth        = 0;                // mip0 dims
     u32             m_HZBHeight       = 0;
     u32             m_HZBMipCount     = 0;
+    u32             m_HZBDepthGeneration = 0;
     VkExtent2D      m_HZBDepthExtent  = { 0, 0 };         // depth extent HZB was sized for (resize detect)
     bool            m_bHZBLayoutInit  = false;            // HZB transitioned UNDEFINED→GENERAL once
-    u32             m_HZBBuiltFrame   = 0xFFFFFFFFu;      // Device.dwFrame the pyramid was last built (build-once-per-frame guard)
+    u32             m_HZBBuiltFrame   = 0xFFFFFFFFu;      // RV().frameIndex the pyramid was last built (build-once-per-frame guard)
     u32             m_HZBGeneration   = 0;                // ++ on every (re)creation — descriptor-cache key (handles can be recycled)
 
     // HZB build compute pipeline. One descriptor set per mip pass.
@@ -335,8 +365,24 @@ private:
     VkDescriptorPool       m_HZBDescPool       = VK_NULL_HANDLE;
     xr_vector<VkDescriptorSet> m_HZBDescSets;
 
-    // Graphics (forward draw) pipeline.
+    // Graphics (forward draw) pipeline. Two FS twins over the same layout /
+    // vertex input / VS: m_GfxPipeline = per-pixel probe walk (detail.frag.spv),
+    // m_GfxPipelineInst = per-tuft field from the instance record
+    // (detail_giinst.frag.spv, r_grass_gi_inst 1 — the default). Both built at
+    // load; the draw picks by cvar, so the A/B flips live over identical
+    // resources (no recreation — the parked-SH lesson).
     VkPipeline             m_GfxPipeline       = VK_NULL_HANDLE;
+    VkPipeline             m_GfxPipelineInst   = VK_NULL_HANDLE;
+    VkPipeline             m_GfxPipelineR1     = VK_NULL_HANDLE;   // nfs22 r_grass_r1 1: R1 grass FS (detail_r1.frag)
+    VkPipeline             m_GfxPipelineR1V    = VK_NULL_HANDLE;   // nfs32 r_grass_r1 2: light/fade/fog per vertex (detail_r1v)
+    // r_grass_prepass: depth-only twin (detail_depth.frag, colour masked) and the two
+    // lit pipelines with depth test but NO write, so early-Z survives the cutout discard.
+    VkPipeline             m_GfxPipelineDepth  = VK_NULL_HANDLE;
+    VkPipeline             m_GfxPipelineTagged = VK_NULL_HANDLE;   // the same into depth + normal G-buffer
+    VkPipeline             m_GfxPipelineNoZW   = VK_NULL_HANDLE;
+    VkPipeline             m_GfxPipelineInstNoZW = VK_NULL_HANDLE;
+    VkPipeline             m_GfxPipelineDebug = VK_NULL_HANDLE;   // r_grass_debug views, built on first use
+    VkShaderModule         m_DebugVS = VK_NULL_HANDLE, m_DebugFS = VK_NULL_HANDLE;
     VkPipelineLayout       m_GfxPipelineLayout = VK_NULL_HANDLE;
     VkDescriptorSetLayout  m_GfxDescLayout     = VK_NULL_HANDLE;
     VkDescriptorPool       m_GfxDescPool       = VK_NULL_HANDLE;
@@ -374,6 +420,16 @@ public:
     void Load();          // open level.details, bake heightmap, upload SSBOs
     void Unload();
     bool IsLoaded() const { return m_bCreated; }
+    void GenerateEarly(VK::FrameContext& ctx);   // nfs41: the generation half of Render, at the frame start
+    void RenderDraw(VK::FrameContext& ctx, u32 nObj, u32 sectionSize);   // nfs41: the draw half of Render
+    bool m_GenOnly = false;                      // nfs41: Render stops before the draw
+    // Lamp rays: lay the grass depth before the world is shaded, so a blade gets its
+    // own ray and casts on its neighbours. Render then only shades. False: not drawn.
+    bool DrawDepthEarly(VK::FrameContext& ctx, VkImage normalImage, VkImageView normalView);
+    u32  m_ColorFrame = 0xFFFFFFFFu;
+    u32  m_DepthEarlyFrame = 0xFFFFFFFFu;
+    u32  m_GenEarlyFrame = 0xFFFFFFFFu;          // nfs41: frame whose generation already ran
+    int  GenMode() const;                        // r_grass_gen, clamped to the pipelines that exist
 
     // ----- Session B render entry ------------------------------------------
     // PrepareFrame fills m_GfxConstants + m_Frame from camera/wind/density.
@@ -394,22 +450,56 @@ public:
     // (id0..3 = ID_Empty marker).
     DetailSlot& QueryDB(int sx, int sz);
 
+    // Immutable level resources shared with the RTAO density approximation.
+    const VK::CVulkanBuffer* GrassCoverage() const { return m_CoverageSSBO; }
+    VkImageView GroundView() const { return m_HeightmapView; }
+    VkSampler GroundSampler() const { return m_HeightmapSampler; }
+
     // ----- Hi-Z occlusion pyramid sharing (Phase A: WorldGPU::CullColor) -----
     // Pass_World builds the pyramid from THIS frame's PREPASS depth (before its
     // color pass) so the GPU-driven static color pass can occlusion-cull against
     // it. The build is frame-stamped (m_HZBBuiltFrame) → grass's own BuildHZB at
     // the top of Render() then no-ops, so the pyramid is built once per frame
     // regardless of which caller runs first. HZB lives in VK_IMAGE_LAYOUT_GENERAL.
-    void        BuildHZBForFrame(struct VK::FrameContext& ctx) { BuildHZB(ctx); }
+    // `force` re-reduces the pyramid even though it was already built this frame.
+    // Exactly one caller needs it: the two-phase prepass (r_hzb_prepass) builds
+    // once from the partial phase-1 depth to drive the late cull, then again from
+    // the finished depth so the LATER consumers of this frame's pyramid — the
+    // tree cull, grass gen, lod_cull — see the complete scene rather than a
+    // half-drawn one. Two reductions cost ~0.09 ms each (measured 13-08).
+    void        EnsureHZBExtent();
+    void        BuildHZBForFrame(struct VK::FrameContext& ctx, bool force = false)
+    {
+        if (force) m_HZBBuiltFrame = 0xFFFFFFFFu;
+        BuildHZB(ctx);
+    }
     bool        HZBReady()   const { return m_HZBImage != VK_NULL_HANDLE && m_HZBView != VK_NULL_HANDLE && m_HZBPipeline != VK_NULL_HANDLE; }
     // "Was the pyramid actually built for THIS frame?" — HZBReady() only says the
     // resources exist. Consumers that run LATER in the frame (the tree cull) and
     // deliberately do NOT build it themselves must check this: sampling a pyramid
     // left over from the previous frame would occlusion-cull against a stale
     // camera. Pass_World builds it when r_hzb_cull + the GPU world set are on.
-    bool        HZBBuiltThisFrame() const { return m_HZBBuiltFrame == Device.dwFrame; }
+    bool        HZBBuiltThisFrame() const { return m_HZBBuiltFrame == RV().frameIndex; }
+    // "Does the pyramid still hold LAST frame's finished depth, at the size the
+    // camera is rendering now?" — the precondition for the two-phase prepass cull
+    // (r_hzb_prepass), which reads the pyramid BEFORE anything overwrites it.
+    // Three ways it can be false, all of them ordinary: the very first frame after
+    // a load (m_HZBBuiltFrame is still the 0xFFFFFFFF sentinel — checked
+    // explicitly, because sentinel+1 == 0 would read as "valid" on frame 0), a
+    // frame where nobody built it, and a resolution change (DLSS render-res flip
+    // or a window resize) where the stored pyramid describes a different screen.
+    // A false here is not an error: phase 1 simply runs with no occlusion test and
+    // comes out identical to the single-phase frustum cull.
+    // (defined next to BuildHZB — it compares against the live swapchain depth
+    // extent, and this header does not see vk_swapchain.h)
+    bool        HZBPrevUsable() const;
     VkImageView HZBView()    const { return m_HZBView; }
     VkSampler   HZBSampler() const { return m_HZBSampler; }
+    // Raw pyramid for the CPU readback (vk_hzb_readback.cpp): R32F, layout GENERAL, mip0 = depth/2, mip k = mip0 >> k.
+    VkImage     HZBImage()    const { return m_HZBImage; }
+    u32         HZBWidth()    const { return m_HZBWidth; }
+    u32         HZBHeight()   const { return m_HZBHeight; }
+    u32         HZBMipCount() const { return m_HZBMipCount; }
     // 1x1 white (depth 1.0 = "nothing occludes") stand-in. Consumers that keep a
     // permanently-declared HZB binding point it here when occlusion is off — a
     // combined-image-sampler left unbound is UB on dispatch even if the branch
@@ -436,15 +526,34 @@ private:
     void CreateGpuGenPipeline();
     void DestroyGpuGenPipeline();
     void CreateGfxPipeline();
+    VkPipeline DebugPipeline();
     void DestroyGfxPipeline();
+    struct SunGrass;
+    std::shared_ptr<SunGrass> m_sunGrass;
+    VkPipeline BindSunGrass(VkCommandBuffer cmd, bool writeDepth, bool rr);
     void CreateMotionPipeline();    // lazy grass MV overlay pipeline (detail_motion.*)
     void DestroyMotionPipeline();
     void LoadDetailTextures();
     void DestroyDetailTextures();
 
     void PrepareFrame(const VK::FrameContext& ctx);
+public:
+    // PREPARE snapshots both poses. Render reads its own frame slot, even
+    // when the game thread has already advanced the simulation.
+    void ExtractInteractors();
+    void CopyInteractors(float (&poses)[2][MAX_GRASS_INTERACTORS][4]);
+private:
+    struct ExtractedInteractors {
+        Fvector4 v[MAX_GRASS_INTERACTORS]{};
+        Fvector4 prev[MAX_GRASS_INTERACTORS]{};
+        u32 frame = 0xFFFFFFFFu;
+    };
+    RT::PerSlot<ExtractedInteractors> m_Interactors;
+    Fvector4 m_LastActors[MAX_GRASS_INTERACTORS]{}; // PREPARE thread only
+    u32 m_LastActorFrame = 0xFFFFFFFFu;
     void ExtractFrustumPlanes(const Fmatrix& vp, Fvector4 planes[6]) const;
     void UpdateGenDescriptors();   // rebinds when textures might rotate
+    xr_vector<std::pair<VkPipeline, VkPipeline>> m_FoliageRR;
 };
 
 }  // namespace VK

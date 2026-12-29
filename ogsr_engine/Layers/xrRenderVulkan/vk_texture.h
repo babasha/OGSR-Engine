@@ -8,12 +8,13 @@
 #pragma once
 #include "vk_core.h"
 
-// CRT (Render Target) is used as opaque pointer by CUserTextureRegistry.
-// Real definition lives in shared Layers/xrRender/SH_RT.h.
-class CRT;
-
 namespace VK
 {
+
+// TEXTURE AUDIT (r_tex_audit / vk_texaudit) — see vk_texture.cpp for what it counts
+// and why every block is read rather than sampled.
+namespace TexAudit { void Dump(); }
+
 
 // Streaming/residency class of a texture. Decides (a) VK_EXT_memory_priority so the
 // driver evicts the right things first under VRAM pressure, (b) whether the manual
@@ -97,7 +98,7 @@ public:
      * @param dataSize Размер данных в байтах (для compressed текстур)
      */
     void CreateFromData(const void* data, u32 width, u32 height, VkFormat format,
-                        VkDeviceSize dataSize = 0);
+                        VkDeviceSize dataSize = 0, u32 mipLevels = 1);   // mips follow each other in data
 
     /**
      * Загрузить текстуру из DDS файла
@@ -194,6 +195,25 @@ public:
     bool BuildStreamImageFromBlob(CVulkanTexture& out, u32 mipSkip,
                                   const void* blob, size_t blobSize) const;
 
+    // Two-phase variant for the streamer's IO thread (Switch: creating + binding one image costs ~0.6-2.5 ms in NVK
+    // ioctls, and up to 6 swaps a frame ran on the main thread). Phase 1, any thread: parse, repack and CREATE the
+    // image from a parameter snapshot -- never touches a live texture. Phase 2, the thread that owns the upload
+    // batch: FinishDeferredUpload() stages the copy, before the swap, exactly as the one-phase path does. `blob`
+    // must stay alive until phase 2. (std::string, not shared_str: its refcount is not atomic.)
+    struct StreamBuildParams
+    {
+        std::string   file;
+        TexStreamClass cls       = TexStreamClass::UI;
+        bool          swizzle    = true;
+        bool          alphaOnly  = false;
+        TexColorSpace colorSpace = TexColorSpace::Data;
+        float         priority   = 0.5f;
+    };
+    StreamBuildParams GetStreamBuildParams() const;
+    static bool PrebuildStreamImageFromBlob(CVulkanTexture& out, const StreamBuildParams& src, u32 mipSkip,
+                                            const void* blob, size_t blobSize);
+    void FinishDeferredUpload();
+
     // Source .dds path this texture was loaded from ("" for procedural/RT/video).
     const char* GetSourceFile() const { return m_SourceFile.c_str(); }
 
@@ -256,6 +276,13 @@ private:
     static u32 GetBlockSize(VkFormat format);
 
 private:
+    // PrebuildStreamImageFromBlob: the upload kept for FinishDeferredUpload (data points into the caller's blob or
+    // into m_DeferredOwned, a repacked copy this texture frees).
+    bool            m_DeferUpload   = false;
+    const void*     m_DeferredData  = nullptr;
+    VkDeviceSize    m_DeferredSize  = 0;
+    void*           m_DeferredOwned = nullptr;
+
     VkImage         m_Image       = VK_NULL_HANDLE;
     VmaAllocation   m_Allocation  = VK_NULL_HANDLE;
     VkImageView     m_ImageView   = VK_NULL_HANDLE;
@@ -291,51 +318,6 @@ private:
     TexColorSpace   m_LoadColorSpace = TexColorSpace::Data;  // colourspace used at load (for reload)
 };
 
-/**
- * User Texture Registry
- *
- * Регистрация динамических render targets как $user$ текстур.
- * Используется для 3D Fluid системы и других эффектов, которые создают
- * временные RT и хотят их сэмплировать в других шейдерах.
- *
- * Usage:
- *   g_UserTextureRegistry.Register("$user$Texture_velocity0", &m_RT_Velocity);
- *   CRT* rt = g_UserTextureRegistry.Get("$user$Texture_velocity0");
- */
-class CUserTextureRegistry
-{
-public:
-    /**
-     * Зарегистрировать RT как $user$ текстуру
-     * @param name Имя текстуры (должно начинаться с "$user$")
-     * @param rt Указатель на CRT
-     */
-    void Register(const char* name, CRT* rt);
-
-    /**
-     * Получить RT по имени
-     * @param name Имя текстуры
-     * @return Указатель на CRT или nullptr если не найдено
-     */
-    CRT* Get(const char* name);
-
-    /**
-     * Удалить регистрацию
-     * @param name Имя текстуры
-     */
-    void Unregister(const char* name);
-
-    /**
-     * Очистить все регистрации
-     */
-    void Clear();
-
-private:
-    xr_map<shared_str, CRT*> m_UserTextures;
-};
-
-// Глобальный instance
-extern CUserTextureRegistry g_UserTextureRegistry;
 // ============================================================================
 // Level texture prefetch.
 //

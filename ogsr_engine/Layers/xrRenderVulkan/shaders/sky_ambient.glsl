@@ -11,26 +11,14 @@
 #define SKY_AMBIENT_GLSL
 
 #include "sky_halfcube.glsl"
+// The SH9 closed form itself lives in sky_sh.glsl. The DDGI probe trace needs the
+// SAME sky evaluated from its OWN descriptor set, and a second copy of these five
+// constants is precisely how the two would drift apart without anyone noticing.
+#include "sky_sh.glsl"
 
-// Evaluate SH9 irradiance in direction n. Ramamoorthi & Hanrahan's closed form;
-// the c-constants already fold in the cosine-lobe convolution (A0/A1/A2), and the
-// final 1/pi turns irradiance E into the radiance that multiplies albedo.
-vec3 shIrradiance(vec3 n)
-{
-    const float c1 = 0.429043, c2 = 0.511664, c3 = 0.743125,
-                c4 = 0.886227, c5 = 0.247708;
-    float x = n.x, y = n.y, z = n.z;
-    vec3 E = c4 * skySH.c[0].rgb
-           + 2.0 * c2 * (skySH.c[3].rgb * x + skySH.c[1].rgb * y + skySH.c[2].rgb * z)
-           + c3 * skySH.c[6].rgb * (z * z)
-           - c5 * skySH.c[6].rgb
-           + 2.0 * c1 * (skySH.c[4].rgb * x * y + skySH.c[7].rgb * x * z + skySH.c[5].rgb * y * z)
-           + c1 * skySH.c[8].rgb * (x * x - y * y);
-    // A truncated SH can ring negative where the environment is very directional
-    // (a low sun against a dark sky is exactly that case) — clamp, or dusk prints
-    // black patches on slopes facing away from the glow.
-    return max(E * (1.0 / 3.14159265), vec3(0.0));
-}
+// shIrradianceC(n) — SH9 irradiance in direction n, from the env set's coefficient
+// buffer (binding 31). Called directly: a forwarding wrapper here would show up in
+// every consumer as a real extra OpFunctionCall (the SPIR-V gate says so).
 
 // The diffuse irradiance arriving at a surface with normal N, as a radiance to
 // multiply albedo by. The fill light that lights surfaces the sun never reaches —
@@ -52,10 +40,16 @@ vec3 shIrradiance(vec3 n)
 //
 // LAST RESORT — the raw weather cubes, remapped here. Only reached when vk_ibl
 // never came up at all.
+#define SH_U(i) L.sky_sh[i].rgb
+vec3 shIrradianceU(vec3 n) SH_IRRADIANCE_EVAL(n, SH_U)   // the UBO mirror (cbuf), valid when sh_params.w == 1
+
 vec3 skyAmbient(vec3 N)
 {
-    if (L.sh_params.x > 0.001)
-        return shIrradiance(N) * L.sh_params.x;
+    if (L.sh_params.x > 0.001) {
+        if (L.sh_params.w > 0.5)
+            return shIrradianceU(N) * L.sh_params.x;
+        return shIrradianceC(N) * L.sh_params.x;
+    }
 
     if (L.ibl_params.x > 0.004)
         return textureLod(uSkySpec, N, L.sh_params.z).rgb;

@@ -1,7 +1,7 @@
 #pragma once
 
-#include "weapon.h"
-#include "hudsound.h"
+#include "Weapon.h"
+#include "HudSound.h"
 #include "ai_sounds.h"
 
 class ENGINE_API CMotionDef;
@@ -87,6 +87,11 @@ public:
     virtual void Load(LPCSTR section);
     virtual CWeaponMagazined* cast_weapon_magazined() { return this; }
 
+    // A shot this copy did not fire: the server's creature pulled the trigger
+    // and GE_NPC_SHOT says where and which way. Presentation only -- see the
+    // implementation for why this is not OnShot().
+    void OnNetworkShot(const Fvector& P, const Fvector& D);
+
     virtual void SetDefaults();
     virtual void FireStart();
     virtual void FireEnd();
@@ -141,7 +146,11 @@ protected:
     //  [7/20/2005]
     //флаг того, что мы остановились после того как выстреляли
     //ровно столько патронов, сколько было задано в m_iQueueSize
-    bool m_bStopedAfterQueueFired;
+    // ⚠Was never initialised: an NPC's weapon came in with garbage (8, 39, 221 --
+    // 📏08-10-2026 Switch v231 [oh retry]), `!` on such a bool is still neither
+    // true nor false, so the planner's QueueWait1 matched no operator and the
+    // weapon planner ran its whole search for "no plan" (18-28 ms per NPC in a fight).
+    bool m_bStopedAfterQueueFired{};
     //флаг того, что хотя бы один выстрел мы должны сделать
     //(даже если очень быстро нажали на курок и вызвалось FireEnd)
     bool m_bFireSingleShot;
@@ -181,6 +190,18 @@ public:
 
     virtual void save(NET_Packet& output_packet);
     virtual void load(IReader& input_packet);
+
+    // dbg_wpn: print everything a reload depends on, from INSIDE the class.
+    //
+    // ⭐This exists because "the reload animation plays and nothing loads" has
+    // survived three wrong diagnoses, each of them a guess about which engine
+    // subsystem was to blame. A reload reads exactly six things, none of which
+    // any log prints today, and one of them is the whole answer: the round
+    // count, the size of the cartridge list behind it (they can disagree -- the
+    // count is on the wire, the list is not), the ammo type it is looking for,
+    // whether the inventory hands back a box for that type, how full the box
+    // is, and whether the state machine ever reached eReload at all.
+    void DbgDump() const;
 
 protected:
     virtual bool AllowFireWhileWorking() { return false; }

@@ -4,14 +4,16 @@
 
 #pragma once
 
-#include "..\xr_3da\xr_object.h"
+#include "game_object_space.h"
+
+#include "../xr_3da/xr_object.h"
 #include "xrServer_Space.h"
 #include "alife_space.h"
 #include "UsableScriptObject.h"
 #include "script_binder.h"
 #include "Hit.h"
 #include "script_callback_ex.h"
-#include "..\xr_3da\feel_touch.h"
+#include "../xr_3da/Feel_Touch.h"
 
 class CPhysicsShell;
 class CSE_Abstract;
@@ -40,11 +42,6 @@ class CSpaceRestrictor;
 class CAttachableItem;
 class animation_movement_controller;
 class CBlend;
-namespace GameObject
-{
-enum ECallbackType;
-};
-
 template <typename _return_type>
 class CScriptCallbackEx;
 
@@ -120,6 +117,19 @@ public:
     virtual void net_Relcase(CObject* O);
     virtual void UpdateCL();
     virtual void OnChangeVisual();
+
+    // ⭐The server re-dressed this object (GE_NPC_VISUAL). Swapping the model
+    // is the easy half; everything a class caches FROM that model -- animation
+    // sets, bone ids, IK, per-bone armour -- has to be rebuilt, and only the
+    // class knows what it kept. The base does the swap and nothing else, which
+    // is right for anything that is only drawn.
+    virtual void OnServerVisualChange(shared_str visual);
+
+    // ⭐The server brought this body back (GE_REVIVE). Death is three layers --
+    // condition, entity death time, physics -- and only a class that knows it
+    // has them can undo them. The base does nothing, which is right for objects
+    // that cannot die. `health_fraction` is a share of maximum health.
+    virtual void OnServerRevive(float health_fraction) {}
     // object serialization
     virtual void net_Save(NET_Packet& net_packet);
     virtual void net_Load(IReader& ireader);
@@ -137,6 +147,36 @@ public:
 
     virtual void ForceTransform(const Fmatrix& m) override {}
     virtual void ForceTransformAndDirection(const Fmatrix& m) override { ForceTransform(m); }
+    // Continuous network-puppet motion (20 Hz snapshots + per-frame interp).
+    // ForceTransform is a TELEPORT: its set_movement_position runs
+    // CollisionCorrectObjPos -> CPHActivationShape::Activate -> a ph_world->Step()
+    // settle loop. Per puppet per frame that stepped the whole physics world
+    // thousands of times per second and froze the thin client at 0 fps
+    // (23-07). This path warps the capsule directly instead; the authoritative
+    // side already resolved collisions.
+    virtual void net_MoveTo(const Fmatrix& m) { ForceTransform(m); }
+
+    // Continuous SERVER-authored motion: where an authoritative server says
+    // this object is, asserted every server tick.
+    //
+    // ⚠Distinct from net_MoveTo, and the distinction cost a night to find. A
+    // client puppet is not simulated locally, so writing its transform IS
+    // moving it. A creature the server drives is simulated locally as well,
+    // and for those the transform is not where the position lives -- it is a
+    // copy the creature's own update rewrites every frame from its own idea of
+    // where it is. Assert only the transform and roughly two thirds of every
+    // step is quietly undone before the next tick: a puppet ordered to walk at
+    // 1.6 m/s walks at 0.5, and every counter on the server says 1.6.
+    //
+    // Overriders must put the position wherever their own update treats as
+    // authoritative, not merely into XFORM.
+    virtual void net_ServerDriveTo(const Fvector& pos, float yaw)
+    {
+        Fmatrix F;
+        F.rotateY(yaw);
+        F.c = pos;
+        net_MoveTo(F);
+    }
 
     virtual void renderable_Render(u32 context_id, IRenderable* root) override;
     virtual void OnEvent(NET_Packet& P, u16 type);
@@ -173,9 +213,6 @@ public:
     void SetUseAI_Locations(bool _use);
     BOOL TestServerFlag(u32 Flag) const;
     virtual bool can_validate_position_on_spawn() { return true; }
-#ifdef DEBUG
-    virtual void OnRender();
-#endif
 
     void init();
     virtual void reinit();

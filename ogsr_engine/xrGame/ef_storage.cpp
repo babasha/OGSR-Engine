@@ -6,7 +6,7 @@
 //	Description : Evaluation functions storage class
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "ef_storage.h"
 #include "ef_primary.h"
 #include "ef_pattern.h"
@@ -81,14 +81,3 @@ CEF_Storage::~CEF_Storage()
         xr_delete(m_fpaBaseFunctions[i]);
 }
 
-//CBaseFunction* CEF_Storage::function(LPCSTR function) const
-//{
-//    for (int i = 0; i < AI_MAX_EVALUATION_FUNCTION_COUNT; ++i)
-//    {
-//        if (!m_fpaBaseFunctions[i])
-//            continue;
-//        if (!xr_strcmp(function, m_fpaBaseFunctions[i]->Name()))
-//            return (m_fpaBaseFunctions[i]);
-//    }
-//    return (0);
-//}

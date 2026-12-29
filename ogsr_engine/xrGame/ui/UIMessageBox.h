@@ -34,9 +34,9 @@ public:
     virtual LPCSTR GetText();
     LPCSTR GetHost();
     LPCSTR GetPassword();
-    LPCSTR GetUserPassword();
-    void SetUserPasswordMode(bool);
     void SetPasswordMode(bool);
+
+    E_MESSAGEBOX_STYLE GetStyle() const { return m_eMessageBoxStyle; }
 
     virtual bool OnMouse(float x, float y, EUIMessages mouse_action);
     virtual void SendMessage(CUIWindow* pWnd, s16 msg, void* pData);

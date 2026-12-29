@@ -6,10 +6,10 @@
 //	Description : Space restrictor
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "space_restrictor.h"
 #include "xrServer_Objects_ALife.h"
-#include "level.h"
+#include "Level.h"
 #include "space_restriction_manager.h"
 #include "restriction_space.h"
 #include "ai_space.h"
@@ -17,10 +17,7 @@
 #include "game_object_space.h"
 #include "script_game_object.h"
 #include "entity_alive.h"
-
-#ifdef DEBUG
-#include "debug_renderer.h"
-#endif
+#include "xrMessages.h" // GE_ZONE_RESHAPE
 
 CSpaceRestrictor::~CSpaceRestrictor() {}
 
@@ -133,6 +130,59 @@ void CSpaceRestrictor::spatial_move()
 {
     inherited::spatial_move();
     actual(false);
+}
+
+void CSpaceRestrictor::Reshape(float radius)
+{
+    // The same plain cast the rest of this file uses, guarded by the form's own
+    // type tag rather than by a dynamic cast.
+    CCF_Shape* shape = (collidable.model && collidable.model->Type() == cftShape) ? (CCF_Shape*)collidable.model : nullptr;
+    if (!shape)
+    {
+        // Every restrictor builds one in net_Spawn, so this is "somebody
+        // changed how restrictors are made", not a reachable state. Said out
+        // loud rather than asserted: an anomaly that ignores a resize is a
+        // nuisance, a server that dies over one is not.
+        Msg("!! [%s]: %s has no shape collision form -- cannot resize it", __FUNCTION__, cName().c_str());
+        return;
+    }
+
+    clamp(radius, 0.1f, 500.f);
+
+    Fsphere S;
+    S.P.set(0.f, 0.f, 0.f); // local space: the restrictor's own origin
+    S.R = radius;
+
+    const float was = Radius();
+
+    shape->Shapes().clear();
+    shape->add_sphere(S);
+    shape->ComputeBounds();
+
+    // Re-derive everything that was computed from the old form: the spatial
+    // record the world queries this object through, and the plane/sphere caches
+    // prepare() builds. spatial_move() does both -- see the override above.
+    spatial_move();
+
+    // ⭐Said out loud on the RECEIVING end, permanently. This is an operator
+    // action, one line per human decision, so it costs nothing -- and it is the
+    // only thing that can distinguish "the client never got the event" from
+    // "the client got it and the anomaly still looks the same size", which are
+    // two entirely different bugs that present identically to somebody standing
+    // in the world.
+    Msg("~ [zone] %s (id %u) resized %.1fm -> %.1fm by the server", cName().c_str(), ID(), was, radius);
+}
+
+void CSpaceRestrictor::OnEvent(NET_Packet& P, u16 type)
+{
+    if (type == GE_ZONE_RESHAPE)
+    {
+        float radius = 0.f;
+        P.r_float(radius);
+        Reshape(radius);
+    }
+
+    inherited::OnEvent(P, type);
 }
 
 void CSpaceRestrictor::prepare()
@@ -342,8 +392,8 @@ float CSpaceRestrictor::distance_to(Fvector& P)
     return min_dist;
 }
 
-#include "hudmanager.h"
-#include "Debug_Renderer.h"
+#include "HUDManager.h"
+#include "debug_renderer.h"
 
 void CSpaceRestrictor::OnRender()
 {
@@ -357,9 +407,9 @@ void CSpaceRestrictor::OnRender()
     u32 Color = 0;
     CCustomZone* custom_zone = smart_cast<CCustomZone*>(this);
     if (custom_zone && custom_zone->IsEnabled())
-        Color = D3DCOLOR_XRGB(0, 255, 255);
+        Color = color_xrgb(0, 255, 255);
     else
-        Color = D3DCOLOR_XRGB(255, 0, 0);
+        Color = color_xrgb(255, 0, 0);
 
     for (l_pShape = l_shapes.begin(); l_shapes.end() != l_pShape; ++l_pShape)
     {

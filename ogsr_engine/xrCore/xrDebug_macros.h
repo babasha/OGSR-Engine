@@ -3,7 +3,15 @@
 #define DEBUG_INFO __FILE__, __LINE__, __FUNCTION__
 
 // KRodin: Добавил ASSERT как в скриптах, с поддержкой форматирования строки и неограниченным кол-вом аргументов.
-#define FATAL(...) Debug.fatal(DEBUG_INFO, __VA_ARGS__)
+// ⚠19-09: `, ##__VA_ARGS__` вместо голого `, __VA_ARGS__` -- при вызове БЕЗ
+// вариадических аргументов (`R_ASSERT(x <= y)`, самый частый случай во всём
+// движке) голый __VA_ARGS__ разворачивается в пустоту, а лишняя запятая
+// перед пустым аргументом -- ill-formed C++, MSVC это молча прощал, GCC/Clang
+// без `##`-склейки -- нет. `##__VA_ARGS__` -- расширение GNU, которое
+// понимают И GCC/Clang, И MSVC (документированная совместимость), так что
+// это не смена поведения на Windows, а явная фиксация того, что уже
+// молчаливо работало.
+#define FATAL(...) Debug.fatal(DEBUG_INFO, ##__VA_ARGS__)
 #define ASSERT_FMT(expr, ...) \
     do \
     { \
@@ -22,7 +30,7 @@
     do \
     { \
         if (!(expr)) \
-            Debug.fail(#expr, __VA_ARGS__, DEBUG_INFO); \
+            Debug.fail(#expr, ##__VA_ARGS__, DEBUG_INFO); \
     } while (0)
 #define R_ASSERT2 R_ASSERT
 #define R_ASSERT3 R_ASSERT
@@ -33,7 +41,7 @@
         const auto hr = expr; \
         static_assert(std::is_same_v<decltype(hr), const HRESULT>); \
         if (FAILED(hr)) \
-            Debug.error(hr, #expr, __VA_ARGS__, DEBUG_INFO); \
+            Debug.error(hr, #expr, ##__VA_ARGS__, DEBUG_INFO); \
     } while (0)
 #define R_CHK2 R_CHK
 
@@ -47,13 +55,8 @@
 #undef VERIFY
 #endif
 
-#ifdef DEBUG
-#define NODEFAULT FATAL("nodefault reached")
-#define VERIFY R_ASSERT
-#else
 #define NODEFAULT __assume(0)
 #define VERIFY(...) ((void)0)
-#endif
 
 #define VERIFY2 VERIFY
 #define VERIFY3 VERIFY

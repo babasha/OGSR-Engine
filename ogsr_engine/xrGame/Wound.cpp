@@ -2,9 +2,9 @@
 //
 //////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
-#include "wound.h"
-#include "../xr_3da/NET_Server_Trash/net_utils.h"
+#include "StdAfx.h"
+#include "Wound.h"
+#include "../xr_3da/NET_Server_Trash/NET_utils.h"
 #include "../xr_3da/bone.h"
 
 CWound::CWound(u16 bone_num)

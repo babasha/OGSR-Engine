@@ -51,7 +51,6 @@ public:
 
     xr_set<CPS_Instance*> ps_active, ps_destroy;
     xr_vector<CPS_Instance*> ps_needtoplay;
-    xr_vector<CPS_Instance*> ps_needtocreate;
 
     enum GrassBenders_Anim : s8
     {
@@ -82,6 +81,8 @@ public:
     void destroy_particles(const bool& all_particles);
 
     virtual void PreStart(LPCSTR op);
+    // The game's load screen, unless one is up already (CApplication::LoadScreenEarly raises it before a teardown).
+    virtual void CreateLoadingScreen() {}
     virtual void Start(LPCSTR op);
     virtual void Disconnect();
 
@@ -124,8 +125,6 @@ public:
 
 private:
     CEnvironment* pEnvironment{};
-
-    void ProcessParticlesCreate();
 };
 
 class IMainMenu

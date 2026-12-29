@@ -91,6 +91,10 @@ protected: //чтоб нельзя было вызвать на прямую
     u32 m_dwMotionEndTm;
     u32 m_startedMotionState;
 
+    // ⭐When the animation a state is waiting for does not exist, the state has
+    // to end anyway. See CHudItem::PlayHUDMotion -- 0 means nothing pending.
+    u32 m_dwUntimedStateEndTm{};
+
     bool m_bStopAtEndAnimIsRunning{};
     bool SprintType{};
     bool BobbingEnable{};
@@ -117,6 +121,11 @@ public:
     virtual bool IsShowing() const { return GetState() == eShowing; }
     //посылка сообщения на сервер о смене состояния оружия
     virtual void SwitchState(u32 S);
+
+    // True when this process is the HOST and this item is carried by a body a
+    // network client is driving -- in which case that client owns the item's
+    // state and this copy must stay silent. See the long note in HudItem.cpp.
+    bool host_shadow_of_a_driven_body() const;
     //прием сообщения с сервера и его обработка
     virtual void OnStateSwitch(u32 S, u32 oldState);
     virtual void OnEvent(NET_Packet& P, u16 type);
@@ -168,6 +177,8 @@ public:
 
     bool AnimationExist(const char* M) const;
     void StopCurrentAnimWithoutCallback();
+    bool NpcTimedByHud() const;
+    bool NpcHudPending() const;
 
     attachable_hud_item* HudItemData() const;
     bool used_cop_fire_point() const;

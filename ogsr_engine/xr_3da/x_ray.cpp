@@ -5,20 +5,28 @@
 //	Oles		- Oles Shishkovtsov
 //	AlexMX		- Alexander Maksimchuk
 //-----------------------------------------------------------------------------
+#ifdef __SWITCH__
+#include <unistd.h>
+#endif
 #include "stdafx.h"
-#include "igame_level.h"
-#include "igame_persistent.h"
+#include "IGame_Level.h"
+#include "IGame_Persistent.h"
 #include "xr_input.h"
-#include "xr_ioconsole.h"
+#include "XR_IOConsole.h"
 #include "x_ray.h"
 #include "std_classes.h"
 #include "LightAnimLibrary.h"
-#include "../xrcdb/ispatial.h"
+#include "../xrCDB/ISpatial.h"
 #include "ILoadingScreen.h"
 #include "DiscordRPC.hpp"
 #include "Render.h"
 #include "splash.h"
+#include "xr_update.h"
+#include "../xrOnlineNet/NET_GNS_Transport.h" // -ticket
 #include "../../3rd_party/Src/mimalloc/mimalloc/include/mimalloc.h" // -mi_guard (guarded heap sampling)
+#ifdef __SWITCH__
+extern "C" void xr_nx_exit_process(void); // nx/xr_nx_pad.c: ends the whole process (all threads)
+#endif
 
 #define CORE_FEATURE_SET(feature, section) Core.Features.set(xrCore::Feature::feature, READ_IF_EXISTS(pSettings, r_bool, section, #feature, false))
 
@@ -163,7 +171,8 @@ extern bool g_ed_embedded;
 
 // Embedded in a host UI (the SDK): input must be NON-exclusive, otherwise DirectInput
 // takes the mouse away from the host's own menus/panels and hides the cursor.
-void InitInput() { pInput = xr_new<CInput>(!g_ed_embedded); }
+extern bool BackgroundRun(); // device.cpp, XROS_BACKGROUND
+void InitInput() { pInput = xr_new<CInput>(!g_ed_embedded && !BackgroundRun()); }
 void destroyInput() { xr_delete(pInput); }
 
 void InitSound1() { CSound_manager_interface::_create(0); }
@@ -187,9 +196,15 @@ void destroyEngine()
     Engine.Destroy();
 }
 
+#ifdef __SWITCH__
+extern "C" void xr_nx_display_size(unsigned* w, unsigned* h);
+#endif
+
 void execUserScript()
 {
     Console->Execute("unbindall");
+    // Before user.ltx: remember the stock values of the Switch preset's levers, so a later `_preset High` restores them.
+    Console->Execute("_preset_defaults");
 
     if (FS.exist("$app_data_root$", Console->ConfigFile))
     {
@@ -203,6 +218,59 @@ void execUserScript()
 
         Console->ExecuteScript(default_full_name);
     }
+    // After user.ltx: if the saved preset's file changed since the profile applied it, apply it again over the saved values.
+    Console->Execute("_preset_sync");
+
+#ifdef __ANDROID__
+    // Bring-up: the phone starts on the console's preset (the safest known floor, Vulkan paths proven on a mobile GPU);
+    // -keep_preset in args.txt keeps whatever user.ltx says instead. A phone preset of its own comes after the first runs.
+    if (!strstr(Core.Params, "-keep_preset"))
+        Console->Execute("_preset Switch");
+#endif
+#ifdef __SWITCH__
+    // ONE codebase: the console is the PC engine on its lowest preset. Everything quality-related (the old Potato floor
+    // plus what used to be hardcoded lists here: lean path, world colour pass off, bare scene, live sun cascades, R1 grass
+    // and crowns, NPC LOD/occlusion) lives in gamedata/config/rspec_vk_switch.ltx and is the same file a PC picks as
+    // `_preset Switch`. Applied on EVERY start, after user.ltx (a fresh console install has no user.ltx, and without it
+    // the default-quality targets used ~2.4 GB of the 3.1 GB pool, 30-09). Only the platform bits below stay in code.
+    Console->Execute("_preset Switch");
+    // -nx_cpu: print the per-phase CPU budget (cpu_budget 2) to the log, to see where a 35-40 ms frame / 150 ms hitch goes.
+    if (strstr(Core.Params, "-nx_cpu"))
+        Console->Execute("cpu_budget 2");
+    // -nx_ph100: physics at the PC's 100 Hz instead of the console's 50 (Physics.cpp fixed_step) -- A/B for the Kordon wrecks that
+    // go NaN after a save is loaded and blow the player through the ground (01-10).
+    if (strstr(Core.Params, "-nx_ph100"))
+        Console->Execute("ph_frequency 100");
+    // -nx_lean0: A/B against the preset's lean path (second rasterisations back: tree/NPC prepass, pre-skin pool, Hi-Z, sky).
+    if (strstr(Core.Params, "-nx_lean0"))
+    {
+        static const char* const kNxLean0[] = {"r_tree_prepass 1", "r_preskin 1", "r_tonemap_lean 0", "r_hzb_cull 1", "r_tree_hzb 1", "r_sky_proc 1"};
+        for (const char* c : kNxLean0)
+            Console->Execute(c);
+    }
+    // -nx_full: full static shading instead of the preset's R1 lighting (world_frag_body.glsl WORLD_FLAT).
+    if (strstr(Core.Params, "-nx_full"))
+        Console->Execute("r_world_flat 0");
+    // -nx_nopre: the A/B for "no depth prepass at all" (the colour passes write depth, R1 had none). v70 ran statics without
+    // the prepass's early-Z and they cost 5-20 ms instead of 1.4-4.7.
+    if (strstr(Core.Params, "-nx_nopre"))
+    {
+        Console->Execute("r_z_prepass 0");
+        Console->Execute("r_depth_prepass 0");
+        Console->Execute("r_hzb_cull 0");    // the pyramid is built from the prepass depth -- empty then
+    }
+    {
+        // Internal resolution 960x540 (scene targets at 540p, the tonemap upscales to the display). Handheld 720p -> 0.75,
+        // docked 1080p -> 0.5 (the knob's floor). The line "[VK] render extent ... set by r_render_scale" in the log proves it.
+        unsigned w = 0, h = 0;
+        xr_nx_display_size(&w, &h);
+        float sc = h ? 540.f / float(h) : 0.75f;
+        if (sc < 0.5f) sc = 0.5f;
+        string64 cmd;
+        xr_sprintf(cmd, "r_render_scale %.3f", sc);
+        Console->Execute(cmd);
+    }
+#endif
 }
 
 void Startup()
@@ -221,6 +289,44 @@ void Startup()
         LPCSTR pStartup = strstr(Core.Params, "-load ");
         if (pStartup)
             Console->Execute(pStartup + 1);
+    }
+    {
+        // The join ticket the launcher obtained from authd (online/accounts).
+        // Parsed BEFORE -connect below so it is in place by the time anything
+        // can start a connection.
+        //
+        // The ticket itself is never logged: it is a bearer credential for the
+        // length of its (short) lifetime, and engine logs get pasted into chat.
+        LPCSTR pTicket = strstr(Core.Params, "-ticket ");
+        if (pTicket)
+        {
+            string512 text{};
+            sscanf(pTicket + xr_strlen("-ticket "), "%[^ ]", text);
+            NET_GNS::SetJoinTicket(text);
+            Msg("* [auth] join ticket supplied (%d characters)", xr_strlen(text));
+        }
+    }
+    {
+        // dedicated command-line entry point for the "connect" console
+        // command (xr_ioc_cmd.cpp's CCC_Connect) -- "-start "/"-load " above
+        // are hardcoded to the "start"/"load" console commands specifically
+        // (Console->Execute gets the raw command-line text with only the
+        // leading '-' stripped, so "-start connect(...)" actually runs
+        // "start" with "connect(...)" as ITS argument, not the "connect"
+        // command). Lets a pure network client be launched non-interactively
+        // for scripted/automated testing, e.g. `-connect 127.0.0.1:28001`.
+        LPCSTR pConnect = strstr(Core.Params, "-connect ");
+        if (pConnect)
+        {
+            string256 target;
+            sscanf(pConnect + xr_strlen("-connect "), "%[^ ]", target);
+            string512 cmd;
+            // NB: needs a space between the command name and "(...)" --
+            // CConsole::ExecuteCommand's split_cmd() tokenizes on the first
+            // space, not '(', same convention as "start server(...)".
+            sprintf_s(cmd, "connect (%s)", target);
+            Console->Execute(cmd);
+        }
     }
 
     // Initialize APP
@@ -245,7 +351,28 @@ void Startup()
     // Main cycle
     Memory.mem_usage();
 
+#if defined(__SWITCH__) || defined(__ANDROID__)
+    // Horizon has no window messages: nothing ever calls OnWM_Activate, so b_is_Active stays FALSE and
+    // on_idle() skips ALL rendering and Sleep(1)s instead -- a live swapchain, ~850 loops/s, black screen
+    // (measured 30-09 with the main-thread sampler: message_loop -> on_idle -> Sleep).
+    // Android (SDL window, no WM_ACTIVATE either): the same black screen, 14-10 on the OnePlus 12.
+    Device.b_is_Active = TRUE;
+#endif
+
     Device.Run();
+
+#ifdef __SWITCH__
+    // Quit from the main menu: the message loop has ended. A full teardown never ran on this platform (worker threads, SDL,
+    // the audio shim) and may hang, which would leave the console frozen on a black screen instead of returning to the
+    // homebrew menu. Flush the log and leave the process directly.
+    Msg("[nx] quit requested -> leaving to the homebrew menu");
+    LogFlushNow();
+    fflush(stderr);
+    // ⚠⚠NOT _exit(0): under hbloader that returns to the loader with every engine thread still running, and the first
+    // one to wake executes unmapped code (crash report on every quit). svcExitProcess ends them all -- see
+    // xr_nx_exit_process in nx/xr_nx_pad.c.
+    xr_nx_exit_process();
+#endif
 
 	// Reshade
     if (use_reshade)
@@ -271,6 +398,8 @@ void Startup()
 
     destroyEngine();
 }
+
+#ifdef _MSC_VER
 
 constexpr auto dwStickyKeysStructSize = sizeof(STICKYKEYS);
 constexpr auto dwFilterKeysStructSize = sizeof(FILTERKEYS);
@@ -374,6 +503,17 @@ struct damn_keys_filter
     }
 };
 
+#else
+
+// Windows accessibility API (SPI_GET/SETSTICKYKEYS/FILTERKEYS/TOGGLEKEYS,
+// screensaver toggle) -- no single portable equivalent (desktop-environment
+// / compositor specific on Linux), and purely a fullscreen-session
+// nicety, not core functionality. Inert stand-in so the RAII instantiation
+// below still compiles.
+struct damn_keys_filter {};
+
+#endif // _MSC_VER
+
 int APIENTRY WinMain_impl(HINSTANCE hInstance, HINSTANCE hPrevInstance, char* lpCmdLine, int nCmdShow)
 {
     HANDLE hCheckPresenceMutex = INVALID_HANDLE_VALUE;
@@ -399,7 +539,13 @@ int APIENTRY WinMain_impl(HINSTANCE hInstance, HINSTANCE hPrevInstance, char* lp
         }
     }
 
+#ifdef __SWITCH__
+    XRNX_TRACE("WinMain_impl: Debug._initialize...");
+#endif
     Debug._initialize();
+#ifdef __SWITCH__
+    XRNX_TRACE("WinMain_impl: Debug ok, ShowSplash...");
+#endif
 
     // SetThreadAffinityMask		(GetCurrentThread(),1);
 
@@ -407,7 +553,8 @@ int APIENTRY WinMain_impl(HINSTANCE hInstance, HINSTANCE hPrevInstance, char* lp
 
     DisableProcessWindowsGhosting();
 
-    ShowSplash(hInstance);
+    if (!BackgroundRun())
+        ShowSplash(hInstance);
 
     LPCSTR fsgame_ltx_name = "-fsltx ";
     string_path fsgame = "";
@@ -417,28 +564,31 @@ int APIENTRY WinMain_impl(HINSTANCE hInstance, HINSTANCE hPrevInstance, char* lp
         sscanf(strstr(lpCmdLine, fsgame_ltx_name) + sz, "%[^ ] ", fsgame);
     }
 
+#ifdef __SWITCH__
+    XRNX_TRACE("WinMain_impl: splash ok, Core._initialize...");
+#endif
     Core._initialize("xray", NULL, TRUE, fsgame[0] ? fsgame : NULL);
+#ifdef __SWITCH__
+    XRNX_TRACE("WinMain_impl: Core._initialize returned");
+#endif
 
     // Heap-corruption hunt: mimalloc is built with MI_GUARDED (1/4000 allocations
     // get a trailing guard page — an overrun AVs at the corrupting WRITE, not at
     // some later allocation). -mi_guard N tightens sampling to 1/N (default 32).
+#ifndef __SWITCH__ // no mimalloc on Horizon (see xrCore/xrMemory.cpp)
     if (const char* mg = strstr(lpCmdLine, "-mi_guard"))
     {
         int rate = atoi(mg + sizeof("-mi_guard") - 1);
         if (rate <= 0)
             rate = 32;
         mi_option_set(mi_option_guarded_sample_rate, rate);
+        // ⚠The option is read when a thread's heap is made -- the main thread's already exists (Core._initialize
+        // allocates), so without this its rate stayed at the build's 1/4000 and the flag only reached later threads.
+        // MIMALLOC_GUARDED_SAMPLE_RATE in the environment covers every heap from the first allocation.
+        mi_heap_guarded_set_sample_rate(mi_heap_get_default(), size_t(rate), 0);
         Msg("* [mi_guard] guarded objects: 1/%d allocations get a guard page", rate);
     }
-
-    // Tiled-CDB soak harness (see xrCDB_stress.cpp) — runs headless and exits
-    if (strstr(lpCmdLine, "-cdb_stress"))
-    {
-        extern void run_cdb_tiled_stress(const char* cmd);
-        run_cdb_tiled_stress(lpCmdLine);
-        Core._destroy();
-        return 0;
-    }
+#endif
 
     InitSettings();
 
@@ -470,16 +620,354 @@ int APIENTRY WinMain_impl(HINSTANCE hInstance, HINSTANCE hPrevInstance, char* lp
     return 0;
 }
 
+// A build defining XR_ONLINE_SERVER supplies its own WinMain — it drives
+// Ed_Init/Ed_RenderFrame (below) instead of the full game
+// Startup()+menu+message loop, so it must be the exe's only entry point.
+#ifndef XR_ONLINE_SERVER
 int APIENTRY WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, char* lpCmdLine, int nCmdShow)
 {
     gModulesLoaded = true;
 
+    // A downloaded update is swapped in here, before anything opens a file of the game (xr_update.h). When the
+    // program itself was among the files, the old code must not go on: start the new one instead.
+    if (XrUpdate::ApplyPending())
+    {
+        XrUpdate::RequestRestart();
+        XrUpdate::OnExit();
+        return 0;
+    }
+
     WinMain_impl(hInstance, hPrevInstance, lpCmdLine, nCmdShow);
+
+    XrUpdate::OnExit(); // the menu's "restart to update": the engine is down, its files closed
 
     ExitFromWinMain = true;
 
     return 0;
 }
+
+#ifndef _WIN32
+// POSIX entry point: rebuild the Windows-style command line from argv (program name
+// included, like GetCommandLine()) so every strstr(Core.Params, "-foo ") parser keeps
+// working unchanged, then take the same path as WinMain.
+extern "C" void xr_nx_thread_selftest();
+extern "C" void xr_nx_prof_init();   // nx/xr_nx_prof.cpp
+extern "C" void xr_nx_start_sampler();
+extern "C" void xr_nx_start_core_probes();
+extern "C" void xr_nx_start_clock_watch();
+extern "C" void xr_nx_gpu_clock_boost();
+extern "C" void xr_nx_link_stderr_init();   // nx/xr_nx_link.c
+extern "C" void xr_nx_link_start();
+extern "C" void xr_nx_link_log_line(const char* line);
+extern "C" void xr_nx_stderr_flush();
+extern "C" int g_xr_nx_skip_glass;
+extern "C" int g_xr_nx_mme_count;
+extern "C" int g_xr_nx_present_mode;   // v118: nx_present.txt -> vk_swapchain.cpp ChoosePresentMode
+int g_xr_nx_present_mode = 0;
+extern "C" int g_xr_nx_swap_images;    // v119: nx_present.txt "img=N" -> vk_swapchain.cpp Create
+int g_xr_nx_swap_images = 0;
+extern "C" int g_xr_nx_tex_prebuild; // vk_texture_stream.cpp (nx_opts.txt)
+extern "C" int g_xr_nx_crop;     // nfs28 device.cpp: nx_crop.txt = display crop for the whole run
+extern "C" void nvkmd_switch_set_kick_entries(unsigned);
+#ifdef __ANDROID__
+// SDLActivity loads libmain.so and calls SDL_main: SDL_main.h renames the main() below to it (C linkage).
+#include <SDL2/SDL_main.h>
+#include <SDL2/SDL_hints.h>
+#include <SDL2/SDL_system.h>
+#include <android/log.h>
+static void xr_android_log_tap(const char* line) { __android_log_write(ANDROID_LOG_INFO, "ogsr", line); }
+// Bring-up: the process ending by itself (no signal, no tombstone) leaves no trace otherwise -- name the call chain.
+extern std::string BuildStackTrace(const char* header); // xrCore/stacktrace_collector.cpp
+static void xr_android_exit_trace(const char* how)
+{
+    const std::string st = BuildStackTrace("");
+    fprintf(stderr, "[ogsr/android] %s, call chain:\n%s\n", how, st.c_str());
+    __android_log_print(ANDROID_LOG_ERROR, "ogsr", "%s, call chain:\n%s", how, st.c_str());
+}
+#endif
+int main(int argc, char** argv)
+{
+#ifdef __ANDROID__
+    // SDL_main runs on SDLActivity's Java thread: ~1 MB of stack, against 4 MB on Windows (XR_3DA_Vulkan.vcxproj
+    // StackReserveSize) and 8 MB for a Linux main thread. The engine overflowed it silently (the overflow kills the
+    // process before any handler can run: no log, no tombstone). Run the whole engine on a thread of its own instead.
+    {
+        static thread_local bool s_onEngineThread = false;
+        if (!s_onEngineThread)
+        {
+            struct Args { int argc; char** argv; int rc; } a{argc, argv, 0};
+            pthread_attr_t attr;
+            pthread_attr_init(&attr);
+            pthread_attr_setstacksize(&attr, 16u << 20);
+            pthread_t th;
+            const int err = pthread_create(&th, &attr, [](void* p) -> void* {
+                Args* a = static_cast<Args*>(p);
+                s_onEngineThread = true;
+                pthread_setname_np(pthread_self(), "X-RAY main");
+                a->rc = main(a->argc, a->argv);
+                return nullptr;
+            }, &a);
+            pthread_attr_destroy(&attr);
+            if (err == 0)
+            {
+                pthread_join(th, nullptr);
+                return a.rc;
+            }
+            __android_log_print(ANDROID_LOG_ERROR, "ogsr", "pthread_create(16 MB) failed: %d, staying on SDLThread", err);
+        }
+    }
+    // fsgame.ltx, the data pack and the logs live in the app's external files folder
+    // (/sdcard/Android/data/<package>/files): adb push reaches it without root and the app needs no storage permission.
+    if (const char* dir = SDL_AndroidGetExternalStoragePath())
+        chdir(dir);
+    freopen("stderr.log", "w", stderr);
+    freopen("stdout.log", "w", stdout);
+    setvbuf(stderr, nullptr, _IONBF, 0); // a crash must not eat the last lines
+    setvbuf(stdout, nullptr, _IOLBF, 0);
+    g_xr_nx_log_tap = xr_android_log_tap; // every engine log line into logcat too (adb logcat -s ogsr)
+    {
+        char cwd[512] = {};
+        getcwd(cwd, sizeof(cwd));
+        fprintf(stderr, "[ogsr/android] main: cwd=%s, fsgame.ltx %s\n", cwd, access("fsgame.ltx", F_OK) == 0 ? "PRESENT" : "MISSING");
+        __android_log_print(ANDROID_LOG_INFO, "ogsr", "main: cwd=%s, fsgame.ltx %s", cwd, access("fsgame.ltx", F_OK) == 0 ? "PRESENT" : "MISSING");
+    }
+    // Touches are the on-screen controls' business, not a fake mouse.
+    SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
+    atexit([] { xr_android_exit_trace("exit()"); });
+    at_quick_exit([] { xr_android_exit_trace("quick_exit()"); });
+#endif
+#ifdef __SWITCH__
+    // hbmenu starts a NRO with argv[0] = "sdmc:/switch/<dir>/<name>.nro" and the working directory at the
+    // SD root. The engine finds fsgame.ltx, gamedata and its logs relative to the working directory, so go
+    // to the folder the NRO lives in (that is where the user puts their gamedata).
+    if (argc > 0 && argv && argv[0])
+    {
+        char dir[512];
+        strncpy(dir, argv[0], sizeof(dir) - 1);
+        dir[sizeof(dir) - 1] = 0;
+        if (char* slash = strrchr(dir, '/'))
+        {
+            *slash = 0;
+            if (dir[0])
+                chdir(dir);
+        }
+        XrUpdate::SetSelfPath(argv[0]); // the manifest's "@self": this NRO, whatever the player named it
+    }
+    // The swap of a downloaded update, HERE and not in WinMain: from the next block on this process runs threads (sampler,
+    // core probes, clock watch, debug link), and returning to hbloader with them alive -- the chain-load to the new NRO --
+    // crashed the console (13-10: swap done, then "the program was closed because of an error").
+    if (XrUpdate::ApplyPending())
+    {
+        XrUpdate::RequestRestart();
+        XrUpdate::OnExit();
+        return 0;
+    }
+
+    // A NRO has no console: without this, a FATAL before the engine's own log exists (missing fsgame.ltx,
+    // a failed allocation) leaves NO trace anywhere. Send stdout/stderr to a file next to the NRO and write a
+    // few facts about the run. (Crashes are separate: Atmosphere drops a report in /atmosphere/crash_reports.)
+    {
+        xr_nx_link_stderr_init();   // stderr.log + the debug link's ring (nx/xr_nx_link.c)
+        freopen("stdout.log", "w", stdout);
+        setvbuf(stderr, nullptr, _IONBF, 0); // a crash must not eat the last lines
+        setvbuf(stdout, nullptr, _IOLBF, 0);
+        char cwd[512] = {};
+        getcwd(cwd, sizeof(cwd));
+        fprintf(stderr, "[ogsr/switch] main: argc=%d argv0=%s cwd=%s\n", argc, (argc > 0 && argv && argv[0]) ? argv[0] : "(none)", cwd);
+        fprintf(stderr, "[ogsr/switch] fsgame.ltx %s in cwd\n", access("fsgame.ltx", F_OK) == 0 ? "PRESENT" : "MISSING");
+        if (void* probe = malloc(256u << 20))
+        {
+            fprintf(stderr, "[ogsr/switch] malloc(256 MB) ok\n");
+            free(probe);
+        }
+        else
+            fprintf(stderr, "[ogsr/switch] malloc(256 MB) FAILED -- launched in applet mode? hold R while starting the game\n");
+    }
+    {
+        xr_nx_prof_init();   // nfsmw-1: thread registry/placement first, then every later thread is seen (nx_prof.txt, nx_cores.txt)
+        xr_nx_thread_selftest();
+        xr_nx_start_sampler();
+        xr_nx_start_core_probes();   // v104: per-core busy% in [nx frame]
+        xr_nx_gpu_clock_boost();
+        xr_nx_start_clock_watch();   // v122: keep the GPU at the stock max of the current mode
+        g_xr_nx_log_tap = xr_nx_link_log_line;   // engine Msg/Log lines into the debug link's ring
+        g_xr_nx_stderr_flush = xr_nx_stderr_flush;   // LogFlushNow (fatal errors) writes stderr.log out at once
+        xr_nx_link_start();
+    }
+#endif
+    char* cmd = xr_posix_command_line();
+    const size_t cap = 8192;
+    size_t len = 0, args_at = 0; // args_at: where the arguments start (after argv[0] + space)
+    for (int i = 0; i < argc; ++i)
+    {
+        const bool quote = strchr(argv[i], ' ') != nullptr;
+        const size_t need = strlen(argv[i]) + (quote ? 2 : 0) + (i ? 1 : 0);
+        if (len + need + 1 > cap)
+            break;
+        if (i)
+            cmd[len++] = ' ';
+        if (quote)
+            cmd[len++] = '"';
+        memcpy(cmd + len, argv[i], strlen(argv[i]));
+        len += strlen(argv[i]);
+        if (quote)
+            cmd[len++] = '"';
+        if (i == 0)
+            args_at = len + 1;
+    }
+    cmd[len] = 0;
+
+#ifdef __SWITCH__
+    // hbmenu passes no arguments. Extra switches come from args2.txt next to the NRO (one line).
+    // Sound is ON by default since 10-10: the OpenAL->audout layer (nx/xr_nx_sdl_audio.c) crashed
+    // the audio thread on the first real run (renderSamples, null write) because its pause did not
+    // wait for a callback in flight -- fixed there. `-nosound` in args2.txt turns it off again.
+    {
+        char extra[512] = {};
+        if (FILE* f = fopen("args2.txt", "r"))
+        {
+            if (!fgets(extra, sizeof(extra), f))
+                extra[0] = 0;
+            fclose(f);
+            for (char* e = extra + strlen(extra); e > extra && (e[-1] == '\n' || e[-1] == '\r'); --e)
+                e[-1] = 0;
+        }
+        // no args2.txt: no extra switches (sound on)
+        // Console-side A/B knob: `-nx_kick N` = flush the GPU queue every N entries (0 = only when it is full).
+        // One-shot nx_*.txt files next to the NRO are read once and deleted here, so a run needs no args2.txt edit
+        // (MTP cannot overwrite a file) and the next start is clean again.
+        // One-shot nx_present.txt (v118): the swapchain present mode for this run -- "immediate", "relaxed" or "mailbox".
+        if (FILE* t = fopen("nx_present.txt", "r"))
+        {
+            char pm[64] = {};
+            fread(pm, 1, sizeof(pm) - 1, t);
+            fclose(t);
+            remove("nx_present.txt");
+            g_xr_nx_present_mode = strstr(pm, "immediate") ? 1 : strstr(pm, "relaxed") ? 2 : strstr(pm, "mailbox") ? 3 : 0;
+            if (const char* im = strstr(pm, "img="))
+                g_xr_nx_swap_images = atoi(im + 4);
+        }
+        // One-shot nx_crop.txt (nfs28): this run draws the composite + UI at the render resolution and lets the display
+        // compositor stretch it (nwindowSetCrop).
+        if (FILE* t = fopen("nx_crop.txt", "r"))
+        {
+            fclose(t);
+            remove("nx_crop.txt");
+            g_xr_nx_crop = 1;
+        }
+        // nfs29: the crop is the default now -- nx_nocrop.txt (one-shot) runs without it (composite + UI at display res).
+        if (FILE* t = fopen("nx_nocrop.txt", "r"))
+        {
+            fclose(t);
+            remove("nx_nocrop.txt");
+            g_xr_nx_crop = 0;
+        }
+        // One-shot nx_nak.txt (v124): shader compiler / pipeline-bind knobs of our NVK, e.g. "peephole=8 memlat=200 prefetch=1".
+        // They must be in the environment before vkCreateInstance (NAK reads them once). Shaders compiled with other values
+        // get other cache keys, so the first run after a change recompiles everything: measure the second load, not the first.
+        // nfs27: the knobs are the console default now (first run 02-10: no spills, no artefacts, no crash once NAK's
+        // logging stopped going through Rust std::io). nx_nak.txt below still overrides them for one run --
+        // "peephole=0 memlat=32 prefetch=0" is the stock compiler, for an A/B.
+        setenv("NAK_SWITCH_PEEPHOLE", "8", 0);
+        setenv("NAK_SWITCH_MEM_LATENCY", "200", 0);
+        setenv("VK_SWITCH_PIPELINE_PREFETCH", "true", 0);
+        if (FILE* t = fopen("nx_nak.txt", "r"))
+        {
+            char nk[128] = {};
+            fread(nk, 1, sizeof(nk) - 1, t);
+            fclose(t);
+            remove("nx_nak.txt");
+            char v[16];
+            if (const char* p = strstr(nk, "peephole="))
+            {
+                snprintf(v, sizeof(v), "%d", atoi(p + 9));
+                setenv("NAK_SWITCH_PEEPHOLE", v, 1);
+            }
+            if (const char* p = strstr(nk, "memlat="))
+            {
+                snprintf(v, sizeof(v), "%d", atoi(p + 7));
+                setenv("NAK_SWITCH_MEM_LATENCY", v, 1);
+            }
+            if (const char* p = strstr(nk, "prefetch="))
+                setenv("VK_SWITCH_PIPELINE_PREFETCH", atoi(p + 9) ? "true" : "false", 1);
+            // Mesa's own disk cache (sdmc:/.mesa) duplicates vk_pipeline_cache.bin and runs up to 4 disk$ threads;
+            // "mesacache=0" turns it off -- only once the auto-saved VkPipelineCache has proven to survive HOME.
+            if (const char* p = strstr(nk, "mesacache="))
+                if (!atoi(p + 10))
+                    setenv("MESA_SHADER_CACHE_DISABLE", "true", 1);
+            fprintf(stderr, "[ogsr/switch] nx_nak.txt: [%s] -> peephole=%s memlat=%s prefetch=%s\n", nk,
+                    getenv("NAK_SWITCH_PEEPHOLE") ? getenv("NAK_SWITCH_PEEPHOLE") : "stock",
+                    getenv("NAK_SWITCH_MEM_LATENCY") ? getenv("NAK_SWITCH_MEM_LATENCY") : "stock",
+                    getenv("VK_SWITCH_PIPELINE_PREFETCH") ? getenv("VK_SWITCH_PIPELINE_PREFETCH") : "off");
+        }
+        // One-shot nx_opts.txt (nfsmw-1): engine-side switches from the nfsmw-nx findings, e.g. "texprebuild=1".
+        if (FILE* t = fopen("nx_opts.txt", "r"))
+        {
+            char op[128] = {};
+            fread(op, 1, sizeof(op) - 1, t);
+            fclose(t);
+            remove("nx_opts.txt");
+            if (const char* p = strstr(op, "texprebuild="))
+                g_xr_nx_tex_prebuild = atoi(p + 12);   // vk_texture_stream.cpp: the IO thread creates streamed images
+            // "dynubo=0": the Lighting UBO / grass generator params stay plain UBOs (vk_dyn_sets.h) -- A/B of the
+            // dynamic-UBO path that puts them in the constant bank in every stage. Rides on the command line.
+            if (const char* p = strstr(op, "dynubo="))
+                if (!atoi(p + 7) && strlen(extra) + 13 < sizeof(extra))
+                    strcat(extra, extra[0] ? " -no_dyn_ubo" : "-no_dyn_ubo");
+            fprintf(stderr, "[ogsr/switch] nx_opts.txt: [%s] -> texprebuild=%d\n", op, g_xr_nx_tex_prebuild);
+        }
+        if (strstr(extra, "-nx_mmecount0"))
+            g_xr_nx_mme_count = 0; // old IndirectCount stand-in (plain multi-draw of the CPU-side bound)
+        if (strstr(extra, "-nx_noglass"))
+            g_xr_nx_skip_glass = 1;
+        if (const char* k = strstr(extra, "-nx_kick"))
+        {
+            nvkmd_switch_set_kick_entries((unsigned)atoi(k + 8));
+        }
+        if (extra[0] && len + 1 + strlen(extra) + 1 < cap)
+        {
+            cmd[len++] = ' ';
+            memcpy(cmd + len, extra, strlen(extra));
+            len += strlen(extra);
+            cmd[len] = 0;
+        }
+        fprintf(stderr, "[ogsr/switch] cmdline extra=[%s]\n", extra);
+    }
+#endif
+#ifdef __ANDROID__
+    // The launcher passes no arguments: extra switches come from args.txt next to fsgame.ltx (one line).
+    if (FILE* f = fopen("args.txt", "r"))
+    {
+        char extra[512] = {};
+        if (!fgets(extra, sizeof(extra), f))
+            extra[0] = 0;
+        fclose(f);
+        for (char* e = extra + strlen(extra); e > extra && (e[-1] == '\n' || e[-1] == '\r'); --e)
+            e[-1] = 0;
+        if (extra[0] && len + 1 + strlen(extra) + 1 < cap)
+        {
+            cmd[len++] = ' ';
+            memcpy(cmd + len, extra, strlen(extra));
+            len += strlen(extra);
+            cmd[len] = 0;
+        }
+        fprintf(stderr, "[ogsr/android] args.txt: [%s]\n", extra);
+    }
+#endif
+
+    // WinMain_impl gets lpCmdLine WITHOUT the program name (as on Windows).
+    if (args_at > len)
+        args_at = len;
+#ifdef __ANDROID__
+    const int rc = WinMain(nullptr, nullptr, cmd + args_at, 0);
+    xr_android_exit_trace("WinMain returned");
+    return rc;
+#else
+    return WinMain(nullptr, nullptr, cmd + args_at, 0);
+#endif
+}
+#endif
+#endif
 
 // ============================================================================
 // Editor-host facade (architecture a2) — see ed_facade.h. Boots the engine up to
@@ -530,7 +1018,13 @@ int Ed_InitEx(void* parent_hwnd, int width, int height, const char* extra_params
         return 1;
 
     gModulesLoaded = true;
+#ifdef __SWITCH__
+    XRNX_TRACE("WinMain_impl: Debug._initialize...");
+#endif
     Debug._initialize();
+#ifdef __SWITCH__
+    XRNX_TRACE("WinMain_impl: Debug ok, ShowSplash...");
+#endif
 
     // Resolve THIS DLL's own directory (…\bin_x64\) and hand it to Core as the
     // ApplicationPath, so the FS finds fsgame.ltx at fs_root (= its parent, the engine
@@ -609,6 +1103,130 @@ int Ed_InitEx(void* parent_hwnd, int width, int height, const char* extra_params
     return 0;
 }
 
+// ============================================================================
+// Headless boot: headless boot: same body as Ed_InitEx, but the window
+// it hands Device is never shown (no WS_VISIBLE, no ShowMainWindow) instead of
+// being a visible child of a host panel. Reuses s_edChildWnd/g_ed_embedded so
+// Ed_RenderFrame/Ed_Shutdown need no changes: g_ed_embedded's existing meaning
+// ("the window isn't a normal top-level game window") already gets us
+// non-exclusive DirectInput (InitInput's `!g_ed_embedded` flag) and skips
+// Device.ShowMainWindow(). The one thing deliberately NOT copied from
+// Ed_InitEx's embedded branch is `Device.b_is_Active = TRUE` — headless wants
+// on_idle's render half (device.cpp) permanently unreachable, not forced on.
+// ============================================================================
+static HWND xros_create_hidden_window()
+{
+    static bool s_classReg = false;
+    const char* wndclass = "_XRAY_SERVER_HEADLESS";
+    HINSTANCE hInst = (HINSTANCE)GetModuleHandle(nullptr);
+    if (!s_classReg)
+    {
+        WNDCLASS wc = {0, WndProc, 0, 0, hInst, nullptr, LoadCursor(nullptr, IDC_ARROW), (HBRUSH)GetStockObject(BLACK_BRUSH), nullptr, wndclass};
+        RegisterClass(&wc);
+        s_classReg = true;
+    }
+    // No WS_VISIBLE: never shown, never in the taskbar, never receives
+    // WM_ACTIVATE (nothing ever brings it to the foreground) — on_idle's
+    // b_is_Active gate (device.cpp) stays false for the process's lifetime.
+    return CreateWindowEx(0, wndclass, "OGSR Server", WS_OVERLAPPED, 0, 0, 8, 8, nullptr, nullptr, hInst, nullptr);
+}
+
+int Ed_InitHeadless(const char* extra_params)
+{
+    if (s_edBooted)
+        return 1;
+
+    gModulesLoaded = true;
+#ifdef __SWITCH__
+    XRNX_TRACE("WinMain_impl: Debug._initialize...");
+#endif
+    Debug._initialize();
+#ifdef __SWITCH__
+    XRNX_TRACE("WinMain_impl: Debug ok, ShowSplash...");
+#endif
+
+    string_path dllDir = {0};
+    {
+        HMODULE hSelf = nullptr;
+        GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           reinterpret_cast<LPCSTR>(&ed_module_anchor), &hSelf);
+        GetModuleFileNameA(hSelf, dllDir, sizeof(dllDir));
+        if (char* sl = strrchr(dllDir, '\\'))
+            *(sl + 1) = 0;
+    }
+    string_path edParams = {0};
+    strconcat(sizeof(edParams), edParams, "\"", dllDir, "xrEngine_Server.exe\" ", extra_params ? extra_params : "");
+
+    // ⭐A headless server must not open the sound device, and this is the place
+    // that decides it -- not each of the twenty harness scripts, which would all
+    // have to remember.
+    //
+    // It was opening the real speakers: OpenAL enumerated the devices, took the
+    // default one and brought up EFX, and then the simulated world played into
+    // it. The symptom is unpleasant and does not look like a server bug at all --
+    // you close the game and the machine keeps making game noises, with no window
+    // anywhere to explain it.
+    //
+    // ⚠A runtime flag rather than an #ifdef on XR_ONLINE_SERVER: xrSound is built
+    // ONCE and linked into both binaries, so a compile-time gate there would be
+    // decided by whichever project built the lib -- the same trap that cost the
+    // server binary during the RmlUi work.
+    //
+    // Sound stays constructed and merely inert (bPresent = FALSE, see
+    // CSound_manager_interface::_create), which is the path -nosound has always
+    // used on the client, so every call site keeps working and simply does
+    // nothing. A server has no listener to be positional about anyway.
+    if (!strstr(edParams, "-nosound"))
+        xr_strcat(edParams, sizeof(edParams), " -nosound");
+
+    Core._initialize("xray", nullptr, TRUE, nullptr, dllDir[0] ? dllDir : nullptr, edParams);
+    Msg("[headless] headless boot — Params=[%s]", Core.Params);
+
+    InitSettings();
+
+    // Hand Device a substitute HWND BEFORE InitEngine() (Device.Initialize()
+    // only creates its own window `if (m_hWnd == nullptr)`).
+    s_edChildWnd = xros_create_hidden_window();
+    if (!s_edChildWnd)
+    {
+        Msg("!![headless] failed to create hidden window (err %d)", GetLastError());
+        return 2;
+    }
+    g_ed_embedded = true;
+    Device.m_hWnd = s_edChildWnd;
+    gGameWindow = s_edChildWnd;
+    Msg("[headless] hidden window hwnd=%p", s_edChildWnd);
+
+    InitEngine();
+    InitInput();
+    InitConsole();
+    Engine.External.Initialize(); // AttachRender + AttachGame — MUST precede Device.Create / NEW_INSTANCE
+
+    InitSound1();
+    execUserScript();
+    InitSound2();
+
+    Device.Create();
+    LALib.OnCreate();
+    pApp = xr_new<CApplication>();
+    g_pGamePersistent = (IGame_Persistent*)NEW_INSTANCE(CLSID_GAME_PERSISTANT);
+    g_SpatialSpace = xr_new<ISpatial_DB>();
+    g_SpatialSpacePhysic = xr_new<ISpatial_DB>();
+
+    // Deliberately NOT setting Device.b_is_Active = TRUE here (unlike
+    // Ed_InitEx's embedded branch) — see the comment block above.
+
+    Device.dwTimeGlobal = 0;
+    Device.seqAppStart.Process(rp_AppStart);
+    ::Render->ClearTarget();
+    // No Device.ShowMainWindow(): g_ed_embedded is true, and even if it
+    // weren't, this window must never become visible.
+
+    s_edBooted = true;
+    Msg("[headless] headless boot OK — external frame driving ready");
+    return 0;
+}
+
 void Ed_RenderFrame()
 {
     if (!s_edBooted)
@@ -631,6 +1249,10 @@ void Ed_RenderFrame()
 
 // ---- A2.4: host-driven camera + scene. Implemented in the VK renderer's editor
 // viewport (Layers/xrRenderVulkan/CRender_Vulkan.cpp); the monolith links it in.
+// XR_ONLINE_SERVER never calls any Ed_* function below (no viewport, no editor
+// host) — guarded out rather than stubbed, since the VKEditor::/VK::ImGuiVK::
+// symbols they call belong to xrRenderVulkan, which this target doesn't link.
+#ifndef XR_ONLINE_SERVER
 namespace VKEditor
 {
 void HostSetCamera(const Fvector& pos, const Fvector& dir, const Fvector& up, float fov_deg, float zn, float zf);
@@ -800,6 +1422,7 @@ void Ed_SetStats(float fps, float rfps, int verts, int tris, int dips, int light
     if (s_edBooted)
         VK::ImGuiVK::PushEditorStats(fps, rfps, verts, tris, dips, lights, total_lights);
 }
+#endif // XR_ONLINE_SERVER
 
 void Ed_Resize(int width, int height)
 {
@@ -808,9 +1431,12 @@ void Ed_Resize(int width, int height)
 
     SetWindowPos(s_edChildWnd, nullptr, 0, 0, width, height, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOMOVE);
 
-    // Device::Reset feeds dwWidth/dwHeight straight into Swapchain.Recreate — the
-    // renderer does NOT re-read the window here (only Create does), so publish the new
-    // size ourselves, exactly like the resolution-change path does.
+    // Publish the new size before the reset. ⚠18-08 the second half of this note
+    // is no longer true: Device::Reset now runs the SAME window-mode pass Create
+    // does (vk_apply_window_mode), which for an embedded host takes the client
+    // rect as-is — so it arrives at these very numbers on its own. Kept because
+    // it is still what the editor host means, and because the renderer is free
+    // to stop re-reading the window again.
     RECT cr{};
     GetClientRect(s_edChildWnd, &cr);
     extern u32 psCurrentVidMode[2];
@@ -945,6 +1571,12 @@ void CApplication::OnEvent(EVENT E, u64 P1, u64 P2)
             Console->Execute("main_menu off");
             Console->Hide();
 
+            // A load of a save on another level (or a level change): the teardown below took 5+ s on the Switch with the last
+            // game frame frozen on screen, the load screen only coming up in eStart after it.
+            const bool restart = !!Engine.Event.Peek("KERNEL:start");
+            if (restart)
+                LoadScreenEarly();
+
             // Same as eStart: a throw mid-teardown (e.g. a Lua error raised while level
             // members release luabind refs after the script-engine restart) leaves a
             // dangling half-destroyed level → per-frame Disconnect livelock. Die loudly.
@@ -962,10 +1594,10 @@ void CApplication::OnEvent(EVENT E, u64 P1, u64 P2)
                 FATAL("level unload threw [non-std; lua top: %s] — state unrecoverable", g_lua_error_peek ? g_lua_error_peek() : "<no hook>");
             }
 
-            Console->Show();
-
-            if ((FALSE == Engine.Event.Peek("KERNEL:quit")) && (FALSE == Engine.Event.Peek("KERNEL:start")))
+            // Only when going back to the menu: before a start or a quit it was drawn for a frame or more over the load screen.
+            if ((FALSE == Engine.Event.Peek("KERNEL:quit")) && !restart)
             {
+                Console->Show();
                 Console->Execute("main_menu on");
             }
         }
@@ -976,6 +1608,9 @@ void CApplication::OnEvent(EVENT E, u64 P1, u64 P2)
 
 static CTimer phase_timer;
 extern ENGINE_API BOOL g_appLoaded = FALSE;
+// Bumped by every load (new game, save, level change, quick load): state that belongs to the world being left and is
+// not in the save -- the renderer's wet-ground accumulator -- starts over when it changes.
+extern ENGINE_API u32 g_load_generation = 0;
 
 const char* (*g_lua_error_peek)() = nullptr;
 
@@ -990,6 +1625,11 @@ void CApplication::LoadBegin(bool quick)
     if (1 == ll_dwReference)
     {
         g_appLoaded = FALSE;
+        ++g_load_generation;
+        // Wet ground is not in the save: it carried over from whatever rain the previous world had -- a save loaded in
+        // clear weather came up soaked (13-10, Switch). The saved weather wets it again if it is raining.
+        if (g_pGamePersistent) // its constructor makes the environment (IGame_Persistent.cpp)
+            g_pGamePersistent->Environment().wetness_factor = 0.f;
 
         phase_timer.Start();
 
@@ -1041,6 +1681,20 @@ void CApplication::LoadDraw() const
     Device.End();
 }
 
+// Puts the load screen up BEFORE the old world is torn down (level objects, ALife: 15 s on the Switch for a save loaded from
+// a running game, the frozen last frame looking like a hang). The load that follows (eStart / restart_simulator) keeps this
+// screen: CreateLoadingScreen skips when one is up, and its LoadBegin resets the stages.
+void CApplication::LoadScreenEarly()
+{
+    g_pGamePersistent->CreateLoadingScreen();
+    if (!loadingScreen)
+        return;
+    g_appLoaded = FALSE;
+    load_stage = 0;
+    LoadDraw();
+    Msg("* [load] screen up before the teardown");
+}
+
 void CApplication::LoadForceFinish() { loadingScreen->ForceFinish(); }
 
 void CApplication::SetLoadStageTitle(pcstr _ls_title) { loadingScreen->SetStageTitle(_ls_title); }
@@ -1062,27 +1716,61 @@ void CApplication::LoadStage()
     // Msg("--LoadStage is [%d]", load_stage);
 }
 
+// The spatial DB's self-check (see the call below). Registered as g_spatial_verify
+// in xr_ioc_cmd.cpp. Left ON: it LOOKS like the VisualGuard pattern -- a debug walk
+// running every 30 frames in a shipping build -- but it measured 0 ms even on the
+// frame the level's 1161 objects spawn, so there is nothing here to win.
+int g_spatial_verify = 1;
+
 // Sequential
 void CApplication::OnFrame()
 {
     ZoneScoped;
 
+    // What the frame trace calls seq:CApplication is these three calls, and it bills
+    // 67 ms to the frame the level's objects spawn on. Split them, and report only
+    // frames that actually cost something -- the spatial self-check below runs every
+    // 30 frames FOREVER, not just at load, so this is a gameplay probe too. Gating on
+    // dwPrecacheFrame does not work: the expensive frame is the one where the level
+    // goes live, and the countdown is not armed yet when seqFrame runs on it.
+    CTimer _t; _t.Start();
+    float _msEvent = 0, _msSpatial = 0, _msSound = 0;
+
     Engine.Event.OnFrame();
+    _msEvent = _t.GetElapsed_ms_total(); _t.Start();
 
     {
         static u32 last_frame{0};
 
         if (Device.dwFrame > last_frame)
         {
-            g_SpatialSpace->update(true);
+            // ISpatial_DB::update does NOTHING unless `validate` is set, and what
+            // validate does is walk the entire octree to check that its node and
+            // object counters still add up (ISpatial_verify.cpp) -- a debug integrity
+            // check running in the shipping build every 30 frames forever. MEASURED
+            // (the split below): 0 ms, including the frame 1161 objects spawn on.
+            // The 67 ms this function costs there is the DEFERRED EVENT QUEUE, not
+            // this. Kept on; g_spatial_verify 0 turns it off if it ever grows.
+            g_SpatialSpace->update(g_spatial_verify != 0);
             g_SpatialSpacePhysic->update(false);
 
             last_frame = Device.dwFrame + 30;
         }
     }
+    _msSpatial = _t.GetElapsed_ms_total(); _t.Start();
 
     if (g_pGameLevel)
         g_pGameLevel->SoundEvent_Dispatch();
+
+    _msSound = _t.GetElapsed_ms_total();
+    {
+        static u32 s_shown = 0;
+        if (_msEvent + _msSpatial + _msSound >= 10.f && s_shown < 8) {
+            ++s_shown;
+            Msg("[load step]   CApplication::OnFrame frame %u: events %.0f | spatial update %.0f (verify %s) | sound dispatch %.0f ms",
+                Device.dwFrame, _msEvent, _msSpatial, g_spatial_verify ? "ON" : "off", _msSound);
+        }
+    }
 }
 
 void CApplication::Level_Append(LPCSTR folder)
@@ -1113,21 +1801,6 @@ void CApplication::Level_Scan()
         Level_Append(i);
 
     FS.file_list_close(folder);
-
-#ifdef DEBUG
-    folder = FS.file_list_open("$game_levels$", "$debug$\\", FS_ListFolders | FS_RootOnly);
-    if (folder)
-    {
-        string_path tmp_path;
-        for (u32 i = 0; i < folder->size(); i++)
-        {
-            strconcat(sizeof(tmp_path), tmp_path, "$debug$\\", (*folder)[i]);
-            Level_Append(tmp_path);
-        }
-
-        FS.file_list_close(folder);
-    }
-#endif
 }
 
 // Taken from OpenXray/xray-16 and refactored
@@ -1249,6 +1922,11 @@ void CApplication::load_draw_internal() const
 {
     if (use_reshade)
         render_reshade_effects();
+
+    // The load screen is destroyed by CLoadScreenRenderer::stop() in the middle of a render pass, and the same pass can
+    // still call the (just removed) renderer's OnRender -> here. Crashed with a null write on the console (30-09, two runs).
+    if (!loadingScreen)
+        return;
 
     loadingScreen->Update(load_stage, max_load_stage);
 }

@@ -32,6 +32,8 @@ namespace VK {
 // which fill a per-frame vertex ring; finally draws the collected chunks over
 // the scene (color LOAD + depth LOAD, no depth write).
 void Pass_Rain(FrameContext& ctx);
+// RENDER_THREAD_PLAN step 8: simulation tick + vertex build, PREPARE phase (extract side).
+void Rain_Extract();
 void RainPass_Destroy();
 
 }  // namespace VK

@@ -6,7 +6,7 @@
 //	Description : Script ini file class export
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "script_ini_file.h"
 
 static bool r_line(CInifile* self, LPCSTR S, int L, std::string& N, std::string& V)
@@ -101,7 +101,13 @@ static inline CInifile* initialize_ini_file_full(LPCSTR szFileName, bool updateP
         path = &path_upd[0];
     }
 
-    if (IReader* F = FS.r_open(path))
+    // 09-10-2026: 📏Switch v295 [nspawn prof] dsh.cached_ini_file 20-29 ms on one NPC spawn. The zero-byte check below
+    // read the WHOLE file just to look at its first byte, then CInifile read it again -- two reads and two inflates of
+    // an archive entry from the SD. The broken files it guards against are ones the engine wrote to disk, so an
+    // archive entry skips it.
+    const auto* desc = FS.exist(path);
+    const bool onDisk = !desc || desc->vfs == std::numeric_limits<size_t>::max();   // CLocatorAPI::VFS_STANDARD_FILE (private)
+    if (IReader* F = onDisk ? FS.r_open(path) : nullptr)
     {
         // Костыль от ситуации когда в редких случаях почему-то у игроков бьётся создание новых файлов движком - оказывается набит нулями
         // Не понятно почему так происходит, поэтому сделал тут обработку такой ситуации.

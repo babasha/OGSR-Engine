@@ -1,13 +1,12 @@
-#include "stdafx.h"
-#include "climableobject.h "
+#include "StdAfx.h"
+#include "ClimableObject.h"
 #include "PHStaticGeomShell.h"
 #include "xrServer_Objects_ALife.h"
 #include "PHCharacter.h"
 #include "MathUtils.h"
 
 #include "debug_renderer.h"
-#include "level.h"
-#include "PHDebug.h"
+#include "Level.h"
 
 static const float down_leader_extension_tolerance = 0.2f;
 static const float up_leader_extension_tolerance = 0.0f;
@@ -357,21 +356,21 @@ void CClimableObject ::OnRender()
     // m_box.xform_get(form);
     // form.mulA(XFORM());
 
-    Level().debug_renderer().draw_obb(XFORM(), m_box.m_halfsize, D3DCOLOR_XRGB(0, 0, 255));
+    Level().debug_renderer().draw_obb(XFORM(), m_box.m_halfsize, color_xrgb(0, 0, 255));
     Fvector p1, p2, d;
     d.set(m_axis);
     p1.add(XFORM().c, d);
     p2.sub(XFORM().c, d);
-    Level().debug_renderer().draw_line(Fidentity, p1, p2, D3DCOLOR_XRGB(255, 0, 0));
+    Level().debug_renderer().draw_line(Fidentity, p1, p2, color_xrgb(255, 0, 0));
 
     d.set(m_side);
     p1.add(XFORM().c, d);
     p2.sub(XFORM().c, d);
-    Level().debug_renderer().draw_line(Fidentity, p1, p2, D3DCOLOR_XRGB(255, 0, 0));
+    Level().debug_renderer().draw_line(Fidentity, p1, p2, color_xrgb(255, 0, 0));
 
     d.set(m_norm);
     d.mul(10.f);
     p1.add(XFORM().c, d);
     p2.set(XFORM().c);
-    Level().debug_renderer().draw_line(Fidentity, p1, p2, D3DCOLOR_XRGB(0, 255, 0));
+    Level().debug_renderer().draw_line(Fidentity, p1, p2, color_xrgb(0, 255, 0));
 }

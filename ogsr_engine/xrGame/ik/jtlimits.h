@@ -130,7 +130,6 @@ public:
     AngleInt& Limits() { return limits; }
     float eval(float v) { return psi.eval(v); }
     float deriv(float v) { return psi.deriv(v); }
-    void ResetPsi(float a, float b, float c) { psi.Reset(a, b, c); }
     void ResetJtLimits(float low, float high)
     {
         limits.SetLow(low);
@@ -222,16 +221,9 @@ private:
 
     float theta1_d_aux(float v, float delta) const;
 
-#if 0
-    void clip(int family, 
-	      float psi0, float psi1, 
-	      float low, float high, 
-	      AngleIntList &a) const;
-#else
     void clip(float low, float high, int family, int n, const float p[], AngleIntList& f) const;
 
     void store_intersections(int n, const float* s, float low, float high, float tan_l, float tan_h, int& n1, float* f1, int& n2, float* f2) const;
-#endif
 
     // Used by Solve and Solve2
     int solve_aux(float v, float tan_v, float* solns) const;
@@ -245,8 +237,6 @@ public:
     }
 
     ComplexJtLimit() {}
-    void ResetCosPsi(float a, float b, float c) { cos_eq.Reset(a, b, c); }
-    void ResetSinPsi(float a, float b, float c) { sin_eq.Reset(a, b, c); }
     void Reset(float a, float b, float c) { eq.Reset(a, b, c); }
     void ResetJtLimits(float low, float high);
 
@@ -279,7 +269,6 @@ public:
     //
     // Returns the values of psi for which tan(theta) = 0
     //
-    int CritPoints(float psi[2]) const;
 
     //
     // Returns the values for which tan(theta) is singular

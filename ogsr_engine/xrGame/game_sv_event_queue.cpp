@@ -1,11 +1,9 @@
-#include "stdafx.h"
+#include "StdAfx.h"
+#include "xr_platform_time.h"
 #include "game_sv_event_queue.h"
 
 //
 GameEventQueue::GameEventQueue()
-#ifdef PROFILE_CRITICAL_SECTIONS
-    : cs(MUTEX_PROFILE_ID(GameEventQueue))
-#endif // PROFILE_CRITICAL_SECTIONS
 {
     unused.reserve(128);
     for (int i = 0; i < 16; i++)
@@ -32,10 +30,7 @@ GameEvent* GameEventQueue::Create()
         ready.push_back(xr_new<GameEvent>());
         ge = ready.back();
         //---------------------------------------------
-#ifdef DEBUG
-//		Msg ("* GameEventQueue::Create - ready %d, unused %d", ready.size(), unused.size());
-#endif
-        LastTimeCreate = GetTickCount();
+        LastTimeCreate = xrPlatform::TickCount();
         //---------------------------------------------
     }
     else
@@ -56,10 +51,7 @@ GameEvent* GameEventQueue::Create(NET_Packet& P, u16 type, u32 time, ClientID cl
         ready.push_back(xr_new<GameEvent>());
         ge = ready.back();
         //---------------------------------------------
-#ifdef DEBUG
-//		Msg ("* GameEventQueue::Create - ready %d, unused %d", ready.size(), unused.size());
-#endif
-        LastTimeCreate = GetTickCount();
+        LastTimeCreate = xrPlatform::TickCount();
         //---------------------------------------------
     }
     else
@@ -85,15 +77,12 @@ GameEvent* GameEventQueue::Retreive()
     //---------------------------------------------
     else
     {
-        u32 tmp_time = GetTickCount() - 60000;
+        u32 tmp_time = xrPlatform::TickCount() - 60000;
         u32 size = unused.size();
         if ((LastTimeCreate < tmp_time) && (size > 32))
         {
             xr_delete(unused.back());
             unused.pop_back();
-#ifdef DEBUG
-//			Msg ("GameEventQueue::Retreive - ready %d, unused %d", ready.size(), unused.size());
-#endif
         }
     }
     //---------------------------------------------
@@ -106,14 +95,11 @@ void GameEventQueue::Release()
     cs.Enter();
     R_ASSERT(!ready.empty());
     //---------------------------------------------
-    u32 tmp_time = GetTickCount() - 60000;
+    u32 tmp_time = xrPlatform::TickCount() - 60000;
     u32 size = unused.size();
     if ((LastTimeCreate < tmp_time) && (size > 32))
     {
         xr_delete(ready.front());
-#ifdef DEBUG
-//		Msg ("GameEventQueue::Release - ready %d, unused %d", ready.size(), unused.size());
-#endif
     }
     else
         unused.push_back(ready.front());

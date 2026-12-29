@@ -6,18 +6,18 @@
 //	Description : Stalker ALife functions
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "ai/stalker/ai_stalker.h"
 #include "ai_space.h"
 #include "alife_simulator.h"
 #include "alife_space.h"
-#include "inventory.h"
+#include "Inventory.h"
 #include "clsid_game.h"
-#include "pda.h"
+#include "PDA.h"
 #include "eatable_item.h"
 #include "medkit.h"
-#include "weapon.h"
-#include "customdetector.h"
+#include "Weapon.h"
+#include "CustomDetector.h"
 #include "ef_storage.h"
 #include "ef_primary.h"
 #include "ef_pattern.h"
@@ -79,14 +79,6 @@ void CAI_Stalker::transfer_item(CInventoryItem* item, CGameObject* old_owner, CG
     O->u_EventSend(P);
 }
 
-IC void CAI_Stalker::buy_item_virtual(CTradeItem& item)
-{
-    item.m_new_owner_id = ID();
-    m_total_money -= item.m_item->Cost();
-    if (m_current_trader)
-        m_current_trader->set_money(m_current_trader->get_money() + item.m_item->Cost(), true);
-}
-
 void CAI_Stalker::choose_food()
 {
     // stalker cannot change food due to the game design :-(((
@@ -109,7 +101,6 @@ void CAI_Stalker::attach_available_ammo(CWeapon* weapon)
         if (std::find(weapon->m_ammoTypes.begin(), weapon->m_ammoTypes.end(), (*I).m_item->object().cNameSect()) == weapon->m_ammoTypes.end())
             continue;
 
-        // buy_item_virtual			(*I);
 
         ++count;
         if (count >= MAX_AMMO_ATTACH_COUNT)
@@ -170,7 +161,6 @@ void CAI_Stalker::choose_weapon(ALife::EWeaponPriorityType weapon_priority_type)
     }
     if (best_weapon)
     {
-        // buy_item_virtual			(*best_weapon);
         attach_available_ammo(smart_cast<CWeapon*>(best_weapon->m_item));
     }
 }
@@ -180,34 +170,6 @@ void CAI_Stalker::choose_medikit()
     // stalker cannot change medikit due to the game design :-(((
     return;
 }
-
-/*void CAI_Stalker::choose_detector()
-{
-    CTradeItem					*best_detector	= 0;
-    float						best_value		= -1.f;
-    ai().ef_storage().non_alife().member()	= this;
-    xr_vector<CTradeItem>::iterator	I = m_temp_items.begin();
-    xr_vector<CTradeItem>::iterator	E = m_temp_items.end();
-    for ( ; I != E; ++I) {
-        if (m_total_money < (*I).m_item->Cost())
-            continue;
-
-        CCustomDetector			*detector = smart_cast<CCustomDetector*>((*I).m_item);
-        if (!detector)
-            continue;
-
-        // evaluating item
-        ai().ef_storage().non_alife().member_item() = detector;
-        float					current_value = ai().ef_storage().m_pfDetectorType->ffGetValue();
-        // choosing the best item
-        if ((current_value > best_value)) {
-            best_detector		= &*I;
-            best_value			= current_value;
-        }
-    }
-    //if (best_detector)
-    //	buy_item_virtual		(*best_detector);
-}*/
 
 void CAI_Stalker::choose_equipment()
 {

@@ -1,13 +1,13 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 
-#include "phcharacter.h"
+#include "PHCharacter.h"
 #include "PHDynamicData.h"
 #include "Physics.h"
 #include "ExtendedGeom.h"
 #include "PhysicsShellHolder.h"
-#include "tri-colliderKNoOPC/__aabb_tri.h"
+#include "tri-colliderknoopc/__aabb_tri.h"
 #include "ode/src/util.h"
-#include "../xr_3da/gamemtllib.h"
+#include "../xr_3da/GameMtlLib.h"
 
 CPHCharacter::CPHCharacter(void) : CPHDisablingTranslational()
 {

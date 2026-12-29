@@ -2,8 +2,8 @@
 // с галочкой и без
 //////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
-#include ".\uicheckbutton.h"
+#include "StdAfx.h"
+#include "UICheckButton.h"
 #include "../HUDManager.h"
 #include "UILines.h"
 

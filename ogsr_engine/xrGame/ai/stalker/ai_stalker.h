@@ -8,38 +8,16 @@
 
 #pragma once
 
+#include "ai_monster_space.h"
+#include "ai/stalker/ai_stalker_space.h"
+#include "stalker_animation_names.h"
+
 #include "../../CustomMonster.h"
 #include "../../object_handler.h"
 #include "../../AI_PhraseDialogManager.h"
 #include "../../step_manager.h"
 #include "script_export_space.h"
 
-#ifdef DEBUG
-template <typename _object_type>
-class CActionBase;
-
-template <typename _object_type>
-class CPropertyEvaluator;
-
-template <typename _object_type, bool _reverse_search, typename _world_operator, typename _condition_evaluator, typename _world_operator_ptr, typename _condition_evaluator_ptr>
-class CActionPlanner;
-
-typedef CActionPlanner<CScriptGameObject, false, CActionBase<CScriptGameObject>, CPropertyEvaluator<CScriptGameObject>, CActionBase<CScriptGameObject>*,
-                       CPropertyEvaluator<CScriptGameObject>*>
-    script_planner;
-#endif
-
-namespace MonsterSpace
-{
-enum EMovementDirection;
-};
-
-namespace StalkerSpace
-{
-enum EBodyAction;
-};
-
-enum ECriticalWoundType;
 
 class CALifeSimulator;
 class CCharacterPhysicsSupport;
@@ -79,10 +57,6 @@ private:
     CStalkerPlanner* m_brain{};
     CSightManager* m_sight_manager;
     CStalkerMovementManager* m_movement_manager;
-
-#ifdef DEBUG
-    const script_planner* m_debug_planner;
-#endif
 
     // ALife
 private:
@@ -138,10 +112,97 @@ public:
 public:
     bool m_wounded{};
     bool m_headshot{};
+    // Its inventory is still in the level's spawn queue (CLevel::ProcessGameSpawns spreads it over the next frames):
+    // the scheduled update -- brain and script binder -- waits for it, so no script sees the NPC half-dressed
+    // (death_manager's first update of a corpse strips and refills the loot exactly once).
+    bool m_inventory_spawn_pending{};
+
+    // ⭐⭐AIM AS A CLOSED LOOP: correction the spine/shoulder/head callbacks add
+    // on top of what they already compute, driven by where the WEAPON actually
+    // ends up pointing.
+    //
+    // The shipped aim is open-loop: the callbacks rotate each bone by a fixed
+    // PERCENTAGE of the head-vs-body yaw difference (spine 25%, shoulder 25%,
+    // head 50% -- literally the template arguments in
+    // stalker_animation_callbacks.cpp). Nothing in that chain ever asks where
+    // the barrel came out, so the result is "roughly towards", and it cannot be
+    // otherwise: the answer depends on the animation playing, the weapon model
+    // and the hand attach point, none of which those percentages know about.
+    //
+    // A servo does not need to know any of them. Measure the error between the
+    // weapon's real forward axis and the direction we want, feed a fraction of
+    // it back as bias, repeat. Converges in a few frames, self-corrects when
+    // the animation or the weapon changes, and is the same code in single
+    // player and over the network -- it consumes a DIRECTION, and both have one.
+    float m_aim_bias_yaw{0.f};
+    float m_aim_bias_pitch{0.f};
+    float m_aim_err_deg{0.f}; // last measured miss, for the diagnostic
+    u32 m_aim_frame{0}; // the servo runs once per frame, wherever it is called from
+
+    // Leaning out from behind cover. There is no lean or loophole animation in
+    // the content, so the spine and shoulder bones roll the upper body sideways
+    // (stalker_animation_callbacks.cpp). The eye and the muzzle both hang off
+    // the head bone, so the roll moves the view and the line of fire past the
+    // edge of the wall too. Chosen by rays in update_lean, host only.
+    float m_lean{0.f}; // current roll, radians, + = right
+    float m_lean_target{0.f};
+    u32 m_lean_check_time{0};
+    // a high wall right in his face: no crouching there (see
+    // CStalkerMovementManager::update)
+    bool m_wall_ahead{false};
+    u32 m_wall_check_time{0};
+    // the restrictors lifted for a fight (CRestrictedObject::lift_restrictions)
+    // come back this long after the last enemy is gone
+    u32 m_no_enemy_since{0};
+    void update_combat_restrictions();
+    u8 m_lean_reason{0};
+    // for the instrument: where the straight ray hit, where each side failed
+    // (-1 = no room to lean that way, 0 = not tried), how far the head travels
+    float m_lean_hit{0.f};
+    float m_lean_side_hit[2]{}; // [0] left, [1] right
+    float m_lean_shift{0.f};
+    float lean_head_shift(float roll) const;
+    // Stepping out to the edge of the cover, when a lean does not clear it: a
+    // stalker in the middle of a wide wall sees nothing either way. Found by
+    // the same rays (update_lean), walked to by the hold/look-out actions.
+    Fvector m_peek_pos{};
+    u32 m_peek_vertex{u32(-1)};
+    u32 m_peek_time{0};
+    float m_peek_side{0.f};
+    bool find_peek_step(const Fvector& eye, const Fvector& right, const Fvector& target, float first_side);
+
+    // The accuracy curve, as in F.E.A.R.: the first shots at a player just
+    // spotted go past him, and the aim closes in while he stays in sight.
+    // update_aim_miss keeps the offset, g_fireParams applies it to the shots.
+    u32 m_aim_acquire_time{0}; // when the player came into sight this time
+    u32 m_aim_seen_time{0}; // last time he was in sight
+    float m_aim_miss_side{1.f}; // left or right of him, once per sighting
+    float m_aim_miss_dir{0.f}; // phase of the sway
+    float m_aim_miss_yaw{0.f};
+    float m_aim_miss_pitch{0.f};
+    void update_aim_miss();
 
 public:
     CAI_Stalker();
     virtual ~CAI_Stalker();
+
+    // Run one step of the aim servo. Called from UpdateCL on the host and from
+    // the puppet interpolator on a thin client -- both have a look direction,
+    // and that is all this needs.
+    void update_aim_servo();
+    IC float aim_bias_yaw() const { return m_aim_bias_yaw; }
+    IC float aim_bias_pitch() const { return m_aim_bias_pitch; }
+
+    void update_lean();
+    IC float lean() const { return m_lean; }
+    IC float lean_target() const { return m_lean_target; }
+    IC bool wall_ahead() const { return m_wall_ahead; }
+    LPCSTR lean_reason() const;
+    IC float lean_hit() const { return m_lean_hit; }
+    IC float lean_side_hit(int right) const { return m_lean_side_hit[right]; }
+    IC float lean_shift() const { return m_lean_shift; }
+    // a fresh point to step out to and shoot from, if there is one
+    bool peek_step(const Fvector*& position, u32& vertex) const;
 
 public:
     virtual CCharacterPhysicsSupport* character_physics_support() { return m_pPhysics_support; }
@@ -166,6 +227,20 @@ public:
     virtual void LoadSounds(LPCSTR section);
 
     virtual BOOL net_Spawn(CSE_Abstract* DC);
+
+    // The server re-dressed this stalker (GE_NPC_VISUAL). Rebuilds everything
+    // net_Spawn derives from the model: animations, per-bone armour, IK.
+    virtual void OnServerVisualChange(shared_str visual);
+
+    // The server revived this stalker. On top of what CEntityAlive undoes, a
+    // stalker carries AI state that went stale while it was dead -- see the
+    // implementation, this one crashed the host 13000 times before it was found.
+    virtual void OnServerRevive(float health_fraction) override;
+
+    // Per-bone armour out of the model's userdata -- the lookup net_Spawn does,
+    // pulled out so re-dressing can redo it rather than copy it.
+    void reload_bone_protection();
+
     virtual void net_Export(CSE_Abstract* E);
     virtual void net_Destroy();
     virtual void net_Save(NET_Packet& P);
@@ -178,6 +253,8 @@ public:
 
     virtual void UpdateCL();
     virtual void shedule_Update(u32 dt);
+    virtual float shedule_Scale(); // ai_think_lod (ai_stalker.cpp)
+    void shedule_Update_body(u32 dt); // shedule_Update minus the [sched prof] wrapper
     virtual void Think();
     virtual void SelectAnimation(const Fvector& _view, const Fvector& _move, float speed);
     virtual BOOL UsedAI_Locations();
@@ -196,10 +273,6 @@ public:
     virtual void PHHit(SHit& H);
     virtual BOOL feel_vision_isRelevant(CObject* who);
     virtual float Radius() const;
-#ifdef DEBUG
-    virtual void OnHUDDraw(CCustomHUD* hud, u32 context_id, IRenderable* root) override;
-    virtual void OnRender();
-#endif
 
     virtual bool useful(const CItemManager* manager, const CGameObject* object) const;
     virtual float evaluate(const CItemManager* manager, const CGameObject* object) const;
@@ -211,7 +284,6 @@ public:
 
     // scripts
     virtual CWeapon* GetCurrentWeapon() const;
-    virtual u32 GetWeaponAmmo() const;
     //	virtual CInventoryItem				*GetCurrentEquipment	() const; <- moved to InventoryOwner::GetCurrentOutfit
     virtual CInventoryItem* GetMedikit() const;
     virtual CInventoryItem* GetFood() const;
@@ -229,7 +301,6 @@ public:
 
     // miscellanious functions
     void DropItemSendMessage(CObject* O);
-    bool bfCheckForNodeVisibility(u32 dwNodeID, bool bIfRyPick = false);
     virtual ALife::ERelationType tfGetRelationType(const CEntityAlive* tpEntityAlive) const;
     virtual const SRotation Orientation() const;
     virtual const MonsterSpace::SBoneRotation& head_orientation() const;
@@ -318,7 +389,6 @@ private:
 protected:
     u32 fill_items(CInventory& inventory, CGameObject* old_owner, ALife::_OBJECT_ID new_owner_id);
 
-    IC void buy_item_virtual(CTradeItem& item);
     void attach_available_ammo(CWeapon* weapon);
     void choose_food();
     void choose_weapon(ALife::EWeaponPriorityType weapon_priority_type);
@@ -360,7 +430,6 @@ public:
     virtual DLL_Pure* _construct();
 
 private:
-    IC bool frame_check(u32& frame);
     virtual bool natural_weapon() const { return false; }
     virtual bool natural_detector() const { return false; }
     virtual bool use_center_to_aim() const;
@@ -386,14 +455,8 @@ public:
     virtual void on_weapon_hide(CWeapon* weapon);
     IC CWeaponShotEffector& weapon_shot_effector() const;
     IC Fvector weapon_shot_effector_direction(const Fvector& current) const;
-#ifdef DEBUG
-    virtual void UpdateCamera();
-#endif
     virtual bool can_attach(const CInventoryItem* inventory_item) const;
     virtual bool use_simplified_visual() const { return (already_dead()); };
-#ifdef DEBUG
-    void debug_planner(const script_planner* planner);
-#endif
 
 private:
     u32 m_min_queue_size_far;
@@ -446,6 +509,10 @@ private:
     const CCoverPoint* find_best_cover(const Fvector& position_to_cover_from);
     void update_best_cover_actuality(const Fvector& position_to_cover_from);
     void on_best_cover_changed(const CCoverPoint* new_cover, const CCoverPoint* old_cover);
+    // ai_tactics_v2: the same choice through the position query (ai_position_query.h)
+    const CCoverPoint* best_cover_v2(const Fvector& position_to_cover_from);
+    void ask_cover(const Fvector& position_to_cover_from, float radius);
+    void adopt_cover(const CCoverPoint* cover, const Fvector& position_to_cover_from);
 
 public:
     void best_cover_can_try_advance();
@@ -486,10 +553,6 @@ private:
     u32 m_last_throw_time;
     u32 m_throw_time_interval;
 
-#ifdef DEBUG
-    xr_vector<Fvector> m_throw_picks;
-#endif // DEBUG
-
 public:
     IC const bool& throw_enabled();
 
@@ -514,14 +577,6 @@ public:
     void throw_target(const Fvector& position, u32 const vertex_id, CObject* throw_ignore_object = nullptr);
     IC const Fvector& throw_target() const;
     void update_throw_params();
-    void on_throw_completed();
-    IC const u32& last_throw_time() const;
-
-#ifdef DEBUG
-public:
-    void dbg_draw_vision();
-    void dbg_draw_visibility_rays();
-#endif
 
     //////////////////////////////////////////////////////////////////////////
     // Critical Wounds

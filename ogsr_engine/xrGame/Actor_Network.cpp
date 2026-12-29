@@ -1,18 +1,19 @@
-#include "stdafx.h"
-#include "actor.h"
-#include "inventory.h"
-#include "xrserver_objects_alife_monsters.h"
+#include "StdAfx.h"
+#include "Actor.h"
+#include "alife_version.h"
+#include "Inventory.h"
+#include "xrServer_Objects_ALife_Monsters.h"
 #include "xrServer.h"
 #include "CameraFirstEye.h"
 
 #include "ActorEffector.h"
 
 #include "PHWorld.h"
-#include "actorcameracollision.h"
-#include "level.h"
+#include "ActorCameraCollision.h"
+#include "Level.h"
 #include "alife_registry_wrappers.h"
-#include "..\Include/xrRender/Kinematics.h"
-#include "..\Include/xrRender/KinematicsAnimated.h"
+#include "../Include/xrRender/Kinematics.h"
+#include "../Include/xrRender/KinematicsAnimated.h"
 #include "client_spawn_manager.h"
 #include "CharacterPhysicsSupport.h"
 #include "Grenade.h"
@@ -24,18 +25,16 @@
 #include "map_manager.h"
 #include "HUDManager.h"
 #include "ui/UIArtefactPanel.h"
-#include "GameTaskManager.h"
+#include "GametaskManager.h"
 #include "holder_custom.h"
 #include "actor_memory.h"
 #include "actor_statistic_mgr.h"
 #include "alife_simulator_header.h"
-#include "actorcondition.h"
+#include "ActorCondition.h"
 #include "Car.h"
 #include "player_hud.h"
 #include "UIGameSP.h"
-#include "ui/UIPDAWnd.h"
-#include "ui/UIEncyclopediaWnd.h"
-#include "ui/UIDiaryWnd.h"
+#include "ui/UIPdaWnd.h"
 
 #include "debug_renderer.h"
 
@@ -56,25 +55,50 @@ BOOL CActor::net_Spawn(CSE_Abstract* DC)
     m_feel_touch_characters = 0;
     m_snd_noise = 0.0f;
     m_sndShockEffector = NULL;
+    for (int i = 0; i < 8; ++i) // CActor::HitMark: effector_fire_hit_<0..7>, read during the load, not at the first hit
+    {
+        string64 sect;
+        xr_sprintf(sect, "effector_fire_hit_%d", i);
+        PrewarmEffectorFiles(sect);
+    }
     /*	m_followers			= NULL;*/
     if (m_pPhysicsShell)
     {
         m_pPhysicsShell->Deactivate();
         xr_delete(m_pPhysicsShell);
     };
-    // force actor to be local on server client
     CSE_Abstract* e = (CSE_Abstract*)(DC);
     CSE_ALifeCreatureActor* E = smart_cast<CSE_ALifeCreatureActor*>(e);
 
+    // force actor to be local on server client -- but ONLY the player's own
+    // actor (ASPLAYER). A remote player's actor is a server-driven puppet:
+    // forcing it local would enable it and hit the R_ASSERT(0) in
+    // CActor::shedule_Update ("Этот код не должен быть вызван") for any
+    // enabled actor that is not the controlled entity.
+    if (E->s_flags.is(M_SPAWN_OBJECT_ASPLAYER))
     {
         E->s_flags.set(M_SPAWN_OBJECT_LOCAL, TRUE);
     }
+    else
+    {
+        E->s_flags.set(M_SPAWN_OBJECT_LOCAL, FALSE);
+    }
+    Msg("* [net] CActor::net_Spawn id=%u '%s' asplayer=%d -> local=%d", E->ID, E->name_replace(), E->s_flags.is(M_SPAWN_OBJECT_ASPLAYER) ? 1 : 0, E->s_flags.is(M_SPAWN_OBJECT_LOCAL) ? 1 : 0);
+    // checkpoint trail for remote-player puppets: their spawn dies in a silent
+    // non-std throw somewhere in this function -- bracket the suspects
+    const bool net_spawn_trace = !E->s_flags.is(M_SPAWN_OBJECT_ASPLAYER);
+#define NET_SPAWN_CP(tag) \
+    do { \
+        if (net_spawn_trace) \
+            Msg("* [net] CActor::net_Spawn cp:%s", tag); \
+    } while (0)
 
     if (TRUE == E->s_flags.test(M_SPAWN_OBJECT_LOCAL) && TRUE == E->s_flags.is(M_SPAWN_OBJECT_ASPLAYER))
         g_actor = this;
 
     VERIFY(m_pActorEffector == NULL);
     m_pActorEffector = xr_new<CActorCameraManager>();
+    NET_SPAWN_CP("camera_mgr");
 
     // motions
     m_bAnimTorsoPlayed = false;
@@ -87,34 +111,37 @@ BOOL CActor::net_Spawn(CSE_Abstract* DC)
     // инициализация реестров, используемых актером
     encyclopedia_registry->registry().init(ID());
     game_news_registry->registry().init(ID());
+    NET_SPAWN_CP("registries");
 
+    // player-UI initialization (news/encyclopedia/PDA) concerns only the OWN
+    // player's actor -- a remote-player puppet must not touch it (crashes seen
+    // live when the puppet spawns before this client's own actor exists)
+    if (E->s_flags.is(M_SPAWN_OBJECT_ASPLAYER))
     {
-        auto& news = game_news_registry->registry().objects();
-        if (news.size() > NewsToShow())
         {
-            size_t s = news.size();
-            news.erase(news.begin(), news.begin() + (news.size() - NewsToShow()));
-            Msg("[%s]: purge %u news items, %u left", __FUNCTION__, s - news.size(), news.size());
+            auto& news = game_news_registry->registry().objects();
+            if (news.size() > NewsToShow())
+            {
+                size_t s = news.size();
+                news.erase(news.begin(), news.begin() + (news.size() - NewsToShow()));
+                Msg("[%s]: purge %u news items, %u left", __FUNCTION__, s - news.size(), news.size());
+            }
         }
     }
 
-    if (HUD().GetUI())
-    {
-        CUIGameSP* pGameSP = smart_cast<CUIGameSP*>(HUD().GetUI()->UIGame());
-        if (pGameSP)
-            pGameSP->PdaMenu->UIEncyclopediaWnd->FillEncyclopedia();
-        pGameSP->PdaMenu->UIDiaryWnd->FillNews();
-    }
-
+    NET_SPAWN_CP("hud_block");
     if (!CInventoryOwner::net_Spawn(DC))
         return FALSE;
+    NET_SPAWN_CP("inventory_owner");
     if (!inherited::net_Spawn(DC))
         return FALSE;
+    NET_SPAWN_CP("inherited");
 
     CSE_ALifeTraderAbstract* pTA = smart_cast<CSE_ALifeTraderAbstract*>(e);
     set_money(pTA->m_dwMoney, false);
 
     m_pPhysics_support->in_NetSpawn(e);
+    NET_SPAWN_CP("phys_support");
 
     character_physics_support()->movement()->ActivateBox(m_loaded_ph_box_id);
     if (E->m_holderID != u16(-1))
@@ -144,6 +171,7 @@ BOOL CActor::net_Spawn(CSE_Abstract* DC)
     cam_Set(eacFirstEye);
 
     cam_Active()->Set(-E->o_torso.yaw, E->o_torso.pitch, 0); // E->o_Angle.z);
+    NET_SPAWN_CP("cameras");
 
     // *** movement state - respawn
     mstate_wishful = 0;
@@ -167,16 +195,12 @@ BOOL CActor::net_Spawn(CSE_Abstract* DC)
     OnChangeVisual();
 
     processing_activate();
-
-#ifdef DEBUG
-    LastPosS.clear();
-    LastPosH.clear();
-    LastPosL.clear();
-#endif
+    NET_SPAWN_CP("processing");
 
     SetDefaultVisualOutfit(cNameVisual());
 
     smart_cast<IKinematics*>(Visual())->CalculateBones();
+    NET_SPAWN_CP("visual_outfit");
 
     //--------------------------------------------------------------
     inventory().SetPrevActiveSlot(NO_ACTIVE_SLOT);
@@ -204,20 +228,81 @@ BOOL CActor::net_Spawn(CSE_Abstract* DC)
     m_s16LastHittedElement = -1;
     m_bWasHitted = false;
 
-    Level().MapManager().AddMapLocation("actor_location", ID());
-    Level().MapManager().AddMapLocation("actor_location_p", ID());
-
     m_game_task_manager = xr_new<CGameTaskManager>();
-    GameTaskManager().initialize(ID());
-
     m_statistic_manager = xr_new<CActorStatisticMgr>();
+
+    // own-player-only pieces: map spots, task registry binding and the
+    // first-person HUD reload -- a remote-player puppet must not re-run them
+    if (E->s_flags.is(M_SPAWN_OBJECT_ASPLAYER))
+    {
+        Level().MapManager().AddMapLocation("actor_location", ID());
+        Level().MapManager().AddMapLocation("actor_location_p", ID());
+        NET_SPAWN_CP("map_locations");
+
+        GameTaskManager().initialize(ID());
+        NET_SPAWN_CP("task_mgr");
+
+        g_player_hud->load_default();
+    }
 
     spatial.type |= STYPE_REACTTOSOUND;
 
-    g_player_hud->load_default();
-
     Level().debug_renderer().ClearDebugContainer();
 
+    // Remote-player puppet: CEntity::Load left the actor setVisible(FALSE), and
+    // the only place that ever flips it back (shedule_Update's hud_view logic)
+    // is unreachable for a disabled actor -- it early-returns before it. Without
+    // this the puppet never gets STYPE_RENDERABLE and remote players are
+    // invisible to each other. The own actor keeps the per-tick hud_view rule.
+    if (!E->s_flags.is(M_SPAWN_OBJECT_ASPLAYER))
+    {
+        // ⭐⭐⭐VISIBLE ONLY IF THERE IS SOMETHING TO POSE IT WITH.
+        //
+        // Making the puppet visible without starting a cycle is worse than
+        // leaving it hidden. A skinned mesh with no blend never has
+        // LL_UpdateTracks run on it: its bone instances stay as constructed, so
+        // the matrices reaching the shader are identities against a mesh that
+        // expects bind-pose inverses, and the vertices leave for infinity.
+        //
+        // ⚠Photographed 29-07-2026: a body standing in a T-pose under a fan of
+        // grey spikes a hundred metres tall. It was a PLAYER's body left behind
+        // by a reconnect -- the server keeps those deliberately ("waits to be
+        // re-adopted"), and such a body arrives enabled=0, so nothing on the
+        // client ever animates it. The interpolator cannot cover this either:
+        // it only knows entities the wire is still talking about, and a body
+        // nobody has adopted gets no updates at all.
+        //
+        // A standing idle is the honest pose for a body waiting for its owner.
+        //
+        // ⚠And when the skeleton cannot be posed at all, the answer is to leave
+        // it HIDDEN rather than draw it: the first two attempts at this bug both
+        // started a cycle and both changed nothing, because the cast below was
+        // failing silently -- this body's visual carries no motions, so it is a
+        // plain CKinematics and there is no track to play. (The renderer's own
+        // "blends=0" diagnostic counts through the same cast, which is why it
+        // read as "animated but idle" and sent me looking in the wrong place.)
+        IKinematicsAnimated* ka = smart_cast<IKinematicsAnimated*>(Visual());
+        if (!ka)
+        {
+            Msg("! [net] puppet body '%s' id=%u: skeleton has no motions -- left HIDDEN (a bind-pose mesh renders as spikes)", cName().c_str(), ID());
+        }
+        else
+        {
+            setVisible(TRUE);
+            LPCSTR names[] = {"norm_idle_0", "norm_torso_5_aim_0", "head_idle_0"};
+            for (LPCSTR n : names)
+            {
+                const MotionID m = ka->ID_Cycle_Safe(n);
+                if (m.valid())
+                    ka->PlayCycle(m, TRUE);
+                else
+                    Msg("! [net] puppet body '%s': no cycle '%s' on this skeleton", cName().c_str(), n);
+            }
+        }
+    }
+
+    Msg("* [net] CActor::net_Spawn DONE id=%u '%s' enabled=%d visible=%d", ID(), cName().c_str(), getEnabled() ? 1 : 0, getVisible() ? 1 : 0);
+#undef NET_SPAWN_CP
     return TRUE;
 }
 
@@ -247,12 +332,6 @@ void CActor::net_Destroy()
     xr_delete(m_sndShockEffector);
     xr_delete(m_pActorEffector);
     pCamBobbing = NULL;
-
-#ifdef DEBUG
-    LastPosS.clear();
-    LastPosH.clear();
-    LastPosL.clear();
-#endif
 
     processing_deactivate();
     m_holder = NULL;
@@ -428,94 +507,15 @@ void CActor::load(IReader& input_packet)
     inherited::load(input_packet);
     CInventoryOwner::load(input_packet);
     m_bOutBorder = !!(input_packet.r_u8());
-    if (ai().get_alife()->header().version() > 5)
+    if (alife_version() > 5)
         m_loaded_ph_box_id = input_packet.r_u8();
 }
 
-#ifdef DEBUG
-
-extern Flags32 dbg_net_Draw_Flags;
-
-void dbg_draw_piramid(Fvector pos, Fvector dir, float size, float xdir, u32 color)
-{
-    Fvector p0, p1, p2, p3, p4;
-    p0.set(size, size, 0.0f);
-    p1.set(-size, size, 0.0f);
-    p2.set(-size, -size, 0.0f);
-    p3.set(size, -size, 0.0f);
-    p4.set(0, 0, size * 4);
-
-    bool Double = false;
-    Fmatrix t;
-    t.identity();
-    if (_valid(dir) && dir.square_magnitude() > 0.01f)
-    {
-        t.k.normalize(dir);
-        Fvector::generate_orthonormal_basis(t.k, t.j, t.i);
-    }
-    else
-    {
-        t.rotateY(xdir);
-        Double = true;
-    }
-    t.c.set(pos);
-
-    //	Level().debug_renderer().draw_line(t, p0, p1, color);
-    //	Level().debug_renderer().draw_line(t, p1, p2, color);
-    //	Level().debug_renderer().draw_line(t, p2, p3, color);
-    //	Level().debug_renderer().draw_line(t, p3, p0, color);
-
-    //	Level().debug_renderer().draw_line(t, p0, p4, color);
-    //	Level().debug_renderer().draw_line(t, p1, p4, color);
-    //	Level().debug_renderer().draw_line(t, p2, p4, color);
-    //	Level().debug_renderer().draw_line(t, p3, p4, color);
-
-    if (!Double)
-    {
-        RCache.dbg_DrawTRI(t, p0, p1, p4, color);
-        RCache.dbg_DrawTRI(t, p1, p2, p4, color);
-        RCache.dbg_DrawTRI(t, p2, p3, p4, color);
-        RCache.dbg_DrawTRI(t, p3, p0, p4, color);
-    }
-    else
-    {
-        //		Fmatrix scale;
-        //		scale.scale(0.8f, 0.8f, 0.8f);
-        //		t.mulA_44(scale);
-        //		t.c.set(pos);
-
-        Level().debug_renderer().draw_line(t, p0, p1, color);
-        Level().debug_renderer().draw_line(t, p1, p2, color);
-        Level().debug_renderer().draw_line(t, p2, p3, color);
-        Level().debug_renderer().draw_line(t, p3, p0, color);
-
-        Level().debug_renderer().draw_line(t, p0, p4, color);
-        Level().debug_renderer().draw_line(t, p1, p4, color);
-        Level().debug_renderer().draw_line(t, p2, p4, color);
-        Level().debug_renderer().draw_line(t, p3, p4, color);
-    };
-};
-#endif
-
 void CActor::net_Save(NET_Packet& P)
 {
-#ifdef DEBUG
-    u32 pos;
-    Msg("Actor net_Save");
-
-    pos = P.w_tell();
-    inherited::net_Save(P);
-    Msg("inherited::net_Save() : %d", P.w_tell() - pos);
-
-    pos = P.w_tell();
-    m_pPhysics_support->in_NetSave(P);
-    P.w_u16(m_holderID);
-    Msg("m_pPhysics_support->in_NetSave() : %d", P.w_tell() - pos);
-#else
     inherited::net_Save(P);
     m_pPhysics_support->in_NetSave(P);
     P.w_u16(m_holderID);
-#endif
 }
 
 BOOL CActor::net_SaveRelevant() { return TRUE; }

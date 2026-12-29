@@ -9,6 +9,7 @@
 // (Source + Gravity + KillOld) simulated and drawn entirely on the GPU with a
 // resident pool + free-list. See gpu_particles_roadmap.md.
 #include "stdafx.h"
+#include "vk_render_view.h"
 #include "vk_descriptors.h"     // VK::DescriptorWriter
 #include "vk_rendering.h"     // VK::RenderingBuilder
 #include "vk_gpu_particles.h"
@@ -101,8 +102,9 @@ namespace {
     // set 2 = the Vol scatter volume (sampler3D). Only on the bindless path;
     // re-pointed at Vol's view when the volumes regenerate (Generation bumps).
     VkDescriptorSetLayout s_volSetLayout = VK_NULL_HANDLE;
-    VkDescriptorSet       s_volSet       = VK_NULL_HANDLE;
-    u32                   s_volBoundGen  = 0xFFFFFFFFu;   // != any real Generation()
+    VkDescriptorSet       s_volSet[VK::Vol::kScatterBanks]{}; // one immutable binding per scatter image
+    u32                   s_volBoundGen[VK::Vol::kScatterBanks] = { 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu };   // != any real Generation()
+    static_assert(VK::Vol::kScatterBanks == 4, "one unbound generation per bank above");
 
     // ---- Per-defId program registry (Phase 3 step 1) -----------------------
     // s_program holds Program[kMaxPrograms]. Slot 0 = authored campfire;
@@ -217,7 +219,8 @@ namespace {
         if (s_texSetLayout) { vkDestroyDescriptorSetLayout(VulkanHW.m_Device, s_texSetLayout, nullptr); s_texSetLayout = VK_NULL_HANDLE; }
         if (s_volSetLayout) { vkDestroyDescriptorSetLayout(VulkanHW.m_Device, s_volSetLayout, nullptr); s_volSetLayout = VK_NULL_HANDLE; }
         if (s_texSampler)   { vkDestroySampler(VulkanHW.m_Device, s_texSampler, nullptr);          s_texSampler   = VK_NULL_HANDLE; }
-        s_texSet = VK_NULL_HANDLE; s_volSet = VK_NULL_HANDLE; s_volBoundGen = 0xFFFFFFFFu;
+        s_texSet = VK_NULL_HANDLE; std::fill(std::begin(s_volSet), std::end(s_volSet), VkDescriptorSet(VK_NULL_HANDLE));
+        std::fill(std::begin(s_volBoundGen), std::end(s_volBoundGen), 0xFFFFFFFFu);
         destroy(s_mediaPipe);
         if (s_mediaLayout) { vkDestroyPipelineLayout(VulkanHW.m_Device, s_mediaLayout, nullptr); s_mediaLayout = VK_NULL_HANDLE; }
         if (s_mediaPool)   { vkDestroyDescriptorPool(VulkanHW.m_Device, s_mediaPool, nullptr);   s_mediaPool   = VK_NULL_HANDLE; }
@@ -500,9 +503,9 @@ bool Init()
 
         if (s_useTextures) {
             // Room for the bindless sprite array (set 1) + the froxel probe set (set 2).
-            VkDescriptorPoolSize tps{ VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kMaxPrograms + 1 };
+            VkDescriptorPoolSize tps{ VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kMaxPrograms + VK::Vol::kScatterBanks };
             VkDescriptorPoolCreateInfo tpci{ VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
-            tpci.maxSets       = 2;
+            tpci.maxSets       = 1 + VK::Vol::kScatterBanks;
             tpci.poolSizeCount = 1;
             tpci.pPoolSizes    = &tps;
             if (vkCreateDescriptorPool(VulkanHW.m_Device, &tpci, nullptr, &s_texPool) != VK_SUCCESS)
@@ -523,7 +526,7 @@ bool Init()
             if (s_volSetLayout == VK_NULL_HANDLE) s_useTextures = false;
         }
         if (s_useTextures) {
-            if (!VK::AllocSets(s_texPool, s_volSetLayout, 1, &s_volSet, "GP.Vol"))
+            if (!VK::AllocSets(s_texPool, s_volSetLayout, VK::Vol::kScatterBanks, s_volSet, "GP.Vol"))
                 s_useTextures = false;
         }
     }
@@ -585,8 +588,8 @@ bool Init()
         // Push is VERTEX-only on the procedural path; on the bindless path the
         // fragment also reads it (froxel probe strength/clamp). set2 = froxel probe.
         VkPushConstantRange pcr{
-            s_useTextures ? (VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT)
-                          : VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(DrawPush) };
+            VkShaderStageFlags(s_useTextures ? (VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT)
+                                             : VK_SHADER_STAGE_VERTEX_BIT), 0, sizeof(DrawPush) };
         VkDescriptorSetLayout sets[3] = { s_setLayout, s_texSetLayout, s_volSetLayout };
         VkPipelineLayoutCreateInfo plci{ VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
         plci.setLayoutCount         = s_useTextures ? 3u : 1u;  // set1 = sprites, set2 = froxel probe
@@ -905,6 +908,19 @@ bool SplatMedia(VkCommandBuffer cmd, VkBuffer accumBuf, const MediaSplatPush& pu
 // ==========================================================================
 // DispatchComputeAndDraw — init(once) → reset → emit → sim → build → draw
 // ==========================================================================
+// Two-slot pipeline: the sample list is per frame slot (extract of frame N+1 fills its own, record N reads its).
+struct WorldSamplesSlot { xr_vector<EmitterSample> v; u32 tag = u32(-1); };
+static RT::PerSlot<WorldSamplesSlot> s_worldSlots;
+
+void ExtractWorldEmitters()
+{
+    WorldSamplesSlot& ws = s_worldSlots.cur();
+    ws.v.clear();
+    ws.tag = RV().frameIndex;
+    if (!s_inited || s_failed || ps_r_gpu_particles == 0) return;   // same gate as DispatchComputeAndDraw
+    VK_GP_CollectWorldEmitters(ws.v, RV().fTimeDelta);
+}
+
 void DispatchComputeAndDraw(FrameContext& ctx)
 {
     if (!s_inited || s_failed || ps_r_gpu_particles == 0) return;
@@ -928,7 +944,7 @@ void DispatchComputeAndDraw(FrameContext& ctx)
     {
         std::lock_guard<std::mutex> g(s_releaseMx);
         for (size_t i = 0; i < s_pendingRelease.size();) {
-            if (Device.fTimeGlobal >= s_pendingRelease[i].when) {
+            if (RV().fTimeGlobal >= s_pendingRelease[i].when) {
                 const int sl = s_pendingRelease[i].slot;
                 if (sl >= 0 && (u32)sl < kMaxPrograms && --s_progInstances[sl] < 0)
                     s_progInstances[sl] = 0;   // defensive
@@ -939,10 +955,10 @@ void DispatchComputeAndDraw(FrameContext& ctx)
     }
 
     // ---- Gather emitter samples (camera + gp_spawn + real world .pe) ------
-    const float dt = Device.fTimeDelta;
+    const float dt = RV().fTimeDelta;
     static xr_vector<EmitterSample> samples;
     samples.clear();
-    Fvector camBelow = Device.vCameraPosition; camBelow.y -= 0.5f;
+    Fvector camBelow = RV().vCameraPosition; camBelow.y -= 0.5f;
 
     // (a) camera-pinned + gp_spawn world emitters (persistent accum in Emitter).
     for (Emitter& em : s_emitters) {
@@ -960,9 +976,14 @@ void DispatchComputeAndDraw(FrameContext& ctx)
         samples.push_back(es);
     }
 
-    // (b) real .pe emitters playing in the world (pull-based, render thread —
-    //     same g_DynamicVisuals walk CollectSmokeParticles already does).
-    VK_GP_CollectWorldEmitters(samples, dt);
+    // (b) real .pe emitters playing in the world -- pulled from the live effects (and it advances their
+    //     spawn accumulators), so since RENDER_THREAD_PLAN step 7 it is done by GPUParticles::ExtractWorldEmitters
+    //     in the PREPARE phase; here we only take the result.
+    {
+        const WorldSamplesSlot& ws = s_worldSlots.cur();
+        if (ws.tag == RV().frameIndex)
+            samples.insert(samples.end(), ws.v.begin(), ws.v.end());
+    }
 
     // ---- Convert samples → dense spawn-request gid ranges -----------------
     // Each request claims [firstSlot, firstSlot+count); the emit shader walks
@@ -1006,7 +1027,7 @@ void DispatchComputeAndDraw(FrameContext& ctx)
         sr.program   = es.program | (es.hud ? 0x80000000u : 0u);
         sr.count     = cnt;
         sr.firstSlot = emitCount;
-        sr.seed      = Device.dwFrame * 2654435761u + (numReq + 1u) * 2246822519u;
+        sr.seed      = RV().frameIndex * 2654435761u + (numReq + 1u) * 2246822519u;
         emitCount += cnt;
         ++numReq;
     }
@@ -1032,16 +1053,16 @@ void DispatchComputeAndDraw(FrameContext& ctx)
     memcpy(&push.spawnPos[3], &emitCount, 4);
     push.dt_gravity[0] = dt;
     push.dt_gravity[1] = 9.8f;
-    push.dt_gravity[2] = Device.fTimeGlobal;     // scroll time for Turbulence noise field
+    push.dt_gravity[2] = RV().fTimeGlobal;     // scroll time for Turbulence noise field
     // Camera basis for the Phase 4 depth sort (view-Z bucketing).
-    push.camPos[0]     = Device.vCameraPosition.x;
-    push.camPos[1]     = Device.vCameraPosition.y;
-    push.camPos[2]     = Device.vCameraPosition.z;
-    push.camForward[0] = Device.vCameraDirection.x;
-    push.camForward[1] = Device.vCameraDirection.y;
-    push.camForward[2] = Device.vCameraDirection.z;
+    push.camPos[0]     = RV().vCameraPosition.x;
+    push.camPos[1]     = RV().vCameraPosition.y;
+    push.camPos[2]     = RV().vCameraPosition.z;
+    push.camForward[0] = RV().vCameraDirection.x;
+    push.camForward[1] = RV().vCameraDirection.y;
+    push.camForward[2] = RV().vCameraDirection.z;
     push.maxParticles  = maxP;
-    push.frameSeed     = Device.dwFrame;
+    push.frameSeed     = RV().frameIndex;
     push.activeProgram = 0;                       // reserved
     push.numRequests   = numReq;
     push.numKills      = numKills;
@@ -1137,7 +1158,7 @@ void DispatchComputeAndDraw(FrameContext& ctx)
 
         VK::RenderingBuilder rb(ctx.extent);
         rb.Color(ctx.colorView)
-          .Depth(ctx.depthView, VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_STORE_OP_DONT_CARE);
+          .Depth(ctx.depthView, VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_STORE_OP_NONE);
 
         // ---- Froxel volumetric light-probe params (Stage-0 smoke lighting) --
         // Re-point set 2 at Vol's scatter volume when it (re)generates, then
@@ -1145,17 +1166,17 @@ void DispatchComputeAndDraw(FrameContext& ctx)
         // the additive / HUD draws). Bindless path only.
         float probeStrength = 0.0f, probeNear = 1.0f, probeLogFN = 1.0f;
         const float probeClamp = ps_r_vol_smoke_clamp;
-        if (s_useTextures && s_volSet && VK::Vol::Ready()) {
+        if (s_useTextures && s_volSet[VK::Vol::ScatterIndex()] && VK::Vol::Ready()) {
             const u32 gen = VK::Vol::Generation();
-            if (gen != s_volBoundGen) {
+            if (gen != s_volBoundGen[VK::Vol::ScatterIndex()]) {
                 VkImageView sv = VK::Vol::GetScatterView();
                 VkSampler   ss = VK::Vol::GetSampler();
                 if (sv && ss) {
-                    VK::DescriptorWriter(s_volSet).ImageSampler(0, sv, ss).Flush();
-                    s_volBoundGen = gen;
+                    VK::DescriptorWriter(s_volSet[VK::Vol::ScatterIndex()]).ImageSampler(0, sv, ss).Flush();
+                    s_volBoundGen[VK::Vol::ScatterIndex()] = gen;
                 }
             }
-            if (s_volBoundGen == gen && VK::Vol::Wanted() && VK::Vol::ProbeAvailableToGraphics()) {
+            if (s_volBoundGen[VK::Vol::ScatterIndex()] == gen && VK::Vol::Wanted() && VK::Vol::ProbeAvailableToGraphics()) {
                 const VK::Vol::GridZParams gz = VK::Vol::GetGridZ();
                 probeNear     = gz.nearZ;
                 probeLogFN    = gz.logFarNear;
@@ -1167,22 +1188,22 @@ void DispatchComputeAndDraw(FrameContext& ctx)
 
         DrawPush dpush{};
         static_assert(sizeof(Fmatrix) == 64, "Fmatrix 64 B");
-        memcpy(dpush.viewProj, &Device.mFullTransform, 64);
-        dpush.camRight[0] = Device.vCameraRight.x;
-        dpush.camRight[1] = Device.vCameraRight.y;
-        dpush.camRight[2] = Device.vCameraRight.z;
+        memcpy(dpush.viewProj, &RV().mFullTransform, 64);
+        dpush.camRight[0] = RV().vCameraRight.x;
+        dpush.camRight[1] = RV().vCameraRight.y;
+        dpush.camRight[2] = RV().vCameraRight.z;
         dpush.camRight[3] = probeNear;
-        dpush.camUp[0]    = Device.vCameraTop.x;
-        dpush.camUp[1]    = Device.vCameraTop.y;
-        dpush.camUp[2]    = Device.vCameraTop.z;
+        dpush.camUp[0]    = RV().vCameraTop.x;
+        dpush.camUp[1]    = RV().vCameraTop.y;
+        dpush.camUp[2]    = RV().vCameraTop.z;
         dpush.camUp[3]    = probeLogFN;
-        dpush.camPosStr[0] = Device.vCameraPosition.x;
-        dpush.camPosStr[1] = Device.vCameraPosition.y;
-        dpush.camPosStr[2] = Device.vCameraPosition.z;
+        dpush.camPosStr[0] = RV().vCameraPosition.x;
+        dpush.camPosStr[1] = RV().vCameraPosition.y;
+        dpush.camPosStr[2] = RV().vCameraPosition.z;
         dpush.camPosStr[3] = probeStrength;
-        dpush.camDirClamp[0] = Device.vCameraDirection.x;
-        dpush.camDirClamp[1] = Device.vCameraDirection.y;
-        dpush.camDirClamp[2] = Device.vCameraDirection.z;
+        dpush.camDirClamp[0] = RV().vCameraDirection.x;
+        dpush.camDirClamp[1] = RV().vCameraDirection.y;
+        dpush.camDirClamp[2] = RV().vCameraDirection.z;
         dpush.camDirClamp[3] = probeClamp;
 
         const VkShaderStageFlags pcStages = s_useTextures
@@ -1191,8 +1212,8 @@ void DispatchComputeAndDraw(FrameContext& ctx)
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s_drawLayout, 0, 1, &s_set[slot], 0, nullptr);
         if (s_useTextures && s_texSet)
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s_drawLayout, 1, 1, &s_texSet, 0, nullptr);
-        if (s_useTextures && s_volSet)
-            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s_drawLayout, 2, 1, &s_volSet, 0, nullptr);
+        if (s_useTextures && s_volSet[VK::Vol::ScatterIndex()])
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s_drawLayout, 2, 1, &s_volSet[VK::Vol::ScatterIndex()], 0, nullptr);
 
         const VkDeviceSize kCmd = sizeof(VkDrawIndirectCommand);   // 16 B
 
@@ -1213,7 +1234,7 @@ void DispatchComputeAndDraw(FrameContext& ctx)
         //      range [0, 0.02] so they sit on the weapon and never clip walls
         //      (mirrors the CPU HUD phase in vk_pass_particles). Probe off.
         DrawPush hpush = dpush;      // strength already 0
-        memcpy(hpush.viewProj, &Device.mFullTransform_hud2, 64);
+        memcpy(hpush.viewProj, &RV().mFullTransform_hud2, 64);
         vkCmdPushConstants(cmd, s_drawLayout, pcStages, 0, sizeof(hpush), &hpush);
         VkViewport hvp = vp; hvp.minDepth = 0.0f; hvp.maxDepth = 0.02f;
         vkCmdSetViewport(cmd, 0, 1, &hvp);

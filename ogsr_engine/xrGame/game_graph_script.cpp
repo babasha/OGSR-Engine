@@ -6,7 +6,7 @@
 //	Description : Game graph class script export
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "game_graph.h"
 #include "ai_space.h"
 

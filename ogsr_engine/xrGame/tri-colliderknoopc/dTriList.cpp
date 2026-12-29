@@ -1,11 +1,11 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 
 #include "dTriCollideK.h"
 #include "dxTriList.h"
 #include "dcTriListCollider.h"
 #include "../ExtendedGeom.h"
 #include "dcTriListCollider.cpp" // Allow inlining
-#include "../gameobject.h"
+#include "../GameObject.h"
 
 int dTriListClass = -1;
 
@@ -19,36 +19,6 @@ dcTriListCollider* GetData(dxGeom* TriList)
 inline bool ValidateCollision(dxGeom* o1, dxGeom* o2)
 {
     return dGeomGetUserData(o1)->b_static_colide;
-    /*
-    dxBody* b1 = dGeomGetBody(o1);
-
-    dxBody* b2 = dGeomGetBody(o2);
-
-
-
-    if (b1){
-
-        if (!dBodyIsEnabled(b1)){
-
-            b1 = 0;
-
-        }
-
-    }
-
-    if (b2){
-
-        if (!dBodyIsEnabled(b2)){
-
-            b2 = 0;
-
-        }
-
-    }
-
-    return b1 || b2;
-    */
-    // return true;
 }
 
 int dCollideSTL(dxGeom* TriList, dxGeom* Sphere, int Flags, dContactGeom* Contact, int Stride) noexcept
@@ -106,36 +76,6 @@ dColliderFn* dTriListColliderFn(int num)
 int dAABBTestTL(dxGeom* TriList, dxGeom* Object, dReal AABB[6]) noexcept { return 1; }
 
 void dDestroyTriList(dGeomID g) { xr_delete(((dxTriList*)dGeomGetClassData(g))->Collider); }
-
-/* External functions */
-
-void dGeomTriListSetCallback(dGeomID g, dTriCallback* Callback)
-{
-    dxTriList* Data = (dxTriList*)dGeomGetClassData(g);
-
-    Data->Callback = Callback;
-}
-
-dTriCallback* dGeomTriListGetCallback(dGeomID g)
-{
-    dxTriList* Data = (dxTriList*)dGeomGetClassData(g);
-
-    return Data->Callback;
-}
-
-void dGeomTriListSetArrayCallback(dGeomID g, dTriArrayCallback* ArrayCallback)
-{
-    dxTriList* Data = (dxTriList*)dGeomGetClassData(g);
-
-    Data->ArrayCallback = ArrayCallback;
-}
-
-dTriArrayCallback* dGeomTriListGetArrayCallback(dGeomID g)
-{
-    dxTriList* Data = (dxTriList*)dGeomGetClassData(g);
-
-    return Data->ArrayCallback;
-}
 
 dxGeom* dCreateTriList(dSpaceID space, dTriCallback* Callback, dTriArrayCallback* ArrayCallback)
 {

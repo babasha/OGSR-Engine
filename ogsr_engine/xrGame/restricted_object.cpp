@@ -6,11 +6,12 @@
 //	Description : Restricted object
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "restricted_object.h"
+#include "../xrCore/load_prof.h"   // restr.changed
 #include "space_restriction_manager.h"
 #include "xrServer_Objects_ALife_Monsters.h"
-#include "level.h"
+#include "Level.h"
 #include "ai_space.h"
 #include "level_graph.h"
 #include "space_restriction.h"
@@ -19,7 +20,7 @@
 #include "alife_simulator.h"
 #include "alife_object_registry.h"
 #include "game_graph.h"
-#include "custommonster.h"
+#include "CustomMonster.h"
 
 CRestrictedObject::~CRestrictedObject() {}
 
@@ -59,6 +60,8 @@ BOOL CRestrictedObject::net_Spawn(CSE_Abstract* data)
     VERIFY(monster);
     m_applied = false;
     m_removed = true;
+    m_lifted = false;
+    m_lifted_out = m_lifted_in = shared_str();
 
     string4096 temp0{}, temp1{};
 
@@ -79,6 +82,64 @@ BOOL CRestrictedObject::net_Spawn(CSE_Abstract* data)
 }
 
 void CRestrictedObject::net_Destroy() { Level().space_restriction_manager().unrestrict(m_object->ID()); }
+
+// the items of `add` not in `to` yet, appended to it
+static void join_unique(shared_str& to, const shared_str& add)
+{
+    string4096 result{}, item{};
+    xr_strcpy(result, to.size() ? *to : "");
+    for (int i = 0, n = _GetItemCount(add.size() ? *add : ""); i < n; ++i)
+    {
+        _GetItem(*add, i, item);
+        bool known = false;
+        string4096 have{};
+        for (int j = 0, m = _GetItemCount(result); j < m && !known; ++j)
+            known = !xr_strcmp(_GetItem(result, j, have), item);
+        if (known || !*item)
+            continue;
+        if (*result)
+            xr_strcat(result, ",");
+        xr_strcat(result, item);
+    }
+    to = result;
+}
+
+bool CRestrictedObject::restrictions_regiven() const
+{
+    CSpaceRestrictionManager& manager = Level().space_restriction_manager();
+    return manager.base_out_restrictions(object().ID()).size() != 0;
+}
+
+void CRestrictedObject::lift_restrictions()
+{
+    CSpaceRestrictionManager& manager = Level().space_restriction_manager();
+    // only the bounds kept to: the in ones are the anomaly fields a mod script
+    // hands a stalker as he nears them (zone_hvatalka, zharka...) -- 📏06-10
+    // 16:14, lifting those too had him walk into them
+    const shared_str out = manager.base_out_restrictions(object().ID());
+    const shared_str in = manager.base_in_restrictions(object().ID());
+    m_lifted = true;
+    if (!out.size())
+        return;
+
+    join_unique(m_lifted_out, out);
+    manager.restrict(object().ID(), "", in);
+    actual(false);
+}
+
+void CRestrictedObject::restore_restrictions()
+{
+    if (!m_lifted)
+        return;
+    m_lifted = false;
+    if (m_lifted_out.size() || m_lifted_in.size())
+    {
+        // whatever was given in the meantime stays given, joined with these
+        Level().space_restriction_manager().add_restrictions(object().ID(), m_lifted_out, "");
+        actual(false);
+    }
+    m_lifted_out = m_lifted_in = shared_str();
+}
 
 u32 CRestrictedObject::accessible_nearest(const Fvector& position, Fvector& result) const
 {
@@ -116,10 +177,6 @@ bool CRestrictedObject::accessible(u32 level_vertex_id) const
 bool CRestrictedObject::accessible(u32 level_vertex_id, float radius) const
 {
     START_PROFILE("Restricted Object/Accessible");
-#ifdef CRASH_ON_INVALID_VERTEX_ID
-    if (!ai().level_graph().valid_vertex_id(level_vertex_id))
-        return false;
-#endif
     VERIFY(ai().level_graph().valid_vertex_id(level_vertex_id));
     return (Level().space_restriction_manager().accessible(object().ID(), level_vertex_id, radius));
     STOP_PROFILE;
@@ -391,5 +448,8 @@ void CRestrictedObject::actual(bool value)
 {
     m_actual = value;
     if (!actual())
+    {
+        LoadProf::Scope _lp("restr.changed");
         m_object->on_restrictions_change();
+    }
 }

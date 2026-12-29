@@ -39,38 +39,6 @@
 // we compare them within an epsilon of tolerance
 //
 
-#if 0
-int inline equal(float x, float y, float eps = 1e-6)
-{
-    return (fabs(x-y) < eps); 
-} 
-
-int inline iszero(float x, float eps = 1e-6) 
-{
-    return fabs(x) < eps;
-}
-
-int inline greater_equal(float x, float y)
-{
-    return (x > y) || equal(x,y);
-}
-
-int inline less_equal(float x, float y)
-{
-    return (x < y) || equal(x,y);
-}
-
-int inline greater(float x, float y)
-{
-    return x > y && !equal(x,y);
-}
-
-int inline less(float x, float y)
-{
-    return x < y && !equal(x,y);
-}
-#endif
-
 void SimpleJtLimit::init(int jt_type, float a, float b, float c, float low, float high)
 {
     psi.Reset(a, b, c);
@@ -163,23 +131,6 @@ int SimpleJtLimit::Discontinuity(int family, float x[2]) const
     return n;
 }
 
-#if 0
-void sort(int m, float *temp)
-{
-    int i, j;
-
-    // sort the points
-    for (i = 0; i < m - 1; i++)
-	for (j = i+1; j < m; j++)
-	    if (temp[i] > temp[j])
-	    {
-		float t = temp[i];
-		temp[i] = temp[j];
-		temp[j] = t;
-	    }
-}
-#else
-
 void sort(int up, float a[])
 {
     int j;
@@ -200,8 +151,6 @@ void sort(int up, float a[])
         up = j;
     }
 }
-
-#endif
 
 int sort_intersections(int m, float* temp, float psi0, float psi1)
 {
@@ -296,14 +245,9 @@ void SimpleJtLimit::PsiLimits(AngleIntList& psi1, AngleIntList& psi2) const
         {
             for (int i = 0; i < (n - 1); i++)
             {
-#if 0
-		if (iszero(y[i]-y[i+1], eps))
-		    continue;
-#else
                 // Points are closer than 2 eps then interval is nonexistent
                 if (_abs(y[i] - y[i + 1]) < 2 * eps)
                     continue;
-#endif
 
                 clip(1, y[i] + eps, y[i + 1] - eps, limits.Low(), 2 * M_PI, psi1);
                 clip(1, y[i] + eps, y[i + 1] - eps, 0, limits.High(), psi1);
@@ -315,14 +259,9 @@ void SimpleJtLimit::PsiLimits(AngleIntList& psi1, AngleIntList& psi2) const
         {
             for (int i = 0; i < (n - 1); i++)
             {
-#if 0
-		if (iszero(y[i]-y[i+1], eps))
-		    continue;
-#else
                 // Points are closer than 2 eps then interval is nonexistent
                 if (_abs(y[i] - y[i + 1]) < 2 * eps)
                     continue;
-#endif
                 clip(1, y[i] + eps, y[i + 1] - eps, limits.Low(), limits.High(), psi1);
             }
 
@@ -381,8 +320,6 @@ void ComplexJtLimit::init(int jt_type, float a1, float b1, float c1, float a2, f
 //
 // Intervals where cos and sin are positive
 //
-static AngleInt PosSin(0, M_PI);
-static AngleInt PosCos(-M_PI / 2, M_PI / 2);
 
 float ComplexJtLimit::theta1(float v) const { return angle_normalize(atan2(sin_eq.eval(v), cos_eq.eval(v))); }
 float ComplexJtLimit::theta2(float v) const { return angle_normalize(atan2(-sin_eq.eval(v), -cos_eq.eval(v))); }
@@ -433,7 +370,6 @@ float ComplexJtLimit::theta_d(int family, float psi) const { return family == 1 
 //
 // Critical points are where deriv equation is 0
 //
-int ComplexJtLimit::CritPoints(float p[2]) const { return deriv.roots(p); }
 //
 // Note you cannot determine the singularities by looking where
 // the derivative is 0 because sometimes a singularity occurs

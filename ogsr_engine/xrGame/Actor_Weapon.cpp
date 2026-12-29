@@ -1,15 +1,15 @@
 // Actor_Weapon.cpp:	 для работы с оружием
 //////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 
-#include "actor.h"
-#include "actoreffector.h"
+#include "Actor.h"
+#include "ActorEffector.h"
 #include "Missile.h"
-#include "inventory.h"
-#include "weapon.h"
+#include "Inventory.h"
+#include "Weapon.h"
 #include "map_manager.h"
-#include "level.h"
+#include "Level.h"
 #include "CharacterPhysicsSupport.h"
 #include "EffectorShot.h"
 #include "WeaponMagazined.h"
@@ -17,6 +17,8 @@
 #include "../xr_3da/CustomHUD.h"
 #include "WeaponKnife.h"
 #include "WeaponBinoculars.h"
+#include "actor_suppression.h"
+#include "actor_aim_assist.h"
 
 constexpr float VEL_MAX = 10.f;
 constexpr float VEL_A_MAX = 10.f;
@@ -28,8 +30,9 @@ float CActor::GetWeaponAccuracy() const
 {
     CWeapon* W = smart_cast<CWeapon*>(inventory().ActiveItem());
 
+    // under fire the hands shake, aimed or not
     if (m_bZoomAimingMode && W && !GetWeaponParam(W, IsRotatingToZoom(), false))
-        return m_fDispAim;
+        return m_fDispAim * ActorSuppression::dispersion_factor();
 
     float dispersion = m_fDispBase * GetWeaponParam(W, Get_PDM_Base(), 1.0f);
 
@@ -57,7 +60,7 @@ float CActor::GetWeaponAccuracy() const
         }
     }
 
-    return dispersion;
+    return dispersion * ActorSuppression::dispersion_factor();
 }
 
 void CActor::g_fireParams(CHudItem* pHudItem, Fvector& fire_pos, Fvector& fire_dir, const bool for_cursor)
@@ -87,6 +90,9 @@ void CActor::g_fireParams(CHudItem* pHudItem, Fvector& fire_pos, Fvector& fire_d
             fire_dir = weapon->get_LastFD();
             fire_pos = weapon->get_LastShootPoint();
         }
+        // the pad's aim assist: a near miss goes onto the target (the weapon's own spread is added after this)
+        if (!for_cursor && Level().CurrentEntity() == this)
+            AimAssist::bend_shot(fire_pos, fire_dir);
     }
 }
 

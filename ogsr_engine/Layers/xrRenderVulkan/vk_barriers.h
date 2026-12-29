@@ -53,6 +53,12 @@ void MemoryBarrier(VkCommandBuffer cmd,
     VkPipelineStageFlags2 srcStage, VkAccessFlags2 srcAccess,
     VkPipelineStageFlags2 dstStage, VkAccessFlags2 dstAccess);
 
+// Global memory barrier on the legacy (sync1) vkCmdPipelineBarrier, for the passes
+// written against its flags. Argument order differs from MemoryBarrier above:
+// access pair first, then stage pair.
+void MemBarrier(VkCommandBuffer cmd, VkAccessFlags srcAccess, VkAccessFlags dstAccess,
+    VkPipelineStageFlags srcStage, VkPipelineStageFlags dstStage);
+
 // Inter-pass ordering for the shared color+depth swapchain attachments WITHOUT a
 // layout change. With the single-layout convention (image stays COLOR_ATTACHMENT
 // the whole frame) two consecutive dynamic-rendering passes that LOAD the same
@@ -102,9 +108,27 @@ struct ImageState
     // Make the image usable as (lay, stg, acc). Emits vkCmdPipelineBarrier2 only
     // when the layout differs or a write hazard exists; a read-after-read at the
     // same layout no-ops (the coalescing win) but is remembered for the next write.
-    void Require(VkCommandBuffer cmd, VkImageLayout lay,
+    // Returns TRUE when a barrier was actually emitted — so a caller deriving
+    // barriers can report what it really cost instead of re-deriving the hazard
+    // rule to guess (see the inter-pass derivation in vk_pass_registry.cpp).
+    // Every other caller ignores it, as before.
+    bool Require(VkCommandBuffer cmd, VkImageLayout lay,
                  VkPipelineStageFlags2 stg, VkAccessFlags2 acc,
                  u32 mipLevels = 1, u32 layerCount = 1);
+
+    // Require() split in two, so SEVERAL resources can share ONE
+    // vkCmdPipelineBarrier2 instead of paying a call each. Plan() answers the same
+    // hazard question and fills `out` with the barrier that Require would have
+    // submitted; the caller batches the barriers it collected and submits them
+    // together. Returns false when no barrier is needed.
+    // ⚠ Plan() ADVANCES THE TRACKED STATE as if the barrier had been submitted —
+    // it has to, or a second Plan() on the same resource in the same batch would
+    // re-derive from a state the first one already superseded. So a caller that
+    // gets true MUST submit what it was handed. Use Require() unless you are
+    // actually batching.
+    bool Plan(VkImageMemoryBarrier2& out, VkImageLayout lay,
+              VkPipelineStageFlags2 stg, VkAccessFlags2 acc,
+              u32 mipLevels = 1, u32 layerCount = 1);
 
     bool Valid() const { return image != VK_NULL_HANDLE; }
 };

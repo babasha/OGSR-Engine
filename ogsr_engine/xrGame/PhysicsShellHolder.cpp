@@ -1,4 +1,5 @@
-#include "stdafx.h"
+#include "StdAfx.h"
+#include "../xrCore/load_prof.h"   // per-spawn breakdown
 #include "PhysicsShellHolder.h"
 #include "PhysicsShell.h"
 #include "xrMessages.h"
@@ -10,8 +11,8 @@
 #include "PHScriptCall.h"
 #include "CustomRocket.h"
 #include "Grenade.h"
-#include "phworld.h"
-#include "phactivationshape.h"
+#include "PHWorld.h"
+#include "PHActivationShape.h"
 #include "phvalide.h"
 #include "PHElement.h"
 #include "PHMovementControl.h"
@@ -23,6 +24,45 @@ CPhysicsShellHolder::CPhysicsShellHolder() { init(); }
 CPhysicsShellHolder::~CPhysicsShellHolder()
 {
     xr_delete(m_ph_sound_player);
+}
+
+void CPhysicsShellHolder::OnEvent(NET_Packet& P, u16 type)
+{
+    if (type == GE_PROP_TRANSFORM)
+    {
+        Fvector pos, angle;
+        P.r_vec3(pos);
+        P.r_vec3(angle);
+
+        const Fvector was = Position();
+
+        Fmatrix m;
+        m.setXYZ(angle);
+        m.translate_over(pos);
+        XFORM().set(m);
+
+        // ⚠And the BODY, not only the transform. A physics object's XFORM is an
+        // output: PHObjectPositionUpdate overwrites it from the shell every
+        // frame the shell exists, so setting the matrix alone moves the crate
+        // for exactly one frame and then ODE puts it back. Moving the body is
+        // what actually moves the thing.
+        //
+        // ⭐Safe on a pinned body: Fix() sets no-update-position mode and an
+        // infinite mass, it does not weld the body to the world with a joint,
+        // so dBodySetPosition still does what it says.
+        if (m_pPhysicsShell)
+            m_pPhysicsShell->SetTransform(m);
+
+        // ⭐Said out loud on the RECEIVING end, permanently. This is an operator
+        // action, one line per human decision, so it costs nothing -- and it is
+        // the only thing that can distinguish "the client never got the event"
+        // from "the client got it and the object did not move", which are two
+        // entirely different bugs that present identically to somebody standing
+        // in the room.
+        Msg("~ [prop] %s (id %u) moved %.2fm to (%.1f, %.1f, %.1f) yaw %.0f by the server", cName().c_str(), ID(), was.distance_to(pos), VPUSH(pos), rad2deg(angle.y));
+    }
+
+    inherited::OnEvent(P, type);
 }
 
 void CPhysicsShellHolder::net_Destroy()
@@ -47,6 +87,7 @@ void CPhysicsShellHolder::net_Destroy()
 static u8 st_enable_state = (u8)stNotDefitnite;
 BOOL CPhysicsShellHolder::net_Spawn(CSE_Abstract* DC)
 {
+    LoadProf::Scope _lpNetSpawn("physholder.net_Spawn");
     CParticlesPlayer::net_SpawnParticles();
     st_enable_state = (u8)stNotDefitnite;
     b_sheduled = true;
@@ -108,33 +149,33 @@ void CPhysicsShellHolder::correct_spawn_pos()
     Fvector c;
     get_box(PPhysicsShell(), XFORM(), size, c);
 
+    // ⚠A visual with no collision shape gives a box with no volume, and ODE
+    // cannot make a body out of that: dCreateBox with a zero extent leaves the
+    // body in a state dBodyStateValide rejects, and the assert takes the whole
+    // process down. It happens on a headless host, where every visual comes up
+    // through the null kinematics stub -- an actor merely DROPPING an empty
+    // magazine was enough. There is nothing to settle a shapeless object
+    // against, so the correction is skipped rather than attempted.
+    if (!_valid(size) || !_valid(c) || size.x <= EPS_L || size.y <= EPS_L || size.z <= EPS_L)
+    {
+        static bool s_warned = false;
+        if (!s_warned)
+        {
+            s_warned = true;
+            Msg("! [physics] '%s' has no collision volume (%.3f x %.3f x %.3f) -- spawn position left as is", cName().c_str(), size.x, size.y, size.z);
+        }
+        return;
+    }
+
     CPHActivationShape activation_shape;
     activation_shape.Create(c, size, this);
     activation_shape.set_rotation(XFORM());
     PPhysicsShell()->DisableCollision();
     activation_shape.Activate(size, 1, 1.f, M_PI / 8.f);
-    ////	VERIFY								(valid_pos(activation_shape.Position(),phBoundaries));
-    //	if (!valid_pos(activation_shape.Position(),phBoundaries)) {
-    //		CPHActivationShape				activation_shape;
-    //		activation_shape.Create			(c,size,this);
-    //		activation_shape.set_rotation	(XFORM());
-    //		activation_shape.Activate		(size,1,1.f,M_PI/8.f);
-    ////		VERIFY							(valid_pos(activation_shape.Position(),phBoundaries));
-    //	}
 
     PPhysicsShell()->EnableCollision();
 
     Fvector ap = activation_shape.Position();
-#ifdef DEBUG
-    if (!valid_pos(ap, phBoundaries))
-    {
-        Msg("not valid position	%f,%f,%f", ap.x, ap.y, ap.z);
-        Msg("size	%f,%f,%f", size.x, size.y, size.z);
-        Msg("Object: %s", Name());
-        Msg("Visual: %s", *(cNameVisual()));
-        Msg("Object	pos	%f,%f,%f", Position().x, Position().y, Position().z);
-    }
-#endif // DEBUG
     VERIFY(valid_pos(activation_shape.Position(), phBoundaries));
 
     Fmatrix trans;
@@ -148,7 +189,8 @@ void CPhysicsShellHolder::correct_spawn_pos()
 void CPhysicsShellHolder::activate_physic_shell()
 {
     VERIFY(!m_pPhysicsShell);
-    create_physic_shell();
+    LoadProf::Scope _lp("ph.activate"); // [frame prof]: a dropped weapon's shell (GE_OWNERSHIP_REJECT 28 ms, v218)
+    { LoadProf::Scope _p("ph.create"); create_physic_shell(); }
     Fvector l_fw, l_up;
     l_fw.set(XFORM().k);
     l_up.set(XFORM().j);
@@ -161,7 +203,7 @@ void CPhysicsShellHolder::activate_physic_shell()
     l_fw.mul(2.f);
     l_p2.c.add(l_fw);
 
-    m_pPhysicsShell->Activate(l_p1, 0, l_p2);
+    { LoadProf::Scope _p("ph.shell_activate"); m_pPhysicsShell->Activate(l_p1, 0, l_p2); }
     if (H_Parent() && H_Parent()->Visual())
     {
         smart_cast<IKinematics*>(H_Parent()->Visual())->CalculateBones_Invalidate();
@@ -173,7 +215,7 @@ void CPhysicsShellHolder::activate_physic_shell()
     smart_cast<IKinematics*>(Visual())->CalculateBones_Invalidate();
     smart_cast<IKinematics*>(Visual())->CalculateBones();
     //	XFORM().set					(l_p1);
-    correct_spawn_pos();
+    { LoadProf::Scope _p("ph.correct_spawn"); correct_spawn_pos(); }
 
     Fvector overriden_vel;
     if (ActivationSpeedOverriden(overriden_vel, true))

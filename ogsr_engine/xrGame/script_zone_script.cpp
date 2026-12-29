@@ -6,7 +6,7 @@
 //	Description : Script zone object script export
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "script_zone.h"
 #include "smart_zone.h"
 

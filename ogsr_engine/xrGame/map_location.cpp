@@ -1,10 +1,10 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "map_location.h"
 #include "map_spot.h"
 #include "map_manager.h"
 
-#include "level.h"
-#include "..\xr_3da\xr_object.h"
+#include "Level.h"
+#include "../xr_3da/xr_object.h"
 #include "ai_space.h"
 #include "game_graph.h"
 #include "xrServer.h"
@@ -13,7 +13,7 @@
 #include "ui/UIMap.h"
 #include "alife_simulator.h"
 #include "graph_engine.h"
-#include "actor.h"
+#include "Actor.h"
 #include "ai_object_location.h"
 #include "alife_object_registry.h"
 #include "relation_registry.h"
@@ -124,6 +124,7 @@ void CMapLocation::LoadSpot(LPCSTR type, bool bReload)
             if (!m_level_spot)
                 m_level_spot = xr_new<CMapSpot>(this);
             m_level_spot->Load(g_uiSpotXml, str);
+            m_level_spot_name = str;
         }
         else
         {
@@ -428,32 +429,6 @@ void CMapLocation::UpdateSpot(CUICustomMap* map, CMapSpot* sp)
                     }
                 }
             }
-#ifdef DEBUG
-
-            if (!bDone)
-            {
-                Msg("Error. Path from actor to selected map spot does not contain level changer :(");
-                Msg("Path:");
-                xr_vector<u32>::iterator it = map_point_path.begin();
-                xr_vector<u32>::iterator it_e = map_point_path.end();
-                for (; it != it_e; ++it)
-                {
-                    //					Msg("%d-%s",(*it),ai().game_graph().vertex(*it));
-                    Msg("[%d] level[%s]", (*it), *ai().game_graph().header().level(ai().game_graph().vertex(*it)->level_id()).name());
-                }
-                Msg("Available LevelChangers:");
-                xr_vector<CLevelChanger*>::iterator lit, lit_e;
-                lit_e = g_lchangers.end();
-                for (lit = g_lchangers.begin(); lit != lit_e; ++lit)
-                {
-                    GameGraph::_GRAPH_ID gid = (*lit)->ai_location().game_vertex_id();
-                    Msg("[%d]", gid);
-                    Fvector p = ai().game_graph().vertex(gid)->level_point();
-                    Msg("lch_name=%s pos=%f %f %f", *ai().game_graph().header().level(ai().game_graph().vertex(gid)->level_id()).name(), p.x, p.y, p.z);
-                }
-            }
-
-#endif // DEBUG
             if (bDone)
             {
                 Fvector2 position;
@@ -525,6 +500,25 @@ void CMapLocation::UpdateLevelMap(CUICustomMap* map)
         return;
     if (SpotEnabled())
         UpdateSpot(map, sp);
+}
+
+// UpdateLevelMap + UpdateSpot's tests, without a legacy map to attach to.
+bool CMapLocation::PdaSpot(const shared_str& level_name, Fvector2& pos)
+{
+    if (!m_level_spot || !SpotEnabled() || LevelName() != level_name)
+        return false;
+    if (ai().get_alife() && !IsUserDefined())
+    {
+        CSE_ALifeDynamicObject* obj = ai().alife().objects().object(m_objectID, true);
+        if (!obj)
+            return false;
+        if (m_flags.test(eHideInOffline) && !obj->m_bOnline)
+            return false;
+        if (!obj->m_flags.test(CSE_ALifeObject::flVisibleForMap))
+            return false;
+    }
+    pos = Position();
+    return true;
 }
 
 u16 CMapLocation::AddRef()
@@ -650,7 +644,12 @@ bool CRelationMapLocation::Update()
 
     bool bAlive = true;
 
-    m_last_relation = ALife::eRelationTypeFriend;
+    // 📏12-10-2026 Switch fight: every NPC's map spot asked RELATION_REGISTRY for its relation to the actor on every
+    // frame. The spot's colour now follows relation / death within ~250 ms (staggered by id so the spots do not all
+    // refresh in one frame); whether the owner still exists is still checked each frame.
+    const bool refresh = Device.dwTimeGlobal >= m_relation_next;
+    if (refresh)
+        m_relation_next = Device.dwTimeGlobal + 200 + (m_pInvOwnerEntityID * 37u) % 100u;
 
     if (ai().get_alife())
     {
@@ -661,6 +660,8 @@ bool CRelationMapLocation::Update()
         pAct = smart_cast<CSE_ALifeTraderAbstract*>(ai().alife().objects().object(m_pInvOwnerActorID, true));
         if (!pEnt || !pAct)
             return false;
+        if (!refresh)
+            return true;
         m_last_relation = RELATION_REGISTRY().GetRelationType(pEnt, pAct);
         CSE_ALifeCreatureAbstract* pCreature = smart_cast<CSE_ALifeCreatureAbstract*>(temp);
         if (pCreature) // maybe trader ?
@@ -675,6 +676,8 @@ bool CRelationMapLocation::Update()
         pAct = smart_cast<CInventoryOwner*>(Level().Objects.net_Find(m_pInvOwnerActorID));
         if (!pEnt || !pAct)
             return false;
+        if (!refresh)
+            return true;
         m_last_relation = RELATION_REGISTRY().GetRelationType(pEnt, pAct);
         CEntityAlive* pEntAlive = smart_cast<CEntityAlive*>(pEnt);
         if (pEntAlive)
@@ -733,10 +736,5 @@ void CRelationMapLocation::UpdateLevelMap(CUICustomMap* map)
         inherited::UpdateLevelMap(map);
 }
 
-#ifdef DEBUG
-void CRelationMapLocation::Dump()
-{
-    inherited::Dump();
-    Msg("--CRelationMapLocation m_curr_spot_name=[%s]", *m_curr_spot_name);
-}
-#endif
+bool CRelationMapLocation::PdaSpot(const shared_str& level_name, Fvector2& pos) { return IsVisible() && inherited::PdaSpot(level_name, pos); }
+

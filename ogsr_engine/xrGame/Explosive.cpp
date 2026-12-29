@@ -2,36 +2,32 @@
 //
 //////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 
-#include "explosive.h"
+#include "Explosive.h"
 
 #include "PhysicsShell.h"
-#include "entity.h"
+#include "Entity.h"
 //#include "PSObject.h"
 #include "ParticlesObject.h"
 
 //для вызова статических функций поражения осколками
 #include "Weapon.h"
 
-#include "actor.h"
-#include "actoreffector.h"
-#include "level.h"
-#include "level_bullet_manager.h"
-#include "xrmessages.h"
-#include "../xr_3da/gamemtllib.h"
+#include "Actor.h"
+#include "ActorEffector.h"
+#include "Level.h"
+#include "Level_Bullet_Manager.h"
+#include "xrMessages.h"
+#include "../xr_3da/GameMtlLib.h"
 #include "clsid_game.h"
-#ifdef DEBUG
-#include "../xr_3da/StatGraph.h"
-#include "PHDebug.h"
-#endif
 #include "Physics.h"
 #include "MathUtils.h"
-#include "phvalidevalues.h"
+#include "PHValideValues.h"
 #include "PHActivationShape.h"
 #include "game_base_space.h"
 
-#include "..\Include/xrRender/Kinematics.h"
+#include "../Include/xrRender/Kinematics.h"
 #include "../xr_3da/IGame_Persistent.h"
 
 #define EFFECTOR_RADIUS 30.f
@@ -151,19 +147,7 @@ void CExplosive::net_Destroy()
 
 struct SExpQParams
 {
-#ifdef DEBUG
-
-    SExpQParams(const Fvector& ec, const Fvector& d)
-    {
-        shoot_factor = 1.f;
-        source_p.set(ec);
-        l_dir.set(d);
-    }
-    Fvector source_p;
-    Fvector l_dir;
-#else
     SExpQParams() { shoot_factor = 1.f; }
-#endif
 
     float shoot_factor;
 };
@@ -189,17 +173,6 @@ ICF static BOOL grenade_hit_callback(collide::rq_result& result, LPVOID params)
     }
     SGameMtl* mtl = GMLib.GetMaterialByIdx(mtl_idx);
     ep.shoot_factor *= mtl->fShootFactor;
-#ifdef DEBUG
-    if (ph_dbg_draw_mask.test(phDbgDrawExplosions))
-    {
-        Fvector p;
-        p.set(ep.l_dir);
-        p.mul(result.range);
-        p.add(ep.source_p);
-        u8 c = u8(mtl->fShootFactor * 255.f);
-        DBG_DrawPoint(p, 0.1f, D3DCOLOR_XRGB(255 - c, 0, c));
-    }
-#endif
     return (ep.shoot_factor > 0.01f);
 }
 
@@ -225,16 +198,6 @@ float CExplosive::ExplosionEffect(collide::rq_results& storage, CExplosive* exp_
             effective_volume = ph_volume;
     }
     float effect = 0.f;
-#ifdef DEBUG
-    if (ph_dbg_draw_mask.test(phDbgDrawExplosions))
-    {
-        Fmatrix dbg_box_m;
-        dbg_box_m.set(obj_xform);
-        dbg_box_m.c.set(l_c);
-        obj_xform.transform(dbg_box_m.c);
-        DBG_DrawOBB(dbg_box_m, l_d, D3DCOLOR_XRGB(255, 255, 0));
-    }
-#endif
 
     for (u16 i = 0; i < TEST_RAYS_PER_OBJECT; ++i)
     {
@@ -258,37 +221,10 @@ float CExplosive::ExplosionEffect(collide::rq_results& storage, CExplosive* exp_
             return 1.f;
 
         l_dir.mul(1.f / mag);
-#ifdef DEBUG
-        if (ph_dbg_draw_mask.test(phDbgDrawExplosions))
-        {
-            DBG_DrawPoint(l_source_p, 0.1f, D3DCOLOR_XRGB(0, 0, 255));
-            DBG_DrawPoint(l_end_p, 0.1f, D3DCOLOR_XRGB(0, 0, 255));
-            DBG_DrawLine(l_source_p, l_end_p, D3DCOLOR_XRGB(0, 0, 255));
-        }
-#endif
 
-#ifdef DEBUG
-        float l_S = effective_volume * (_abs(l_dir.dotproduct(obj_xform.i)) / l_d.x + _abs(l_dir.dotproduct(obj_xform.j)) / l_d.y + _abs(l_dir.dotproduct(obj_xform.k)) / l_d.z);
-        float add_eff = _sqrt(l_S / max_s) * TestPassEffect(l_source_p, l_dir, mag, expl_radius, storage, blasted_obj);
-        effect += add_eff;
-        if (ph_dbg_draw_mask.test(phDbgDrawExplosions))
-        {
-            Msg("dist %f,effect R %f", mag, expl_radius);
-            Msg("test pass effect %f", add_eff);
-            Msg("S effect %f", _sqrt(l_S / max_s));
-            Msg("dist/overlap effect, %f", add_eff / _sqrt(l_S / max_s));
-        }
-#else
         float l_S = effective_volume * (_abs(l_dir.dotproduct(obj_xform.i)) / l_d.x + _abs(l_dir.dotproduct(obj_xform.j)) / l_d.y + _abs(l_dir.dotproduct(obj_xform.k)) / l_d.z);
         effect += _sqrt(l_S / max_s) * TestPassEffect(l_source_p, l_dir, mag, expl_radius, storage, blasted_obj);
-#endif
     }
-#ifdef DEBUG
-    if (ph_dbg_draw_mask.test(phDbgDrawExplosions))
-    {
-        Msg("damage effect %f", effect / TEST_RAYS_PER_OBJECT);
-    }
-#endif
     return effect / TEST_RAYS_PER_OBJECT;
 }
 float CExplosive::TestPassEffect(const Fvector& source_p, const Fvector& dir, float range, float ef_radius, collide::rq_results& storage, CObject* blasted_obj)
@@ -301,11 +237,7 @@ float CExplosive::TestPassEffect(const Fvector& source_p, const Fvector& dir, fl
         VERIFY(!fis_zero(dir.square_magnitude()));
         collide::ray_defs RD(source_p, dir, range, CDB::OPT_CULL, collide::rqtBoth);
         VERIFY(!fis_zero(RD.dir.square_magnitude()));
-#ifdef DEBUG
-        SExpQParams ep(source_p, dir);
-#else
         SExpQParams ep;
-#endif
         g_pGameLevel->ObjectSpace.RayQuery(storage, RD, grenade_hit_callback, &ep, NULL, blasted_obj);
         shoot_factor = ep.shoot_factor;
     }
@@ -324,13 +256,6 @@ void CExplosive::Explode()
 
     Fvector& pos = m_vExplodePos;
     Fvector& dir = m_vExplodeDir;
-#ifdef DEBUG
-    if (ph_dbg_draw_mask.test(phDbgDrawExplosions))
-    {
-        DBG_OpenCashedDraw();
-        DBG_DrawPoint(pos, 0.3f, D3DCOLOR_XRGB(255, 0, 0));
-    }
-#endif
 
     g_pGamePersistent->GrassBendersAddExplosion(cast_game_object()->ID(), pos, {0, -99, 0}, 1.33f, ps_ssfx_int_grass_params_2.y, ps_ssfx_int_grass_params_2.x, m_fBlastRadius * 2.0f);
 
@@ -420,12 +345,6 @@ void CExplosive::Explode()
     ActivateExplosionBox(m_vExplodeSize, m_vExplodePos);
     STOP_PROFILE
     //---------------------------------------------------------------------
-#ifdef DEBUG
-    if (ph_dbg_draw_mask.test(phDbgDrawExplosions))
-    {
-        DBG_ClosedCashedDraw(100000);
-    }
-#endif
     //////////////////////////////////////////////////////////////////////////
     // Explode Effector	//////////////
     CGameObject* GO = smart_cast<CGameObject*>(Level().CurrentEntity());
@@ -667,13 +586,6 @@ void CExplosive::ExplodeWaveProcessObject(collide::rq_results& storage, CPhysics
     else
         return; //мне непонятно зачем наносить хит от взрыва по объектам не имеющим вижуал - поэтому игнорируем
 
-#ifdef DEBUG
-    if (ph_dbg_draw_mask.test(phDbgDrawExplosions))
-    {
-        DBG_OpenCashedDraw();
-    }
-#endif
-
     float l_effect = ExplosionEffect(storage, this, l_pGO, m_vExplodePos, m_fBlastRadius);
     float l_impuls = m_fBlastHitImpulse * l_effect;
     float l_hit = m_fBlastHit * l_effect;
@@ -701,12 +613,6 @@ void CExplosive::ExplodeWaveProcessObject(collide::rq_results& storage, CPhysics
         HS.Write_Packet(P);
         cast_game_object()->u_EventSend(P);
     }
-#ifdef DEBUG
-    if (ph_dbg_draw_mask.test(phDbgDrawExplosions))
-    {
-        DBG_ClosedCashedDraw(100000);
-    }
-#endif
 }
 struct SRemovePred
 {
@@ -748,6 +654,10 @@ void CExplosive::net_Relcase(CObject* O)
 {
     if (O->ID() == m_iCurrentParentID)
         m_iCurrentParentID = u16(-1);
+
+    // every grenade in every inventory x every destroyed object: no cast for the usual empty list
+    if (m_blasted_objects.empty())
+        return;
 
     BLASTED_OBJECTS_I I = std::find(m_blasted_objects.begin(), m_blasted_objects.end(), smart_cast<CPhysicsShellHolder*>(O));
     if (m_blasted_objects.end() != I)

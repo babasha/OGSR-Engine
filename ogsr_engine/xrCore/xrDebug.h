@@ -1,6 +1,15 @@
 #pragma once
 
+// __debugbreak() -- MSVC intrinsic, breaks into an attached debugger.
+// raise(SIGTRAP) is the real POSIX equivalent: gdb/lldb intercept SIGTRAP by
+// default the same way, and without a debugger attached both terminate the
+// process, same fallback behavior.
+#ifdef _MSC_VER
 #define DEBUG_INVOKE __debugbreak()
+#else
+#include <csignal>
+#define DEBUG_INVOKE raise(SIGTRAP)
+#endif
 
 class XRCORE_API xrDebug
 {

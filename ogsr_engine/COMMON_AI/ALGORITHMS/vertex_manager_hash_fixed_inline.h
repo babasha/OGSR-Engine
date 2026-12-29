@@ -10,7 +10,7 @@
 
 #define TEMPLATE_SPECIALIZATION \
     template <typename _path_id_type, typename _index_type, u32 hash_size, u32 fix_size> \
-    template <template <typename _T> class _vertex, template <typename _T1, typename _T2> class _index_vertex, typename _data_storage>
+    template <template <typename> class _vertex, template <typename, typename> class _index_vertex, typename _data_storage>
 
 #define CHashFixedVertexManager CVertexManagerHashFixed<_path_id_type, _index_type, hash_size, fix_size>::CDataStorage<_vertex, _index_vertex, _data_storage>
 
@@ -61,7 +61,7 @@ TEMPLATE_SPECIALIZATION
 IC void CHashFixedVertexManager::add_closed(CGraphVertex& vertex) { vertex.opened() = 0; }
 
 TEMPLATE_SPECIALIZATION
-IC typename CHashFixedVertexManager::_path_id_type CHashFixedVertexManager::current_path_id() const { return (m_current_path_id); }
+IC auto CHashFixedVertexManager::current_path_id() const -> _path_id_type { return (m_current_path_id); }
 
 TEMPLATE_SPECIALIZATION
 IC bool CHashFixedVertexManager::is_opened(const CGraphVertex& vertex) const { return (vertex.opened()); }
@@ -86,7 +86,7 @@ TEMPLATE_SPECIALIZATION
 IC bool CHashFixedVertexManager::is_closed(const CGraphVertex& vertex) const { return (!is_opened(vertex)); }
 
 TEMPLATE_SPECIALIZATION
-IC typename CHashFixedVertexManager::CGraphVertex& CHashFixedVertexManager::get_node(const _index_type& vertex_id) const
+IC auto CHashFixedVertexManager::get_node(const _index_type& vertex_id) const -> CGraphVertex&
 {
     VERIFY(is_visited(vertex_id));
     CGraphIndexVertex* vertex = m_hash[hash_index(vertex_id)];
@@ -94,13 +94,10 @@ IC typename CHashFixedVertexManager::CGraphVertex& CHashFixedVertexManager::get_
         if (vertex->m_vertex->index() == vertex_id)
             return (*vertex->m_vertex);
     NODEFAULT;
-#ifdef DEBUG
-    return (*vertex->m_vertex);
-#endif
 }
 
 TEMPLATE_SPECIALIZATION
-IC typename CHashFixedVertexManager::CGraphVertex& CHashFixedVertexManager::create_vertex(CGraphVertex& vertex, const _index_type& vertex_id)
+IC auto CHashFixedVertexManager::create_vertex(CGraphVertex& vertex, const _index_type& vertex_id) -> CGraphVertex&
 {
     // allocating new index node
     VERIFY(m_vertex_count < fix_size);

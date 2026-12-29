@@ -1,4 +1,4 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "controller.h"
 #include "controller_state_manager.h"
 #include "../controlled_entity.h"
@@ -7,14 +7,13 @@
 #include "../../../ActorCondition.h"
 #include "../ai_monster_effector.h"
 #include "../../../../Include/xrRender/KinematicsAnimated.h"
-#include "../../../level.h"
+#include "../../../Level.h"
 #include "../../../sound_player.h"
 #include "../../../ai_monster_space.h"
 #include "../../../UIGameCustom.h"
 #include "../../../ui/UIStatic.h"
 
 #include "../monster_velocity_space.h"
-#include "../../../level_debug.h"
 #include "../../../game_object_space.h"
 #include "../../../detail_path_manager.h"
 #include "../../../ai_space.h"
@@ -40,13 +39,7 @@
 #include "controller_psy_hit.h"
 #include "../monster_cover_manager.h"
 #include "controller_psy_aura.h"
-#include "../../../hudmanager.h"
-
-/*
-#ifdef DEBUG
-#	include <dinput.h>
-#endif
-*/
+#include "../../../HUDManager.h"
 
 const u32 _pmt_psy_attack_delay = 2000;
 const float _pmt_psy_attack_min_angle = deg(5);
@@ -72,13 +65,6 @@ CController::CController()
     m_psy_hit = xr_new<CControllerPsyHit>();
 
     control().add(m_psy_hit, ControlCom::eComCustom1);
-
-    /*
-    #ifdef DEBUG
-        P1.set(0.f,0.f,0.f);
-        P2.set(0.f,0.f,0.f);
-    #endif
-    */
 }
 
 CController::~CController()
@@ -169,10 +155,6 @@ void CController::Load(LPCSTR section)
 
     anim().AddTransition(PS_STAND, PS_SIT, eAnimStandSitDown, false);
     anim().AddTransition(PS_SIT, PS_STAND, eAnimSitStandUp, false);
-
-#ifdef DEBUG
-    anim().accel_chain_test();
-#endif
 
     m_velocity_move_fwd.Load(section, "Velocity_MoveFwd");
     m_velocity_move_bkwd.Load(section, "Velocity_MoveBkwd");
@@ -271,21 +253,6 @@ void CController::UpdateControlled()
     }
 }
 
-void CController::set_controlled_task(u32 task)
-{
-    if (!HasUnderControl())
-        return;
-
-    const CEntity* object = ((((ETask)task) == eTaskNone) ? 0 : ((((ETask)task) == eTaskFollow) ? this : EnemyMan.get_enemy()));
-
-    for (u32 i = 0; i < m_controlled_objects.size(); i++)
-    {
-        CControlledEntityBase* entity = smart_cast<CControlledEntityBase*>(m_controlled_objects[i]);
-        entity->get_data().m_object = object;
-        entity->get_data().m_task = (ETask)task;
-    }
-}
-
 void CController::CheckSpecParams(u32 spec_params)
 {
     if ((spec_params & ASP_CHECK_CORPSE) == ASP_CHECK_CORPSE)
@@ -304,16 +271,6 @@ void CController::InitThink()
         if (base->EnemyMan.get_enemy())
             EnemyMemory.add_enemy(base->EnemyMan.get_enemy(), base->EnemyMan.get_enemy_position(), base->EnemyMan.get_enemy_vertex(), base->EnemyMan.get_enemy_time_last_seen());
     }
-}
-
-void CController::play_control_sound_start()
-{
-    Fvector pos = EnemyMan.get_enemy()->Position();
-    pos.y += 1.5f;
-
-    if (control_start_sound._feedback())
-        control_start_sound.stop();
-    control_start_sound.play_at_pos(const_cast<CEntityAlive*>(EnemyMan.get_enemy()), pos);
 }
 
 void CController::play_control_sound_hit()
@@ -352,23 +309,6 @@ void CController::reinit()
 
     m_sndShockEffector = 0;
     active_control_fx = false;
-}
-
-void CController::control_hit()
-{
-    Hit_Psy(const_cast<CEntityAlive*>(EnemyMan.get_enemy()), 30.f);
-
-    // start postprocess
-    CActor* pA = const_cast<CActor*>(smart_cast<const CActor*>(EnemyMan.get_enemy()));
-
-    if (!pA)
-        return;
-
-    Actor()->Cameras().AddCamEffector(
-        xr_new<CMonsterEffectorHit>(m_control_effector.ce_time, m_control_effector.ce_amplitude, m_control_effector.ce_period_number, m_control_effector.ce_power));
-    Actor()->Cameras().AddPPEffector(xr_new<CMonsterEffector>(m_control_effector.ppi, m_control_effector.time, m_control_effector.time_attack, m_control_effector.time_release));
-
-    play_control_sound_hit();
 }
 
 static const float TEXTURE_SIZE_PERCENT = 2.f;
@@ -434,9 +374,6 @@ void CController::shedule_Update(u32 dt)
         if (can_tube_fire())
             tube_fire();
     }
-
-    // DEBUG
-    test_covers();
 }
 
 void CController::Die(CObject* who)
@@ -581,13 +518,6 @@ bool CController::can_tube_fire()
 
 const MonsterSpace::SBoneRotation& CController::head_orientation() const { return m_custom_dir_base->get_head_orientation(); }
 
-void CController::test_covers()
-{
-    //////////////////////////////////////////////////////////////////////////
-    // update covers
-    //////////////////////////////////////////////////////////////////////////
-}
-
 void CController::create_base_controls()
 {
     m_custom_anim_base = xr_new<CControllerAnimation>();
@@ -602,12 +532,6 @@ void CController::create_base_controls()
 
 void CController::TranslateActionToPathParams()
 {
-    // if (m_mental_state == eStateIdle) {
-    //	inherited::TranslateActionToPathParams();
-    //	return;
-    // }
-    // custom_anim().set_path_params();
-
     if ((anim().m_tAction != ACT_RUN) && (anim().m_tAction != ACT_WALK_FWD))
     {
         inherited::TranslateActionToPathParams();
@@ -665,88 +589,3 @@ void CController::HitEntity(const CEntity* pEntity, float fDamage, float impulse
 
 bool CController::tube_ready() const { return m_psy_hit && m_psy_hit->tube_ready(); }
 
-/*
-#ifdef DEBUG
-CBaseMonster::SDebugInfo CController::show_debug_info()
-{
-    CBaseMonster::SDebugInfo info = inherited::show_debug_info();
-    if (!info.active) return CBaseMonster::SDebugInfo();
-
-
-    // Draw Controlled Lines
-    DBG().level_info(this).clear();
-
-    Fvector my_pos = Position();
-    my_pos.y += 1.5f;
-
-
-    for (u32 i=0; i < m_controlled_objects.size(); i++)
-    {
-        Fvector enemy_pos = m_controlled_objects[i]->Position();
-
-        Fvector dir;
-        dir.sub(enemy_pos, Position());
-        dir.div(2.f);
-        Fvector new_pos;
-        new_pos.add(Position(),dir);
-        new_pos.y += 10.f;
-
-        enemy_pos.y += 1.0f;
-
-        DBG().level_info(this).add_item(my_pos,	new_pos, D3DCOLOR_XRGB(0,255,255));
-        DBG().level_info(this).add_item(enemy_pos, new_pos, D3DCOLOR_XRGB(0,255,255));
-    }
-
-    return CBaseMonster::SDebugInfo();
-}
-#endif
-
-#ifdef DEBUG
-void CController::debug_on_key(int key)
-{
-    switch (key){
-    case DIK_MINUS:
-        //m_sound_aura_left_channel.play_at_pos(Level().CurrentEntity(), Fvector().set(-1.f, 0.f, 1.f), sm_2D);
-        //m_sound_aura_right_channel.play_at_pos(Level().CurrentEntity(), Fvector().set(1.f, 0.f, 1.f), sm_2D);
-
-        if (m_psy_hit->check_start_conditions()) {
-            control().activate(ControlCom::eComCustom1);
-        }
-        //P1.set		(Actor()->Position());
-        //
-        //DBG().level_info(this).remove_item	(u32(0));
-        //DBG().level_info(this).add_item(P1,0.5f,COLOR_BLUE,0);
-
-
-        //if (!fsimilar(P1.square_magnitude(),0.f) &&
-        //	!fsimilar(P2.square_magnitude(),0.f)) {
-        //	const CCoverPoint *cover = CoverMan->find_cover(P1,P2,10.f,40.f);
-        //	if (cover) {
-        //		DBG().level_info(this).remove_item	(3);
-        //		DBG().level_info(this).add_item		(cover->position(),0.8f,COLOR_RED,3);
-        //	}
-        //}
-
-
-        break;
-    case DIK_EQUALS:
-        P2.set		(Actor()->Position());
-        DBG().level_info(this).remove_item	(1);
-        DBG().level_info(this).add_item(P2,0.5f,COLOR_GREEN,1);
-
-        if (!fsimilar(P1.square_magnitude(),0.f) &&
-            !fsimilar(P2.square_magnitude(),0.f)) {
-            const CCoverPoint *cover = CoverMan->find_cover(P1,P2,10.f,40.f);
-            if (cover) {
-                DBG().level_info(this).remove_item	(3);
-                DBG().level_info(this).add_item		(cover->position(),0.8f,COLOR_RED,3);
-            }
-        }
-
-        //m_sound_aura_hit_left_channel.play_at_pos(Level().CurrentEntity(), Fvector().set(-1.f, 0.f, 1.f), sm_2D);
-        //m_sound_aura_hit_right_channel.play_at_pos(Level().CurrentEntity(), Fvector().set(1.f, 0.f, 1.f), sm_2D);
-        break;
-    }
-}
-#endif
-*/

@@ -6,8 +6,8 @@
 //	Description : Server objects monsters for ALife simulator
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
-#include "../xr_3da/NET_Server_Trash/net_utils.h"
+#include "StdAfx.h"
+#include "../xr_3da/NET_Server_Trash/NET_utils.h"
 #include "xrServer_Objects_ALife_Items.h"
 #include "xrServer_Objects_ALife_Monsters.h"
 #include "object_broker.h"
@@ -17,7 +17,6 @@
 #include "character_info.h"
 #include "specific_character.h"
 
-#ifdef XRGAME_EXPORTS
 #include "ef_storage.h"
 #include "game_graph.h"
 #include "alife_simulator.h"
@@ -28,7 +27,6 @@
 #include "alife_simulator.h"
 #include "alife_object_registry.h"
 #include "date_time.h"
-#endif
 
 void setup_location_types_section(GameGraph::TERRAIN_VECTOR& m_vertex_types, CInifile* ini, LPCSTR section)
 {
@@ -40,14 +38,14 @@ void setup_location_types_section(GameGraph::TERRAIN_VECTOR& m_vertex_types, CIn
     for (const auto& I : sect.Data)
     {
         LPCSTR S = I.first.c_str();
-        string16 I;
+        string16 buf;
         u32 N = _GetItemCount(S);
 
         if (N != GameGraph::LOCATION_TYPE_COUNT)
             continue;
 
         for (u32 j = 0; j < GameGraph::LOCATION_TYPE_COUNT; ++j)
-            terrain_mask.tMask[j] = GameGraph::_LOCATION_ID(atoi(_GetItem(S, j, I)));
+            terrain_mask.tMask[j] = GameGraph::_LOCATION_ID(atoi(_GetItem(S, j, buf)));
 
         m_vertex_types.push_back(terrain_mask);
     }
@@ -122,11 +120,9 @@ CSE_ALifeTraderAbstract::CSE_ALifeTraderAbstract(LPCSTR caSection)
     m_sCharacterProfile = READ_IF_EXISTS(pSettings, r_string, caSection, "character_profile", "default");
     m_SpecificCharacter = NULL;
 
-#ifdef XRGAME_EXPORTS
     m_community_index = NO_COMMUNITY_INDEX;
     m_rank = NO_RANK;
     m_reputation = NO_REPUTATION;
-#endif
 
     m_trader_flags.zero();
     m_trader_flags.set(eTraderFlagInfiniteAmmo, FALSE);
@@ -150,25 +146,14 @@ void CSE_ALifeTraderAbstract::STATE_Write(NET_Packet& tNetPacket)
 {
     tNetPacket.w_u32(m_dwMoney);
 
-#ifdef XRGAME_EXPORTS
     tNetPacket.w_stringZ(m_SpecificCharacter);
-#else
-    shared_str s;
-    tNetPacket.w_stringZ(s);
-#endif
     tNetPacket.w_u32(m_trader_flags.get());
     //	tNetPacket.w_s32			(m_iCharacterProfile);
     tNetPacket.w_stringZ(m_sCharacterProfile);
 
-#ifdef XRGAME_EXPORTS
     tNetPacket.w_s32(m_community_index);
     tNetPacket.w_s32(m_rank);
     tNetPacket.w_s32(m_reputation);
-#else
-    tNetPacket.w_s32(NO_COMMUNITY_INDEX);
-    tNetPacket.w_s32(NO_RANK);
-    tNetPacket.w_s32(NO_REPUTATION);
-#endif
     save_data(m_character_name, tNetPacket);
 }
 
@@ -232,17 +217,11 @@ void CSE_ALifeTraderAbstract::STATE_Read(NET_Packet& tNetPacket, u16 size)
         }
     }
 
-#ifdef XRGAME_EXPORTS
     specific_character();
-#endif
 }
-
-#ifdef XRGAME_EXPORTS
 
 #include "game_base_space.h"
 #include "Level.h"
-
-#endif
 
 shared_str CSE_ALifeTraderAbstract::specific_character()
 {
@@ -295,13 +274,11 @@ shared_str CSE_ALifeTraderAbstract::specific_character()
                 {
                     if (char_info.data()->m_Reputation == NO_REPUTATION || _abs(spec_char.Reputation() - char_info.data()->m_Reputation) < REPUTATION_DELTA)
                     {
-#ifdef XRGAME_EXPORTS
                         int* count = NULL;
                         if (ai().get_alife())
                             count = ai().alife().registry(specific_characters).object(id, true);
                         //если индекс еще не был использован
                         if (NULL == count)
-#endif
                             m_CheckedCharacters.push_back(id);
                     }
                 }
@@ -309,14 +286,10 @@ shared_str CSE_ALifeTraderAbstract::specific_character()
         }
         R_ASSERT3(!m_DefaultCharacters.empty(), "no default specific character set for class", *char_info.data()->m_Class);
 
-#ifdef XRGAME_EXPORTS
         if (m_CheckedCharacters.empty())
             char_info.m_SpecificCharacterId = m_DefaultCharacters[Random.randI(m_DefaultCharacters.size())];
         else
             char_info.m_SpecificCharacterId = m_CheckedCharacters[Random.randI(m_CheckedCharacters.size())];
-#else
-        char_info.m_SpecificCharacterId = m_DefaultCharacters[Random.randI(m_DefaultCharacters.size())];
-#endif
 
         set_specific_character(char_info.m_SpecificCharacterId);
         return m_SpecificCharacter;
@@ -327,24 +300,20 @@ void CSE_ALifeTraderAbstract::set_specific_character(shared_str new_spec_char)
 {
     R_ASSERT(new_spec_char.size());
 
-#ifdef XRGAME_EXPORTS
     //убрать предыдущий номер из реестра
     if (m_SpecificCharacter.size())
     {
         if (ai().get_alife())
             ai().alife().registry(specific_characters).remove(m_SpecificCharacter, true);
     }
-#endif
     m_SpecificCharacter = new_spec_char;
 
-#ifdef XRGAME_EXPORTS
     if (ai().get_alife())
     {
         //запомнить, то что мы использовали индекс
         int a = 1;
         ai().alife().registry(specific_characters).add(m_SpecificCharacter, a, true);
     }
-#endif
 
     CSpecificCharacter selected_char;
     selected_char.Load(m_SpecificCharacter);
@@ -355,8 +324,6 @@ void CSE_ALifeTraderAbstract::set_specific_character(shared_str new_spec_char)
         if (xr_strlen(selected_char.Visual()) > 0)
             visual->set_visual(selected_char.Visual());
     }
-
-#ifdef XRGAME_EXPORTS
 
     if (NO_COMMUNITY_INDEX == m_community_index)
     {
@@ -405,10 +372,6 @@ void CSE_ALifeTraderAbstract::set_specific_character(shared_str new_spec_char)
         if (min_m != max_m)
             m_dwMoney += ::Random.randI(max_m - min_m);
     }
-#else
-    //в редакторе специфический профиль оставляем не заполненым
-    m_SpecificCharacter = NULL;
-#endif
 }
 
 extern const xr_token* GetLanguagesToken();
@@ -443,8 +406,6 @@ void CSE_ALifeTraderAbstract::set_character_profile(shared_str new_profile) { m_
 
 shared_str CSE_ALifeTraderAbstract::character_profile() { return m_sCharacterProfile; }
 
-#ifdef XRGAME_EXPORTS
-
 //для работы с relation system
 u16 CSE_ALifeTraderAbstract::object_id() const { return base()->ID; }
 
@@ -470,8 +431,6 @@ CHARACTER_REPUTATION_VALUE CSE_ALifeTraderAbstract::Reputation()
     return m_reputation;
 }
 
-#endif
-
 void CSE_ALifeTraderAbstract::UPDATE_Write(NET_Packet& tNetPacket){};
 
 void CSE_ALifeTraderAbstract::UPDATE_Read(NET_Packet& tNetPacket){};
@@ -487,10 +446,6 @@ CSE_ALifeTrader::CSE_ALifeTrader(LPCSTR caSection) : CSE_ALifeDynamicObjectVisua
 }
 
 CSE_ALifeTrader::~CSE_ALifeTrader() {}
-
-#ifdef DEBUG
-bool CSE_ALifeTrader::match_configuration() const { return (!strstr(Core.Params, "-designer")); }
-#endif
 
 CSE_Abstract* CSE_ALifeTrader::init()
 {
@@ -821,10 +776,6 @@ CSE_ALifeCreatureAbstract::CSE_ALifeCreatureAbstract(LPCSTR caSection) : CSE_ALi
 
 CSE_ALifeCreatureAbstract::~CSE_ALifeCreatureAbstract() {}
 
-#ifdef DEBUG
-bool CSE_ALifeCreatureAbstract::match_configuration() const { return (!strstr(Core.Params, "-designer")); }
-#endif
-
 u32 CSE_ALifeCreatureAbstract::ef_creature_type() const { return (m_ef_creature_type); }
 
 u32 CSE_ALifeCreatureAbstract::ef_weapon_type() const
@@ -839,14 +790,12 @@ u32 CSE_ALifeCreatureAbstract::ef_detector_type() const
     return (m_ef_detector_type);
 }
 
-#ifdef XRGAME_EXPORTS
 void CSE_ALifeCreatureAbstract::on_death(CSE_Abstract* killer)
 {
     VERIFY(!m_game_death_time);
     m_game_death_time = Level().GetGameTime();
     fHealth = -1.f;
 }
-#endif // XRGAME_EXPORTS
 
 void CSE_ALifeCreatureAbstract::STATE_Write(NET_Packet& tNetPacket)
 {
@@ -855,14 +804,8 @@ void CSE_ALifeCreatureAbstract::STATE_Write(NET_Packet& tNetPacket)
     tNetPacket.w_u8(s_squad);
     tNetPacket.w_u8(s_group);
     tNetPacket.w_float(fHealth);
-#ifdef DSH_MOD
-    xr_vector<ALife::_OBJECT_ID> tmp;
-    save_data(tmp, tNetPacket);
-    save_data(tmp, tNetPacket);
-#else
     save_data(m_dynamic_out_restrictions, tNetPacket);
     save_data(m_dynamic_in_restrictions, tNetPacket);
-#endif
     tNetPacket.w(&m_killer_id, sizeof(m_killer_id));
     tNetPacket.w(&m_game_death_time, sizeof(m_game_death_time));
 }
@@ -885,14 +828,8 @@ void CSE_ALifeCreatureAbstract::STATE_Read(NET_Packet& tNetPacket, u16 size)
 
     if (m_wVersion > 87)
     {
-#ifdef DSH_MOD
-        xr_vector<ALife::_OBJECT_ID> tmp1, tmp2;
-        load_data(tmp1, tNetPacket);
-        load_data(tmp2, tNetPacket);
-#else
         load_data(m_dynamic_out_restrictions, tNetPacket);
         load_data(m_dynamic_in_restrictions, tNetPacket);
-#endif
     }
     if (m_wVersion > 94)
         tNetPacket.r(&m_killer_id, sizeof(m_killer_id));
@@ -920,6 +857,8 @@ void CSE_ALifeCreatureAbstract::UPDATE_Write(NET_Packet& tNetPacket)
     tNetPacket.w_u8(s_team);
     tNetPacket.w_u8(s_squad);
     tNetPacket.w_u8(s_group);
+
+    // ⚠⚠o_intent is DELIBERATELY NOT WRITTEN HERE. See UPDATE_Read.
 };
 
 void CSE_ALifeCreatureAbstract::UPDATE_Read(NET_Packet& tNetPacket)
@@ -939,6 +878,21 @@ void CSE_ALifeCreatureAbstract::UPDATE_Read(NET_Packet& tNetPacket)
     tNetPacket.r_u8(s_team);
     tNetPacket.r_u8(s_squad);
     tNetPacket.r_u8(s_group);
+
+    // ⚠⚠⚠THIS IS ALSO AN ON-DISK FORMAT. DO NOT APPEND FIELDS HERE.
+    //
+    // The name says UPDATE, and every reference in the networking code treats
+    // it as the per-tick wire payload -- but CServerEntityWrapper::load feeds
+    // it a blob straight out of `all.spawn`, one per entity, at level load.
+    // Five bytes of presentation intent were appended here on 29-07-2026 and
+    // the server died before it finished booting: NET_Packet::r ran off the end
+    // of a chunk written by a tool that has never heard of the new field.
+    //
+    // ⭐The intent lives in the per-entity tail of M_UPDATE instead, written by
+    // xrServer::SendUpdatesToAll and read by cl_Process_EntityUpdates -- inside
+    // the same size-prefixed chunk, so it is self-describing and touches
+    // nothing that is ever written to disk. Anything else that is true only of
+    // a live creature belongs there too, not here.
 };
 
 u8 CSE_ALifeCreatureAbstract::g_team() { return s_team; }
@@ -1010,9 +964,7 @@ CSE_ALifeMonsterAbstract::CSE_ALifeMonsterAbstract(LPCSTR caSection) : CSE_ALife
 
     m_rank = (pSettings->line_exist(caSection, "rank")) ? pSettings->r_s32(caSection, "rank") : 0;
 
-#ifdef XRGAME_EXPORTS
     m_stay_after_death_time_interval = generate_time(1, 1, 1, pSettings->r_u32("monsters_common", "stay_after_death_time_interval"), 0, 0);
-#endif // XRGAME_EXPORTS
 }
 
 CSE_ALifeMonsterAbstract::~CSE_ALifeMonsterAbstract() { xr_delete(m_brain); }
@@ -1109,10 +1061,6 @@ CSE_ALifeCreatureActor::CSE_ALifeCreatureActor(LPCSTR caSection) : CSE_ALifeCrea
 }
 
 CSE_ALifeCreatureActor::~CSE_ALifeCreatureActor() {}
-
-#ifdef DEBUG
-bool CSE_ALifeCreatureActor::match_configuration() const { return (true); }
-#endif
 
 CSE_Abstract* CSE_ALifeCreatureActor::init()
 {
@@ -1252,13 +1200,11 @@ void CSE_ALifeCreatureActor::UPDATE_Write(NET_Packet& tNetPacket)
     };
 }
 
-#ifdef XRGAME_EXPORTS
 void CSE_ALifeCreatureActor::spawn_supplies()
 {
     inherited1::spawn_supplies();
     inherited2::spawn_supplies();
 }
-#endif
 
 ////////////////////////////////////////////////////////////////////////////
 // CSE_ALifeCreatureCrow
@@ -1568,9 +1514,7 @@ CSE_Abstract* CSE_ALifeOnlineOfflineGroup::init()
     inherited1::init();
     inherited2::init();
 
-#ifdef XRGAME_EXPORTS
     m_brain = xr_new<CALifeOnlineOfflineGroupBrain>(this);
-#endif
 
     VERIFY(m_members.empty());
     m_flags.set(flUsedAI_Locations, FALSE);
@@ -1580,30 +1524,25 @@ CSE_Abstract* CSE_ALifeOnlineOfflineGroup::init()
 
 CSE_ALifeOnlineOfflineGroup::~CSE_ALifeOnlineOfflineGroup()
 {
-#ifdef XRGAME_EXPORTS
     xr_delete(m_brain);
-#endif
 }
 
 void CSE_ALifeOnlineOfflineGroup::STATE_Write(NET_Packet& tNetPacket)
 {
     inherited1::STATE_Write(tNetPacket);
 
-#if 1
     tNetPacket.w_u32(m_members.size());
 
     MEMBERS::iterator I = m_members.begin();
     MEMBERS::iterator E = m_members.end();
     for (; I != E; ++I)
         save_data((*I).first, tNetPacket);
-#endif
 }
 
 void CSE_ALifeOnlineOfflineGroup::STATE_Read(NET_Packet& tNetPacket, u16 size)
 {
     inherited1::STATE_Read(tNetPacket, size);
 
-#if 1
     u32 container_size = tNetPacket.r_u32();
     for (u32 i = 0; i < container_size; ++i)
     {
@@ -1612,7 +1551,6 @@ void CSE_ALifeOnlineOfflineGroup::STATE_Read(NET_Packet& tNetPacket, u16 size)
         pair.second = 0;
         m_members.insert(pair);
     }
-#endif
 }
 
 void CSE_ALifeOnlineOfflineGroup::UPDATE_Write(NET_Packet& tNetPacket) { inherited1::UPDATE_Write(tNetPacket); }

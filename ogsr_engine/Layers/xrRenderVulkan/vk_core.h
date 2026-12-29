@@ -45,10 +45,16 @@ inline constexpr u32 VK_FRAMES_IN_FLIGHT = 3;
         } \
     } while(0)
 
-// Required instance extensions (debug_utils always included for validation diagnostics)
+// Required instance extensions (debug_utils always included for validation diagnostics).
+// Off Windows the window-system surface extension (xlib/xcb/wayland) is only known
+// at run time — VK_BaseInstanceExtensions() appends what SDL reports.
 inline const char* g_InstanceExtensions[] = {
     VK_KHR_SURFACE_EXTENSION_NAME,
+#ifdef _WIN32
     VK_KHR_WIN32_SURFACE_EXTENSION_NAME,
+#elif defined(__SWITCH__)
+    VK_NN_VI_SURFACE_EXTENSION_NAME, // Horizon: the surface comes from libnx's NWindow, not from SDL
+#endif
     VK_EXT_DEBUG_UTILS_EXTENSION_NAME,
 };
 
@@ -92,6 +98,12 @@ struct VulkanCaps;
 // Core functions
 bool VK_CreateInstance(VkInstance* outInstance);
 void VK_DestroyInstance(VkInstance instance);
+
+// Platform seam: the extension list every instance is created with
+// (g_InstanceExtensions + the window-system one off Windows), and the window
+// surface for hWnd (a real HWND on Windows, the SDL_Window* elsewhere).
+const std::vector<const char*>& VK_BaseInstanceExtensions();
+VkResult VK_CreatePlatformSurface(VkInstance instance, HWND hWnd, VkSurfaceKHR* outSurface);
 
 // Physical device selection
 VkPhysicalDevice VK_SelectPhysicalDevice(VkInstance instance, VulkanCaps* outCaps);

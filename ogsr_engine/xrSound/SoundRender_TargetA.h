@@ -1,7 +1,7 @@
 #pragma once
 
-#include "soundrender_Target.h"
-#include "soundrender_CoreA.h"
+#include "SoundRender_Target.h"
+#include "SoundRender_CoreA.h"
 
 class CSoundRender_TargetA : public CSoundRender_Target
 {
@@ -14,7 +14,15 @@ class CSoundRender_TargetA : public CSoundRender_Target
     float cache_gain{};
     float cache_pitch{};
 
+    // snd_occ_mode 1: this source's low-pass (EFX), and the HF gain it was last set to
+    ALuint pFilter{};
+    float cache_hf{1.f};
+
     ALuint buf_block{};
+
+    // snd_start_blocks < 3: buffers not queued yet at the start -- pBuffers[sdef_target_count - m_unqueued ...],
+    // filled and queued one per update()
+    u32 m_unqueued{};
 
 private:
     void fill_block(ALuint BufferID);
@@ -33,7 +41,7 @@ public:
     virtual void stop();
     virtual void update();
 
-    void source_changed();
+
 
     virtual void fill_parameters(CSoundRender_Core* core);
 

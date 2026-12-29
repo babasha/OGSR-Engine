@@ -1,9 +1,9 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "pseudo_gigant.h"
 #include "pseudo_gigant_step_effector.h"
-#include "../../../actor.h"
+#include "../../../Actor.h"
 #include "../../../ActorEffector.h"
-#include "../../../level.h"
+#include "../../../Level.h"
 #include "pseudogigant_state_manager.h"
 #include "../monster_velocity_space.h"
 #include "../control_animation_base.h"
@@ -99,10 +99,6 @@ void CPseudoGigant::Load(LPCSTR section)
     anim().AddTransition(eAnimStandLieDown, eAnimSleep, eAnimLieToSleep, false);
     anim().AddTransition(PS_STAND, eAnimSleep, eAnimStandLieDown, true);
     anim().AddTransition(PS_STAND, PS_LIE, eAnimStandLieDown, false);
-
-#ifdef DEBUG
-    anim().accel_chain_test();
-#endif
 
     // Load psi postprocess --------------------------------------------------------
     LPCSTR ppi_section = pSettings->r_string(section, "threaten_effector");

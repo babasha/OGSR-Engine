@@ -1,22 +1,25 @@
-#include "stdafx.h"
-#include <dinput.h>
-#include "HUDmanager.h"
-#include "..\xr_3da\XR_IOConsole.h"
+#include "StdAfx.h"
+#include "xr_platform_keys.h"
+#include "HUDManager.h"
+#include "../xr_3da/XR_IOConsole.h"
 #include "entity_alive.h"
 #include "game_sv_single.h"
 #include "alife_simulator.h"
 #include "alife_simulator_header.h"
 #include "level_graph.h"
-#include "../xr_3da/fdemorecord.h"
-#include "level.h"
+#include "../xr_3da/FDemoRecord.h"
+#include "Level.h"
 #include "xr_level_controller.h"
+#include "cl_zone_edit.h"
+#include "cl_prop_edit.h"
+#include "ui_rml.h"
 #include "game_cl_base.h"
 #include "stalker_movement_manager.h"
 #include "Inventory.h"
 #include "xrServer.h"
 
-#include "actor.h"
-#include "huditem.h"
+#include "Actor.h"
+#include "HudItem.h"
 #include "ui/UIDialogWnd.h"
 #include "clsid_game.h"
 #include "../xr_3da/xr_input.h"
@@ -26,15 +29,6 @@
 #include "script_callback_ex.h"
 #include "GamePersistent.h"
 #include "MainMenu.h"
-
-#ifdef DEBUG
-#include "ai/monsters/BaseMonster/base_monster.h"
-#endif
-
-#ifdef DEBUG
-extern void try_change_current_entity();
-extern void restore_actor();
-#endif
 
 #include "embedded_editor/embedded_editor_main.h"
 
@@ -47,6 +41,18 @@ extern float g_fTimeFactor;
 void CLevel::IR_OnMouseWheel(int direction)
 {
     if (Editor_MouseWheel(direction))
+        return;
+
+    // An open HTML/CSS document scrolls before anything else gets a say.
+    if (UIRml::OnWheel(direction))
+        return;
+
+    // The anomaly editor, when it is on, owns the wheel: it is sizing a zone.
+    if (ClZoneEdit::OnWheel(direction))
+        return;
+
+    // ...and the furniture editor, which is turning one.
+    if (ClPropEdit::OnWheel(direction))
         return;
 
     if (g_bDisableAllInput)
@@ -86,6 +92,14 @@ void CLevel::IR_OnMouseMove(int dx, int dy)
     if (Editor_MouseMove(dx, dy))
         return;
 
+    // An open HTML/CSS document takes the pointer, so the view does not swing
+    // around while somebody is picking from a list.
+    if (UIRml::OnMouseDelta(dx, dy))
+        return;
+    // the weapon wheel picks a sector with the pointer (the right stick on the Switch)
+    if (UIRml::WheelMouse(dx, dy))
+        return;
+
     if (g_bDisableAllInput)
         return;
     if (HUD().GetUI()->IR_OnMouseMove(dx, dy))
@@ -111,6 +125,46 @@ extern bool g_block_all_except_movement;
 void CLevel::IR_OnKeyboardPress(int key)
 {
     if (Editor_KeyPress(key))
+        return;
+
+    // ⭐F8 opens and closes the anomaly picker. Ahead of the hook below on
+    // purpose: while a document is up UIRml::OnKey answers "mine" to every key,
+    // so a toggle placed after it could open the panel and never close it.
+    //
+    // Hardcoded, like the editor's own [ ] and DELETE. This is an operator tool,
+    // and giving it a rebindable action would put it in the player's key list
+    // next to "crouch" for everyone who will never be an administrator. F5..F12
+    // are bound by neither the engine nor this content.
+    if (key == DIK_F8)
+    {
+        UIRml::ShowZonePicker(!UIRml::ZonePickerVisible());
+        return;
+    }
+
+    // F9 does the same for the model picker, and for the same reasons: ahead of
+    // the RmlUi hook so it can close what it opened, and hardcoded so an
+    // operator tool does not appear in the key list of every player who will
+    // never be an administrator.
+    if (key == DIK_F9)
+    {
+        UIRml::ShowPropPicker(!UIRml::PropPickerVisible());
+        return;
+    }
+
+    // ...and the mouse buttons and a few keys, for as long as it is on. Placed
+    // before the binding lookup so the editor's keys are not also fired as
+    // whatever the player has them bound to.
+    if (UIRml::OnKey(key, true))
+        return;
+
+    // wpn_next: a tap goes on as before (or to the next weapon on the Switch), a hold opens the weapon wheel
+    if (UIRml::WheelKey(key, true))
+        return;
+
+    if (ClZoneEdit::OnKey(key))
+        return;
+
+    if (ClPropEdit::OnKey(key))
         return;
 
     if (GamePersistent().OnKeyboardPress(key))
@@ -191,11 +245,6 @@ void CLevel::IR_OnKeyboardPress(int key)
     }
     else if (_curr == kQUICK_LOAD)
     {
-#ifdef DEBUG
-        FS.get_path("$game_config$")->m_Flags.set(FS_Path::flNeedRescan, TRUE);
-        FS.get_path("$game_scripts$")->m_Flags.set(FS_Path::flNeedRescan, TRUE);
-        FS.rescan_pathes();
-#endif // DEBUG
         string_path saved_game, command;
         strconcat(sizeof(saved_game), saved_game, Core.UserName, "_", "quicksave");
         if (!CSavedGameWrapper::valid_saved_game(saved_game))
@@ -205,113 +254,6 @@ void CLevel::IR_OnKeyboardPress(int key)
         Console->Execute(command);
         return;
     }
-
-#ifdef DEBUG
-    case DIK_RETURN:
-    case DIK_NUMPADENTER: bDebug = !bDebug; return;
-
-    case DIK_BACK: HW.Caps.SceneMode = (HW.Caps.SceneMode + 1) % 3; return;
-
-    case DIK_F4: {
-        if (pInput->iGetAsyncKeyState(DIK_LALT))
-            break;
-
-        if (pInput->iGetAsyncKeyState(DIK_RALT))
-            break;
-
-        bool bOk = false;
-        u32 i = 0, j, n = Objects.o_count();
-        if (pCurrentEntity)
-            for (; i < n; ++i)
-                if (Objects.o_get_by_iterator(i) == pCurrentEntity)
-                    break;
-        if (i < n)
-        {
-            j = i;
-            bOk = false;
-            for (++i; i < n; ++i)
-            {
-                CEntityAlive* tpEntityAlive = smart_cast<CEntityAlive*>(Objects.o_get_by_iterator(i));
-                if (tpEntityAlive)
-                {
-                    bOk = true;
-                    break;
-                }
-            }
-            if (!bOk)
-                for (i = 0; i < j; ++i)
-                {
-                    CEntityAlive* tpEntityAlive = smart_cast<CEntityAlive*>(Objects.o_get_by_iterator(i));
-                    if (tpEntityAlive)
-                    {
-                        bOk = true;
-                        break;
-                    }
-                }
-            if (bOk)
-            {
-                CObject* tpObject = CurrentEntity();
-                CObject* __I = Objects.o_get_by_iterator(i);
-                CObject** I = &__I;
-
-                SetEntity(*I);
-                if (tpObject != *I)
-                {
-                    CActor* pActor = smart_cast<CActor*>(tpObject);
-                    if (pActor)
-                        pActor->inventory().Items_SetCurrentEntityHud(false);
-                }
-                if (tpObject)
-                {
-                    Engine.Sheduler.Unregister(tpObject);
-                    Engine.Sheduler.Register(tpObject, TRUE);
-                };
-                Engine.Sheduler.Unregister(*I);
-                Engine.Sheduler.Register(*I, TRUE);
-
-                CActor* pActor = smart_cast<CActor*>(*I);
-                if (pActor)
-                {
-                    pActor->inventory().Items_SetCurrentEntityHud(true);
-
-                    CHudItem* pHudItem = smart_cast<CHudItem*>(pActor->inventory().ActiveItem());
-                    if (pHudItem)
-                    {
-                        pHudItem->OnStateSwitch(pHudItem->GetState());
-                    }
-                }
-            }
-        }
-        return;
-    }
-    case MOUSE_1: {
-        if (pInput->iGetAsyncKeyState(DIK_LALT))
-        {
-            if (CurrentEntity()->CLS_ID == CLSID_OBJECT_ACTOR)
-                try_change_current_entity();
-            else
-                restore_actor();
-            return;
-        }
-        break;
-    }
-        /**/
-
-    case DIK_DIVIDE:
-        if (OnServer())
-        {
-            //			float NewTimeFactor				= pSettings->r_float("alife","time_factor");
-            Server->game->SetGameTimeFactor(g_fTimeFactor);
-        }
-        break;
-    case DIK_MULTIPLY:
-        if (OnServer())
-        {
-            float NewTimeFactor = 1000.f;
-            Server->game->SetGameTimeFactor(NewTimeFactor);
-        }
-        break;
-#endif
 
     if (bindConsoleCmds.execute(key))
         return;
@@ -325,21 +267,23 @@ void CLevel::IR_OnKeyboardPress(int key)
         if (IR)
             IR->IR_OnKeyboardPress(_curr);
     }
-
-#ifdef DEBUG
-    CObject* obj = Level().Objects.FindObjectByName("monster");
-    if (obj)
-    {
-        CBaseMonster* monster = smart_cast<CBaseMonster*>(obj);
-        if (monster)
-            monster->debug_on_key(key);
-    }
-#endif
 }
 
 void CLevel::IR_OnKeyboardRelease(int key)
 {
     if (Editor_KeyRelease(key))
+        return;
+
+    // ⚠A click in RmlUi is a press AND a release on the same element -- the
+    // press alone produces nothing. Only the press was hooked, so the panel
+    // highlighted rows and then ignored every click on them. Note this sits
+    // ahead of g_bDisableAllInput, like the press hook does: an open document
+    // owns the button it was handed, and swallowing the release would leave
+    // RmlUi believing the button is still down.
+    if (UIRml::OnKey(key, false))
+        return;
+
+    if (UIRml::WheelKey(key, false))
         return;
 
     if (g_bDisableAllInput)
@@ -390,6 +334,10 @@ void CLevel::IR_OnKeyboardHold(int key)
         return;
 
     EGameActions _curr = get_binded_action(key);
+
+    // the weapon wheel takes the left stick (the movement keys) while it is open
+    if (UIRml::WheelOpen() && (_curr == kFWD || _curr == kBACK || _curr == kL_STRAFE || _curr == kR_STRAFE))
+        return;
 
     // [mod-compat diag] "мышь крутит, WASD мёртв": name the exact gate that swallows
     // movement keys. First few movement-key events only, then silent forever.

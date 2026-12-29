@@ -8,19 +8,12 @@
 
 #pragma once
 
+#include "movement_manager_space.h"
+#include "detail_path_manager_space.h"
+
 #include "ai_monster_space.h"
 #include "graph_engine_space.h"
 #include "game_graph_space.h"
-
-namespace MovementManager
-{
-enum EPathType;
-};
-
-namespace DetailPathManager
-{
-enum EDetailPathType;
-};
 
 template <typename _Graph, typename _VertexEvaluator, typename _vertex_id_type>
 class CBaseLocationSelector;
@@ -144,9 +137,6 @@ private:
     void process_game_path();
     void process_level_path();
     void process_patrol_path();
-#ifdef USE_FREE_IN_RESTRICTIONS
-    void verify_detail_path();
-#endif // USE_FREE_IN_RESTRICTIONS
     void apply_collision_hit(CPHMovementControl* movement_control);
 
 protected:

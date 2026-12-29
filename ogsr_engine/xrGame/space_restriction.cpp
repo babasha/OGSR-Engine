@@ -6,15 +6,13 @@
 //	Description : Space restriction
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "space_restriction.h"
 #include "space_restriction_manager.h"
 #include "ai_space.h"
 #include "level_graph.h"
 #include "space_restriction_base.h"
 
-
-const float dependent_distance = 100.f;
 
 template <bool a>
 struct CMergeInOutPredicate
@@ -33,18 +31,6 @@ struct CMergeInOutPredicate
         if (!m_out || !m_in)
             return (false);
         return (a ? m_in->inside(level_vertex_id, false) : !m_out->inside(level_vertex_id, true));
-    }
-};
-
-struct CRemoveMergedFreeInRestrictions
-{
-    CSpaceRestriction::RESTRICTIONS* m_restrictions;
-
-    IC CRemoveMergedFreeInRestrictions(CSpaceRestriction::RESTRICTIONS& restrictions) { m_restrictions = &restrictions; }
-
-    IC bool operator()(const CSpaceRestriction::CFreeInRestriction& free_in_restriction) const
-    {
-        return (std::find(m_restrictions->begin(), m_restrictions->end(), free_in_restriction.m_restriction) != m_restrictions->end());
     }
 };
 
@@ -132,45 +118,6 @@ CSpaceRestriction::CBaseRestrictionPtr CSpaceRestriction::merge(CBaseRestriction
     return m_space_restriction_manager->restriction(temp);
 }
 
-#ifdef USE_FREE_IN_RESTRICTIONS
-void CSpaceRestriction::merge_free_in_retrictions()
-{
-    START_PROFILE("Restricted Object/Merge Free In");
-    string256 temp;
-    for (u32 i = 0, n = _GetItemCount(*m_in_restrictions); i < n; ++i)
-    {
-        SpaceRestrictionHolder::CBaseRestrictionPtr bridge = m_space_restriction_manager->restriction(shared_str(_GetItem(*m_in_restrictions, i, temp)));
-        m_free_in_restrictions.push_back(CFreeInRestriction(bridge, false));
-    }
-
-    RESTRICTIONS temp_restrictions;
-    for (bool ok = false; !ok;)
-    {
-        ok = true;
-        temp_restrictions.clear();
-
-        FREE_IN_RESTRICTIONS::iterator I = m_free_in_restrictions.begin(), J;
-        FREE_IN_RESTRICTIONS::iterator E = m_free_in_restrictions.end();
-        for (; I != E; ++I)
-        {
-            for (J = I + 1; J != E; ++J)
-                if (intersects((*I).m_restriction, (*J).m_restriction))
-                    temp_restrictions.push_back((*J).m_restriction);
-
-            if (!temp_restrictions.empty())
-            {
-                J = remove_if(m_free_in_restrictions.begin(), m_free_in_restrictions.end(), CRemoveMergedFreeInRestrictions(temp_restrictions));
-                m_free_in_restrictions.erase(J, m_free_in_restrictions.end());
-                (*I).m_restriction = merge((*I).m_restriction, temp_restrictions);
-                ok = false;
-                break;
-            }
-        }
-    }
-    STOP_PROFILE;
-}
-#endif
-
 void CSpaceRestriction::initialize()
 {
     VERIFY(!m_initialized);
@@ -186,17 +133,6 @@ void CSpaceRestriction::initialize()
     if (m_out_space_restriction && !m_out_space_restriction->initialized())
         m_out_space_restriction->initialize();
 
-#ifdef DEBUG
-    if (m_out_space_restriction)
-    {
-        if (!m_out_space_restriction->object().correct())
-        {
-            Msg("~ BAD out restrictions combination :");
-            Msg("~ %s", *m_out_space_restriction->name());
-        }
-    }
-#endif
-
     if (m_in_space_restriction && !m_in_space_restriction->initialized())
         m_in_space_restriction->initialize();
 
@@ -205,15 +141,6 @@ void CSpaceRestriction::initialize()
 
     if (m_out_space_restriction)
         merge_in_out_restrictions();
-#ifdef USE_FREE_IN_RESTRICTIONS
-    else
-        merge_free_in_retrictions();
-#endif
-
-#ifdef DEBUG
-    if (!m_out_space_restriction)
-        m_border = m_in_space_restriction->border();
-#endif
 
     m_initialized = true;
 }
@@ -233,19 +160,7 @@ void CSpaceRestriction::remove_border()
         return;
     }
 
-#ifdef USE_FREE_IN_RESTRICTIONS
-    FREE_IN_RESTRICTIONS::iterator I = m_free_in_restrictions.begin();
-    FREE_IN_RESTRICTIONS::iterator E = m_free_in_restrictions.end();
-    for (; I != E; ++I)
-        if ((*I).m_enabled)
-        {
-            VERIFY((*I).m_restriction);
-            (*I).m_enabled = false;
-            ai().level_graph().clear_mask((*I).m_restriction->border());
-        }
-#else
     ai().level_graph().clear_mask(m_in_space_restriction->border());
-#endif
 }
 
 u32 CSpaceRestriction::accessible_nearest(const Fvector& position, Fvector& result)
@@ -263,12 +178,6 @@ bool CSpaceRestriction::affect(SpaceRestrictionHolder::CBaseRestrictionPtr bridg
         return (false);
 
     return (true);
-
-    // if (bridge->inside(start_position))
-    //	return						(false);
-    // Fvector							position;
-    // bridge->accessible_nearest		(start_position,position,false);
-    // return							(start_position.distance_to(position) <= radius + dependent_distance);
 }
 
 bool CSpaceRestriction::affect(SpaceRestrictionHolder::CBaseRestrictionPtr bridge, u32 start_vertex_id, float radius) const

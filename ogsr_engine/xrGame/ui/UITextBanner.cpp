@@ -2,7 +2,7 @@
 //  Красивый текстовый баннер с множеством стилей
 //=============================================================================
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "UITextBanner.h"
 
 CUITextBanner::CUITextBanner() : m_bAnimate(true), m_Cl(0xffffffff), m_pFont(NULL), fontSize(-1.0f), aligment(CGameFont::alLeft) {}
@@ -65,13 +65,13 @@ void CUITextBanner::Out(float x, float y, const char* fmt, ...)
     }
 
     va_list Print;
-    string256 msg;
-    xr_string buf;
+    string1024 msg;
 
     va_start(Print, fmt);
-    vsprintf(msg, fmt, Print);
-    buf += msg;
+    const int length = vsnprintf(msg, sizeof(msg), fmt, Print);
     va_end(Print);
+    if (length < 0)
+        return;
 
     R_ASSERT(m_pFont);
     m_pFont->SetColor(m_Cl);
@@ -81,7 +81,7 @@ void CUITextBanner::Out(float x, float y, const char* fmt, ...)
 
     Fvector2 pos;
     UI()->ClientToScreenScaled(pos, x, y);
-    m_pFont->Out(pos.x, pos.y, "%s", buf.c_str());
+    m_pFont->Out(pos.x, pos.y, "%s", msg);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -172,4 +172,3 @@ u32 CUITextBanner::GetTextColor()
 
 //////////////////////////////////////////////////////////////////////////
 
-void CUITextBanner::ResetAnimation(const TextBannerStyles styleName) { m_StyleParams[styleName].fTimePassed = 0; }

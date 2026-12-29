@@ -1,6 +1,6 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "monster_enemy_memory.h"
-#include "BaseMonster/base_monster.h"
+#include "basemonster/base_monster.h"
 #include "../../memory_manager.h"
 #include "../../visual_memory_manager.h"
 #include "../../enemy_manager.h"
@@ -9,7 +9,7 @@
 #include "dog/dog.h"
 #include "ai_monster_squad.h"
 #include "ai_monster_squad_manager.h"
-#include "../../actor.h"
+#include "../../Actor.h"
 #include "../../actor_memory.h"
 
 CMonsterEnemyMemory::CMonsterEnemyMemory()

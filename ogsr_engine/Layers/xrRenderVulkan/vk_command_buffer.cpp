@@ -6,12 +6,15 @@
 // form must keep this notice and credit the author in-game (credits or splash).
 
 #include "stdafx.h"
+#include "../../xrCore/load_prof.h" // [rt prof]: named parts of a slow render-thread job
 #include "vk_command_buffer.h"
 #include "HW_Vulkan.h"
 #include "vk_async.h"          // VK::Async::GetGraphicsWait — async-compute timeline wait
 #include "vk_profiler.h"       // VK::Prof::Checkpoint / DumpCheckpoints — GPU-hang post-mortem
 #include "vk_texture.h"         // VK::TexPrefetch::t_TexWorker — who is filling the ring
+#ifdef _MSC_VER
 #include <emmintrin.h>         // SSE2 streaming stores — RingCopy into write-combined staging
+#endif
 #include <thread>
 #include <atomic>
 #include <condition_variable>
@@ -41,6 +44,8 @@ void Dump();
 CVulkanCommandManager CommandManager;
 
 // Создание command pools и buffers
+namespace { void DestroyImmSlots(); }   // RENDER_THREAD_PLAN step 10 (defined with the per-thread immediate slots)
+
 void CVulkanCommandManager::Create()
 {
     VK::Vram::Scope _vram_scope("Staging");
@@ -200,6 +205,7 @@ void CVulkanCommandManager::Destroy()
         for (u32 i = 0; i < kUploadCmds; ++i) { m_UploadCmds[i] = VK_NULL_HANDLE; m_UploadCmdValue[i] = 0; }
     }
 
+    DestroyImmSlots();
     if (m_ImmediateFence != VK_NULL_HANDLE) {
         vkDestroyFence(VulkanHW.m_Device, m_ImmediateFence, nullptr);
         m_ImmediateFence = VK_NULL_HANDLE;
@@ -313,8 +319,8 @@ bool CVulkanCommandManager::Submit(VkCommandBuffer cmd, VkSemaphore waitSemaphor
     const bool waitUpload = (uploadSem != VK_NULL_HANDLE && uploadVal > 0);
     if (waitUpload) {
         waitSems[nWait]   = uploadSem;
-        waitStages[nWait] = VK_PIPELINE_STAGE_VERTEX_INPUT_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
-                          | VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT;
+        // Device-address consumers include compute skinning and BLAS builds.
+        waitStages[nWait] = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
         waitVals[nWait]   = uploadVal;
         nWait++;
     }
@@ -371,7 +377,12 @@ bool CVulkanCommandManager::Submit(VkCommandBuffer cmd, VkSemaphore waitSemaphor
     submitInfo.signalSemaphoreCount = nSignal;
     submitInfo.pSignalSemaphores = signalSems;
 
-    VkResult res = vkQueueSubmit(VulkanHW.m_GraphicsQueue, 1, &submitInfo, fence);
+    VkResult res;
+    {
+        LoadProf::Scope _lp("rt.submit"); // with the queue lock's wait
+        std::lock_guard<std::mutex> queueLock(g_VkQueueMx);   // RENDER_THREAD_PLAN step 10: one lock for every queue submit/present/wait
+        res = vkQueueSubmit(VulkanHW.m_GraphicsQueue, 1, &submitInfo, fence);
+    }
     if (res != VK_SUCCESS) {
         Msg("!Vulkan vkQueueSubmit error: %d", res);
         if (res == VK_ERROR_DEVICE_LOST) {
@@ -390,30 +401,82 @@ bool CVulkanCommandManager::Submit(VkCommandBuffer cmd, VkSemaphore waitSemaphor
 // Immediate (one-shot) command buffer — safe to call during rendering.
 // Uses a dedicated pool+buffer that never conflicts with per-frame render buffers.
 // ============================================================================
+// RENDER_THREAD_PLAN step 10: every THREAD gets its own immediate pool + command buffer + fence. The single shared
+// m_ImmediateCmd/m_ImmediateFence could not be used from the loader/spawn worker and the render thread at once (two
+// threads recording one VkCommandBuffer). The queue submit itself is serialised by g_VkQueueMx.
+namespace {
+struct ImmSlot { VkCommandPool pool = VK_NULL_HANDLE; VkCommandBuffer cmd = VK_NULL_HANDLE; VkFence fence = VK_NULL_HANDLE; };
+std::mutex            g_immMx;
+std::vector<ImmSlot*> g_immSlots;          // never freed individually (small); handles are destroyed in DestroyImmSlots
+thread_local ImmSlot* tl_imm = nullptr;
+
+ImmSlot* GetImmSlot()
+{
+    ImmSlot* s = tl_imm;
+    if (!s) {
+        s = new ImmSlot();
+        { std::lock_guard<std::mutex> g(g_immMx); g_immSlots.push_back(s); }
+        tl_imm = s;
+    }
+    if (s->pool == VK_NULL_HANDLE) {   // first use, or the device was recreated
+        VkCommandPoolCreateInfo pi = {};
+        pi.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
+        pi.queueFamilyIndex = VulkanHW.m_GraphicsFamily;
+        pi.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
+        if (vkCreateCommandPool(VulkanHW.m_Device, &pi, nullptr, &s->pool) != VK_SUCCESS) { s->pool = VK_NULL_HANDLE; return nullptr; }
+        VkCommandBufferAllocateInfo ai = {};
+        ai.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+        ai.commandPool = s->pool; ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY; ai.commandBufferCount = 1;
+        VkFenceCreateInfo fi = {}; fi.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+        if (vkAllocateCommandBuffers(VulkanHW.m_Device, &ai, &s->cmd) != VK_SUCCESS ||
+            vkCreateFence(VulkanHW.m_Device, &fi, nullptr, &s->fence) != VK_SUCCESS) {
+            vkDestroyCommandPool(VulkanHW.m_Device, s->pool, nullptr);
+            s->pool = VK_NULL_HANDLE; s->cmd = VK_NULL_HANDLE; s->fence = VK_NULL_HANDLE; return nullptr;
+        }
+    }
+    return s;
+}
+
+void DestroyImmSlots()
+{
+    std::lock_guard<std::mutex> g(g_immMx);
+    for (ImmSlot* s : g_immSlots) {
+        if (s->fence != VK_NULL_HANDLE) vkDestroyFence(VulkanHW.m_Device, s->fence, nullptr);
+        if (s->pool  != VK_NULL_HANDLE) vkDestroyCommandPool(VulkanHW.m_Device, s->pool, nullptr);   // frees its buffer too
+        s->fence = VK_NULL_HANDLE; s->pool = VK_NULL_HANDLE; s->cmd = VK_NULL_HANDLE;
+    }
+}
+}  // namespace
+
 VkCommandBuffer CVulkanCommandManager::BeginImmediate()
 {
-    if (g_bDeviceLost || m_ImmediateCmd == VK_NULL_HANDLE) return VK_NULL_HANDLE;
+    if (g_bDeviceLost) return VK_NULL_HANDLE;
+    ImmSlot* slot = GetImmSlot();
+    if (!slot || slot->cmd == VK_NULL_HANDLE) return VK_NULL_HANDLE;
 
-    // Reset the immediate command buffer before reuse
-    vkResetCommandBuffer(m_ImmediateCmd, 0);
+    // Reset this thread's immediate command buffer before reuse
+    vkResetCommandBuffer(slot->cmd, 0);
 
     VkCommandBufferBeginInfo beginInfo = {};
     beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
     beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
 
-    VkResult res = vkBeginCommandBuffer(m_ImmediateCmd, &beginInfo);
+    VkResult res = vkBeginCommandBuffer(slot->cmd, &beginInfo);
     if (res != VK_SUCCESS) {
         Msg("!Vulkan BeginImmediate error: %d", res);
         return VK_NULL_HANDLE;
     }
 
-    VK::Prof::Checkpoint(m_ImmediateCmd, "Immediate");
-    return m_ImmediateCmd;
+    VK::Prof::Checkpoint(slot->cmd, "Immediate");
+    return slot->cmd;
 }
 
 void CVulkanCommandManager::EndAndSubmitImmediate(VkCommandBuffer cmd)
 {
     if (g_bDeviceLost || cmd == VK_NULL_HANDLE) return;
+    LoadProf::Scope _lp("rt.immediate"); // a one-off submit + a wait for the GPU to finish it
+    ImmSlot* slot = tl_imm;   // Begin and End run on the same thread
+    if (!slot || slot->fence == VK_NULL_HANDLE) return;
 
     vkEndCommandBuffer(cmd);
 
@@ -422,18 +485,22 @@ void CVulkanCommandManager::EndAndSubmitImmediate(VkCommandBuffer cmd)
     submitInfo.commandBufferCount = 1;
     submitInfo.pCommandBuffers = &cmd;
 
-    vkResetFences(VulkanHW.m_Device, 1, &m_ImmediateFence);
-    VkResult res = vkQueueSubmit(VulkanHW.m_GraphicsQueue, 1, &submitInfo, m_ImmediateFence);
+    vkResetFences(VulkanHW.m_Device, 1, &slot->fence);
+    VkResult res;
+    {
+        std::lock_guard<std::mutex> queueLock(g_VkQueueMx);   // RENDER_THREAD_PLAN step 10: one lock for every queue submit/present/wait
+        res = vkQueueSubmit(VulkanHW.m_GraphicsQueue, 1, &submitInfo, slot->fence);
+    }
     if (res != VK_SUCCESS) {
         Msg("!Vulkan EndAndSubmitImmediate: submit error %d", res);
         if (res == VK_ERROR_DEVICE_LOST) VK::Prof::DumpCheckpoints("EndAndSubmitImmediate");
         return;
     }
 
-    // A timeout here means the graphics queue is wedged — the next BeginImmediate
+    // A timeout here means the graphics queue is wedged -- the next BeginImmediate
     // would reset this buffer while the GPU may still own it. Log + post-mortem
     // (this is the classic pre-TDR window of the level-transition hang).
-    res = vkWaitForFences(VulkanHW.m_Device, 1, &m_ImmediateFence, VK_TRUE, 2000000000ULL);
+    res = vkWaitForFences(VulkanHW.m_Device, 1, &slot->fence, VK_TRUE, 2000000000ULL);
     if (res != VK_SUCCESS) {
         Msg("!Vulkan EndAndSubmitImmediate: fence wait %s (%d)", res == VK_TIMEOUT ? "TIMEOUT" : "error", res);
         VK::Prof::DumpCheckpoints("ImmediateFenceWait");
@@ -515,12 +582,41 @@ void CVulkanCommandManager::EnsureUploadCmdOpen()
 
 namespace {
 
+// Портируемые обёртки над _mm_pause (спин-хинт, PAUSE) и _mm_sfence (барьер
+// публикации non-temporal записей StreamBlock). На MSVC -- буквально те же
+// интринсики; вне x86 PAUSE не существует, ARM-аналог -- инструкция YIELD
+// (тот же хинт: не занимать конвейер, ничего не гарантирует и не обязателен
+// для корректности). store_fence на портируемой ветке -- честный
+// последовательно согласованный барьер: раз StreamBlock там всегда обычный
+// memcpy (см. ниже), non-temporal-специфичный sfence не нужен по смыслу, но
+// барьер оставлен, чтобы не менять модель публикации между потоками.
+inline void cpu_relax()
+{
+#ifdef _MSC_VER
+    _mm_pause();
+#elif defined(__aarch64__) || defined(__arm__)
+    asm volatile("yield");
+#else
+    std::this_thread::yield();
+#endif
+}
+
+inline void store_fence()
+{
+#ifdef _MSC_VER
+    _mm_sfence();
+#else
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+#endif
+}
+
 // One thread's share of the copy. No fence here -- the fence belongs to whoever
 // finishes a whole piece (see CWorkFarm::Drain / RingCopy).
 void StreamBlock(u8* dst, const u8* src, size_t n)
 {
     if (!ps_r_upload_wc_copy) { memcpy(dst, src, n); return; }
 
+#ifdef _MSC_VER
     size_t i = 0;
     if ((((uintptr_t)dst) & 15) == 0) {
         for (; i + 64 <= n; i += 64) {
@@ -535,6 +631,15 @@ void StreamBlock(u8* dst, const u8* src, size_t n)
         }
     }
     if (i < n) memcpy(dst + i, src + i, n - i);
+#else
+    // Портируемая ветка: тот же путь, что и `ps_r_upload_wc_copy 0` на MSVC --
+    // это уже проверенный, рабочий код в ЭТОЙ ЖЕ функции, а не догадка. Сама
+    // не-временная (WC-дружелюбная) запись -- чистая оптимизация записи в
+    // незакэшированное кольцо, не наблюдаемое поведение; у ARM есть свои
+    // аналоги (DC ZVA/non-temporal store), но заводить их ради перфоманса
+    // сюда не входит -- это шов портируемости, не бенчмарк.
+    memcpy(dst, src, n);
+#endif
 }
 
 // ---------------------------------------------------------------------------
@@ -608,13 +713,14 @@ void CWorkFarm::Drain(const Body& body, u32 chunks)
 
 void CWorkFarm::WorkerLoop()
 {
+    set_current_thread_name("VK WorkFarm");
     u32 seen = 0;
     for (;;) {
         const Body* body; u32 chunks;
         {
             for (u32 s = 0; s < kSpin && m_gen.load(std::memory_order_acquire) == seen
                                       && !m_quit.load(std::memory_order_relaxed); ++s)
-                _mm_pause();
+                cpu_relax();
 
             std::unique_lock<std::mutex> lk(m_mx);
             m_cvJob.wait(lk, [&] { return m_quit.load(std::memory_order_relaxed)
@@ -657,7 +763,7 @@ void CWorkFarm::Run(u32 chunks, u32 helpers, const Body& body)
     Drain(body, chunks);
     // Return only when every chunk is finished -- `body` lives on the caller's
     // stack and the helpers are still holding a pointer to it.
-    while (m_done.load(std::memory_order_acquire) < chunks) _mm_pause();
+    while (m_done.load(std::memory_order_acquire) < chunks) cpu_relax();
 }
 
 void CWorkFarm::Shutdown()
@@ -687,7 +793,7 @@ void RingCopy(u8* dst, const u8* src, size_t n)
     // fast: measured 18.5 GB/s with four helpers, 6.4 with them fighting sixteen
     // busy workers for cores, and 3.9 GB/s single-threaded.
 
-    if (helpers == 0 || n < kCopyMinSplit) { StreamBlock(dst, src, n); _mm_sfence(); return; }
+    if (helpers == 0 || n < kCopyMinSplit) { StreamBlock(dst, src, n); store_fence(); return; }
 
     const u32 chunks = u32((n + kCopyGrain - 1) / kCopyGrain);
     s_workFarm.Run(chunks, helpers, [dst, src, n](u32 i) {
@@ -695,7 +801,7 @@ void RingCopy(u8* dst, const u8* src, size_t n)
         StreamBlock(dst + off, src + off, _min(kCopyGrain, n - off));
         // Streaming stores are weakly ordered and a release store does NOT order
         // them: fence before publishing the chunk, not once at the end.
-        _mm_sfence();
+        store_fence();
     });
 }
 }   // anonymous namespace
@@ -756,7 +862,8 @@ VkDeviceSize CVulkanCommandManager::StageBytes(const void* data, VkDeviceSize si
     // in play (4/8/16) divides 64, so the copy-region offsets stay legal.
     VkDeviceSize off = (m_StagingHead + 63) & ~VkDeviceSize(63);
 
-    if (off + size > m_StagingSize) {       // rewind to base (0, already aligned)
+    const bool wrapped = off + size > m_StagingSize;
+    if (wrapped) {
         off = 0;
         ++VK::UploadProf::s_wraps;
     }
@@ -776,14 +883,14 @@ VkDeviceSize CVulkanCommandManager::StageBytes(const void* data, VkDeviceSize si
         // lastSeg beyond it). Keying on firstSeg alone missed those: measured 533
         // segment entries against only 105 submits, i.e. four out of five entries
         // took the GPU nothing new to chew on.
-        if (firstSeg != m_SegCur || lastSeg != m_SegCur) {
+        if (wrapped || firstSeg != m_SegCur || lastSeg != m_SegCur) {
             FlushUploads();
             ++VK::UploadProf::s_segSubmits;
         }
 
         if (lastSeg != firstSeg) { ++VK::UploadProf::s_bigStagings; VK::UploadProf::s_bigBytes += (u64)size; }
         for (u32 sg = firstSeg; sg <= lastSeg; ++sg) {
-            if (sg == m_SegCur) continue;            // already ours on this pass round the ring
+            if (!wrapped && sg == m_SegCur) continue;   // only a forward append owns fresh bytes
             ++VK::UploadProf::s_segEnters;
             const u64 v = m_SegValue[sg];
             if (v) {
@@ -978,7 +1085,11 @@ void CVulkanCommandManager::FlushUploads()
     si.pSignalSemaphores    = &m_UploadTimeline;
 
     m_UploadCmdValue[m_UploadCmdCur] = signalVal;   // this buffer is busy until the timeline reaches it
-    VkResult res = vkQueueSubmit(VulkanHW.m_TransferQueue, 1, &si, VK_NULL_HANDLE);
+    VkResult res;
+    {
+        std::lock_guard<std::mutex> queueLock(g_VkQueueMx);   // RENDER_THREAD_PLAN step 10: one lock for every queue submit/present/wait
+        res = vkQueueSubmit(VulkanHW.m_TransferQueue, 1, &si, VK_NULL_HANDLE);
+    }
     if (res != VK_SUCCESS) {
         // m_UploadValue was already incremented but will never be signaled now —
         // every later graphics frame waiting on it would wedge the queue. Roll the

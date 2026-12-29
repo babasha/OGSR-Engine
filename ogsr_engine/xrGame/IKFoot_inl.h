@@ -31,10 +31,4 @@ IC Fvector& CIKFoot::get_local_vector(u16 bone, Fvector& v, const local_vector& 
         VERIFY(0);
 
     return v;
-
-    // switch( 1 + ref_bone() - lv.bone )
-    //{
-    //	case 0:
-    //	case 1:
-    //}
 }

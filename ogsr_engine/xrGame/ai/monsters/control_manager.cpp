@@ -1,49 +1,14 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "control_manager.h"
 #include "control_combase.h"
-#include "BaseMonster/base_monster.h"
-
-// Lain: added
-/*
-#ifdef DEBUG
-#include "../../debug_text_tree.h"
-#endif
-*/
+#include "basemonster/base_monster.h"
+#include "../../../Include/xrRender/KinematicsAnimated.h"
 
 enum EActiveComAction
 {
     eRemove = u32(0),
     eAdd
 };
-
-/*
-static const char*   make_xrstr (ControlCom::EControlType e)
-{
-    switch ( e )
-    {
-        case ControlCom::eControlMovement: return "eControlMovement";
-        case ControlCom::eControlPath: return "eControlPath";
-        case ControlCom::eControlDir: return "eControlDir";
-        case ControlCom::eControlAnimation: return "eControlAnimation";
-        case ControlCom::eControlSequencer: return "eControlSequencer";
-        case ControlCom::eControlTripleAnimation: return "eControlTripleAnimation";
-        case ControlCom::eControlJump: return "eControlJump";
-        case ControlCom::eControlRotationJump: return "eControlRotationJump";
-        case ControlCom::eControlRunAttack: return "eControlRunAttack";
-        case ControlCom::eControlThreaten: return "eControlThreaten";
-        case ControlCom::eControlMeleeJump: return "eControlMeleeJump";
-        case ControlCom::eControlAnimationBase: return "eControlAnimationBase";
-        case ControlCom::eControlMovementBase: return "eControlMovementBase";
-        case ControlCom::eControlPathBase: return "eControlPathBase";
-        case ControlCom::eControlDirBase: return "eControlDirBase";
-        case ControlCom::eControlCustom: return "eControlCustom";
-        case ControlCom::eComCustom1: return "eComCustom1";
-        case ControlCom::eComCriticalWound: return "eComCriticalWound";
-        case ControlCom::eControllersCount: return "eControllersCount";
-        default: return "eControlInvalid";
-    }
-}
-*/
 
 CControl_Manager::CControl_Manager(CBaseMonster* obj)
 {
@@ -227,28 +192,6 @@ void CControl_Manager::capture(CControl_Com* com, ControlCom::EControlType type)
     // 1. Check if can capture
     CControl_Com* capturer = target->ced()->capturer();
 
-    /*
-        #ifdef DEBUG
-            if ( capturer && !is_base(capturer) )
-            {
-                if ( CBaseMonster* p_monster = m_object )
-                {
-                    debug::text_tree root_s;
-                    p_monster->add_debug_info(root_s);
-                    debug::log_text_tree(root_s);
-
-                    debug::text_tree& args_s = root_s.add_line("func_args");
-                    args_s.add_line("com", make_xrstr(com_type(com)));
-                    args_s.add_line("type", make_xrstr(type));
-                    args_s.add_line("target", make_xrstr(com_type(target)));
-                    args_s.add_line("capturer", make_xrstr(com_type(capturer)));
-                }
-            }
-
-            VERIFY(!capturer || is_base(capturer));
-        #endif
-    */
-
     if (target->is_active())
     {
         target->ced()->on_release();
@@ -400,7 +343,50 @@ void CControl_Manager::dir_stop(CControl_Com* com)
     ctrl_dir->heading.target_speed = 0;
 }
 
-bool CControl_Manager::check_start_conditions(ControlCom::EControlType type) { return m_control_elems[type]->check_start_conditions(); }
+namespace
+{
+// ⚠⚠These controls are built out of animation TIMING. Each captures path,
+// movement and direction (the capture sets are written on EControlType itself),
+// derives its geometry by dividing by animation().motion_time(), and hands
+// control back only when the animation it started reports its end.
+//
+// On a host with no motion data motion_time() is 0 -- so the geometry comes out
+// NaN -- and eventAnimationEnd never arrives. Starting one there is not a
+// degraded jump: it is a creature frozen for good, still holding path, movement
+// and direction, while its own brain goes on choosing targets it can never walk
+// to. Measured on dogs: live attack state, a target 8 m away, and neither the
+// position nor the heading moved for a minute.
+bool is_animation_timed(ControlCom::EControlType type)
+{
+    switch (type)
+    {
+    case ControlCom::eControlSequencer:
+    case ControlCom::eControlTripleAnimation:
+    case ControlCom::eControlJump:
+    case ControlCom::eControlRotationJump:
+    case ControlCom::eControlRunAttack:
+    case ControlCom::eControlThreaten:
+    case ControlCom::eControlMeleeJump:
+    case ControlCom::eComCriticalWound:
+    case ControlCom::eAntiAim: return true;
+    default: return false;
+    }
+}
+} // namespace
+
+bool CControl_Manager::check_start_conditions(ControlCom::EControlType type)
+{
+    if (is_animation_timed(type))
+    {
+        // Bones are not the test -- a headless host reads real bones and still
+        // has no animation data.
+        auto* skel = smart_cast<IKinematicsAnimated*>(m_object->Visual());
+        if (!skel || skel->LL_MotionsSlotCount() == 0)
+            return false;
+    }
+
+    return m_control_elems[type]->check_start_conditions();
+}
 
 bool CControl_Manager::build_path_line(CControl_Com* com, const Fvector& target, u32 node, u32 vel_mask)
 {
@@ -428,30 +414,3 @@ void CControl_Manager::check_active_com(CControl_Com* com, bool b_add)
     }
 }
 
-// Lain: made secure
-/*
-#ifdef DEBUG
-
-void CControl_Manager::add_debug_info(debug::text_tree& root_s)
-{
-    u32 index = 0;
-    for ( auto it=m_control_elems.begin(); it!=m_control_elems.end(); ++it, ++index )
-    {
-        if ( !it->second->is_inited() ) continue;
-
-        debug::text_tree& con_s = root_s.add_line(make_xrstr(it->first), it->second->is_active());
-
-        if ( it->second->ced() )
-        {
-            con_s.add_line("Capturer", it->second->ced()->capturer() ?
-                            make_xrstr(com_type(it->second->ced()->capturer())) : "-");
-            con_s.add_line("Locked", it->second->ced()->is_locked());
-        }
-        else
-        {
-            con_s.add_line("IsBase", "-");
-        }
-    }
-}
-#endif //DEBUG
-*/

@@ -116,8 +116,6 @@ public:
     void SetSpecParams(u32 param) { spec_params |= param; }
     void SetCurAnim(EMotionAnim a);
 
-    EMotionAnim GetCurAnim() { return cur_anim_info().get_motion(); }
-
     // работа с анимациями атак
     void AA_reload(LPCSTR section);
     SAAParam& AA_GetParams(LPCSTR anim_name);
@@ -128,12 +126,16 @@ public:
 
     MotionID get_motion_id(EMotionAnim a, u32 index = u32(-1));
 
+    // Which animation to be in -- and therefore how fast to move and how fast
+    // to turn -- is decided from ltx and from the AddAnim table in code, and
+    // both exist everywhere. PLAYING that animation needs motion data out of
+    // the model, which a headless host never loads. Everything that only
+    // decides keeps running; everything that would touch motion data asks
+    // here first.
+    bool animation_playback_available() const;
+
 protected:
     void UpdateAnimCount();
-
-    // работа с анимациями атак
-    void AA_Clear();
-    void AA_SwitchAnimation(EMotionAnim a, u32 i3);
 
     // дополнительные функции
     EPState GetState(EMotionAnim a);
@@ -144,8 +146,6 @@ protected:
 public:
     float GetAnimSpeed(EMotionAnim anim);
     bool IsStandCurAnim();
-    bool IsTurningCurAnim();
-    void ValidateAnimation();
 
     //////////////////////////////////////////////////////////////////////////
 protected:
@@ -159,16 +159,6 @@ protected:
     EAction VelocityIndex2Action(u32 velocity_index);
 
     void stop_now();
-
-    //////////////////////////////////////////////////////////////////////////
-    // DEBUG
-
-protected:
-    LPCSTR GetAnimationName(EMotionAnim anim);
-    LPCSTR GetActionName(EAction action);
-
-    // end DEBUG
-    //////////////////////////////////////////////////////////////////////////
 
 public:
     //-------------------------------------------------------------------------------
@@ -191,7 +181,6 @@ public:
 
     void accel_chain_add(EMotionAnim anim1, EMotionAnim anim2);
     bool accel_chain_get(float cur_speed, EMotionAnim target_anim, EMotionAnim& new_anim, float& a_speed);
-    bool accel_chain_test();
 
     bool accel_check_braking(float before_interval, float nominal_speed);
     bool braking_mode;
@@ -205,7 +194,6 @@ public:
 
     // MotionDef to animation name translation
     void AddAnimTranslation(const MotionID& motion, LPCSTR str);
-    shared_str GetAnimTranslation(const MotionID& motion);
 
 public:
     // информация о текущей анимации

@@ -3,8 +3,7 @@
 #include "../../../ai_space.h"
 #include "../monster_cover_manager.h"
 #include "cover_point.h"
-#include "../../../level.h"
-#include "../../../level_debug.h"
+#include "../../../Level.h"
 
 #define TEMPLATE_SPECIALIZATION template <typename _Object>
 #define CStateControllerHideAbstract CStateControlHide<_Object>
@@ -82,12 +81,6 @@ bool CStateControllerHideAbstract::check_completion()
 TEMPLATE_SPECIALIZATION
 void CStateControllerHideAbstract::select_target_point()
 {
-    /*
-    #ifdef DEBUG
-        DBG().level_info(this).clear();
-    #endif
-    */
-
     const CCoverPoint* point = object->CoverMan->find_cover(object->EnemyMan.get_enemy_position(), 10.f, 30.f);
     if (point)
     {

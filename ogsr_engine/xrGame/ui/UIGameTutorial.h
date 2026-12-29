@@ -103,6 +103,7 @@ class CUISequenceSimpleItem : public CUISequenceItem
 
 public:
     CUIWindow* m_UIWindow;
+    bool m_on_hud{}; // the step's text is in the RmlUi HUD card (UIRml::HudTutorial), not in m_UIWindow
     ref_sound m_sound;
     float m_time_start;
     float m_time_length;

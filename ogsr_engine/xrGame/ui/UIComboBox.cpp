@@ -11,7 +11,7 @@
 #include "UIComboBox.h"
 #include "UITextureMaster.h"
 #include "UIScrollBar.h"
-#include <dinput.h>
+#include "xr_platform_keys.h"
 
 #define CB_HEIGHT 23.0f
 #define BTN_SIZE 23.0f
@@ -79,7 +79,7 @@ void CUIComboBox::Init(float x, float y, float width)
 
 void CUIComboBox::Init(float x, float y, float width, float height) { this->Init(x, y, width); }
 
-#include "uilistboxitem.h"
+#include "UIListBoxItem.h"
 CUIListBoxItem* CUIComboBox::AddItem_(LPCSTR str, int _data)
 {
     R_ASSERT2(m_bInited, "Can't add item to ComboBox before Initialization");

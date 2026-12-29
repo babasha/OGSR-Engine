@@ -1,13 +1,13 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "map_manager.h"
 #include "alife_registry_wrappers.h"
-#include "inventoryowner.h"
-#include "level.h"
-#include "actor.h"
+#include "InventoryOwner.h"
+#include "Level.h"
+#include "Actor.h"
 #include "relation_registry.h"
 #include "GameObject.h"
 #include "map_location.h"
-#include "GameTaskManager.h"
+#include "GametaskManager.h"
 #include "xrServer.h"
 #include "game_object_space.h"
 #include "script_callback_ex.h"
@@ -250,17 +250,3 @@ void CMapManager::DisableAllPointers()
 
 Locations& CMapManager::Locations() { return m_locations->registry().objects(); }
 
-#ifdef DEBUG
-void CMapManager::Dump()
-{
-    Msg("begin of map_locations dump");
-    Locations_it it = Locations().begin();
-    for (; it != Locations().end(); ++it)
-    {
-        Msg("spot_type=[%s] object_id=[%d]", *((*it).spot_type), (*it).object_id);
-        (*it).location->Dump();
-    }
-
-    Msg("end of map_locations dump");
-}
-#endif

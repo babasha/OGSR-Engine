@@ -1,5 +1,5 @@
-#include "stdafx.h"
-#include "weaponusp45.h"
+#include "StdAfx.h"
+#include "WeaponUSP45.h"
 
 CWeaponUSP45::CWeaponUSP45(void) : CWeaponPistol("USP")
 {

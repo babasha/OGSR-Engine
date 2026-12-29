@@ -1,11 +1,32 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 
 #include "ActorEffector.h"
 #include "PostprocessAnimator.h"
-#include "../xr_3da/effectorPP.h"
+#include "../xr_3da/EffectorPP.h"
 #include "../xr_3da/ObjectAnimator.h"
 #include "object_broker.h"
-#include "actor.h"
+#include "Actor.h"
+#include "../xrCore/load_prof.h"
+
+// 📏08-10-2026 Switch v230: the first hit on the player still read its effector
+// from the SD (actor.hit_mark 11 ms); the rest came from the cache. The path is
+// resolved the same way CObjectAnimator/CPostprocessAnimator do, so the key matches.
+void PrewarmEffectorFiles(const shared_str& sect_name)
+{
+    if (!pSettings->section_exist(sect_name))
+        return;
+    for (LPCSTR key : {"pp_eff_name", "cam_eff_name"})
+    {
+        if (!pSettings->line_exist(sect_name, key))
+            continue;
+        LPCSTR fn = pSettings->r_string(sect_name, key);
+        string_path full;
+        if (!FS.exist(full, fsgame::level, fn) && !FS.exist(full, fsgame::game_anims, fn))
+            continue;
+        if (IReader* F = FS.r_open_cached(full))
+            FS.r_close(F);
+    }
+}
 
 void AddEffector(CActor* A, int type, const shared_str& sect_name)
 {
@@ -18,6 +39,7 @@ void AddEffector(CActor* A, int type, const shared_str& sect_name)
         pp_anm->SetCyclic(bCyclic);
 
         LPCSTR fn = pSettings->r_string(sect_name, "pp_eff_name");
+        LoadProf::Scope _lp("eff.pp_load"); // [frame prof]: a file read on every hit on the player?
         pp_anm->Load(fn);
         A->Cameras().AddPPEffector(pp_anm);
     }
@@ -35,6 +57,7 @@ void AddEffector(CActor* A, int type, const shared_str& sect_name)
         }
 
         LPCSTR fn = pSettings->r_string(sect_name, "cam_eff_name");
+        LoadProf::Scope _lp("eff.cam_load");
         cam_anm->Start(fn);
         A->Cameras().AddCamEffector(cam_anm);
     }

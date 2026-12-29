@@ -1,5 +1,5 @@
-#include "stdafx.h"
-#include "weaponvintorez.h"
+#include "StdAfx.h"
+#include "WeaponVintorez.h"
 
 CWeaponVintorez::CWeaponVintorez(void) : CWeaponMagazined("VINTOREZ", SOUND_TYPE_WEAPON_SNIPERRIFLE)
 {

@@ -16,9 +16,6 @@ class CPathManager : public CPathManagerGeneric<_Graph, _DataStorage, _Parameter
 
 //		path manager parameters
 #include "path_manager_params.h"
-#ifdef DEBUG
-#include "path_manager_params_flooder.h"
-#endif
 #include "path_manager_params_straight_line.h"
 #include "path_manager_params_nearest_vertex.h"
 
@@ -30,9 +27,6 @@ class CPathManager : public CPathManagerGeneric<_Graph, _DataStorage, _Parameter
 #include "path_manager_game_level.h"
 
 #include "path_manager_level.h"
-#ifdef DEBUG
-#include "path_manager_level_flooder.h"
-#endif
 
 #include "path_manager_level_nearest_vertex.h"
 #include "path_manager_solver.h"

@@ -10,36 +10,47 @@
 
 IC CTradeFactorParameters::CTradeFactorParameters() {}
 
-IC void CTradeFactorParameters::clear()
+IC CTradeFactorParameters::Data& CTradeFactorParameters::own()
 {
-    m_factors.clear();
-    m_factors_re.clear();
+    // the table may be the one shared through CTradeParameters::process's cache: write to a copy of our own
+    if (!m_data)
+        m_data = std::make_shared<Data>();
+    else if (m_data.use_count() > 1)
+        m_data = std::make_shared<Data>(*m_data);
+    return const_cast<Data&>(*m_data);
 }
+
+IC void CTradeFactorParameters::clear() { m_data.reset(); }
 
 IC void CTradeFactorParameters::enable(const shared_str& section, const CTradeFactors& factors)
 {
-    static const std::regex Reg("^/([^/]+)/$");
-    std::smatch results;
-    const xr_string str(section.c_str());
-    if (std::regex_search(str, results, Reg))
+    Data& d = own();
+    // "/<pattern>/" -- exactly what the regex "^/([^/]+)/$" this replaced matched: '/' first and last, at least one
+    // character between, none of them '/'. 📏08-10-2026 Switch: running that std::regex over every line of a trade section
+    // (hundreds of items, buy + sell, for every NPC coming online: trade_manager.trade_init) was 3.6-4.5 ms per NPC.
+    const char* s = section.c_str();
+    const size_t n = s ? xr_strlen(s) : 0;
+    if (n >= 3 && s[0] == '/' && s[n - 1] == '/' && !memchr(s + 1, '/', n - 2))
     {
-        std::regex re(results[1].str());
-        m_factors_re.emplace_back(std::move(re), factors);
+        std::regex re(xr_string(s + 1, n - 2));
+        d.m_factors_re.emplace_back(std::move(re), factors);
     }
     else
     {
-        if (m_factors.find(section) != m_factors.end())
+        if (d.m_factors.find(section) != d.m_factors.end())
             Msg("~~[%s] duplicate of CTradeFactors for section [%s] found!", __FUNCTION__, section.c_str());
-        m_factors.emplace(section, factors);
+        d.m_factors.emplace(section, factors);
     }
 }
 
 IC bool CTradeFactorParameters::enabled(const shared_str& section) const
 {
-    auto I = m_factors.find(section);
-    if (I != m_factors.end())
+    if (!m_data)
+        return false;
+    auto I = m_data->m_factors.find(section);
+    if (I != m_data->m_factors.end())
         return true;
-    for (const auto& it : m_factors_re)
+    for (const auto& it : m_data->m_factors_re)
     {
         std::smatch results;
         const xr_string str(section.c_str());
@@ -53,20 +64,24 @@ IC bool CTradeFactorParameters::enabled(const shared_str& section) const
 
 IC const CTradeFactors& CTradeFactorParameters::factors(const shared_str& section) const
 {
-    auto I = m_factors.find(section);
-    if (I != m_factors.end())
-        return (*I).second;
-    for (const auto& it : m_factors_re)
+    if (m_data)
     {
-        std::smatch results;
-        const xr_string str(section.c_str());
-        if (std::regex_search(str, results, it.first))
+        auto I = m_data->m_factors.find(section);
+        if (I != m_data->m_factors.end())
+            return (*I).second;
+        for (const auto& it : m_data->m_factors_re)
         {
-            return it.second;
+            std::smatch results;
+            const xr_string str(section.c_str());
+            if (std::regex_search(str, results, it.first))
+            {
+                return it.second;
+            }
         }
     }
     ASSERT_FMT(false, "[%s]: %s not found", __FUNCTION__, section.c_str());
-    return (*I).second;
+    static const CTradeFactors s_none;
+    return s_none;
 }
 
 IC bool CTradeFactorParameters::disabled(const shared_str& section) const { return enabled(section) ? factors(section).disabled() : false; }

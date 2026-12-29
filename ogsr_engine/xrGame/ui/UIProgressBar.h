@@ -1,7 +1,7 @@
 #pragma once
 
-#include "uiwindow.h"
-#include "uibutton.h"
+#include "UIWindow.h"
+#include "UIButton.h"
 #include "../script_export_space.h"
 
 class CUIProgressBar : public CUIWindow
@@ -61,8 +61,6 @@ public:
     float GetRange_max() { return m_MaxPos; }
     void SetProgressPos(float _Pos);
     float GetProgressPos() { return m_ProgressPos.y; }
-    void ShowBackground(bool status) { m_bBackgroundPresent = status; }
-    bool IsShownBackground() { return m_bBackgroundPresent; }
     virtual void Draw();
     virtual void Update();
 

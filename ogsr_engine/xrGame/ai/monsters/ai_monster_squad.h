@@ -104,7 +104,6 @@ public:
     // -----------------------------------------------------------------
 
     void UpdateGoal(CEntity* pE, const SMemberGoal& goal);
-    void InformSquadAboutEnemy(CEntityAlive const* const enemy);
     void UpdateCommand(const CEntity* pE, const SSquadCommand& com);
 
     void GetGoal(CEntity* pE, SMemberGoal& goal);
@@ -121,7 +120,6 @@ public:
     // return count of monsters in radius for object
     u8 get_count(const CEntity* object, float radius);
     void set_squad_index(const CEntity* m_enemy);
-    void set_rat_squad_index(const CEntity* m_enemy);
     u8 get_index(CEntity* m_object) const;
 
     ///////////////////////////////////////////////////////////////////////////////////////
@@ -154,7 +152,6 @@ public:
     void Attack_AssignTargetDir(ENTITY_VEC& members, const CEntity* enemy);
 
     void get_index_in_squad(ENTITY_VEC& members, const CEntity* m_enemy) const;
-    void get_index_in_rat_squad(ENTITY_VEC& members, const CEntity* m_enemy);
 
     ////////////////////////////////////////////////////////////////////////////////////////
 
@@ -194,9 +191,6 @@ private:
     // danger mode turns off after m_danger_mode_time miliseconds
     u32 m_home_danger_mode_time;
     u32 m_home_danger_end_tick;
-
-    void assign_monsters_target_dirs(ENTITY_VEC& members, const CEntity* enemy);
-    Fvector calc_monster_target_dir(CBaseMonster* monster, const CEntity* enemy);
 };
 
 class squad_grouping_behaviour : public steering_behaviour::grouping::params

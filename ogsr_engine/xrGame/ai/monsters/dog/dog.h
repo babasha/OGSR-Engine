@@ -1,6 +1,6 @@
 #pragma once
 
-#include "../BaseMonster/base_monster.h"
+#include "../basemonster/base_monster.h"
 #include "../controlled_entity.h"
 #include "script_export_space.h"
 
@@ -31,7 +31,6 @@ public:
     virtual bool check_start_conditions(ControlCom::EControlType type);
     void anim_end_reinit();
     bool get_custom_anim_state();
-    void set_custom_anim_state(bool b_state_animation);
     u32 get_number_animation();
     u32 random_anim();
     bool is_night();
@@ -58,11 +57,6 @@ private:
 
     LPCSTR get_current_animation();
     static void animation_end(CBlend* B);
-    /*
-    #ifdef DEBUG
-        virtual void	debug_on_key		(int key);
-    #endif
-    */
 
     pcstr anim_extra_1;
     pcstr anim_extra_2;

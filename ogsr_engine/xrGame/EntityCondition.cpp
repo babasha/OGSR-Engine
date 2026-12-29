@@ -1,14 +1,16 @@
-#include "stdafx.h"
-#include "entitycondition.h"
-#include "inventoryowner.h"
-#include "customoutfit.h"
-#include "inventory.h"
-#include "wound.h"
-#include "level.h"
+#include "StdAfx.h"
+#include "EntityCondition.h"
+#include "InventoryOwner.h"
+#include "CustomOutfit.h"
+#include "Inventory.h"
+#include "Wound.h"
+#include "Level.h"
 #include "game_cl_base.h"
 #include "entity_alive.h"
 #include "../Include/xrRender/Kinematics.h"
 #include "object_broker.h"
+#include "sv_npc_health.h" // health that leaves without a bullet is still spent
+#include "sv_health.h" // ...and the player's book needs to hear it too
 
 #define MAX_HEALTH 1.0f
 #define MIN_HEALTH -0.01f
@@ -233,6 +235,34 @@ void CEntityCondition::UpdateCondition()
     //if (m_object && m_object->ID() == 0)
     //    clamp(m_fDeltaHealth, -0.8f, 1.0f);
 
+    // dbg_death: health leaving without a bullet. Wounds go on bleeding long
+    // after the hit that opened them, and the server's ledger models none of
+    // it -- so this is the drain that makes the two numbers drift apart between
+    // shots. Only losses, and only ones big enough to matter, or the health
+    // regen tick would print every frame forever.
+    {
+        extern int g_dbg_death;
+        if (g_dbg_death && m_fDeltaHealth < -1e-5f && m_object)
+        {
+            // Throttled per object: bleeding ticks every frame, and two hundred
+            // identical lines a second per creature is a log nobody reads.
+            static xr_map<u16, u32> s_last;
+            u32& last = s_last[m_object->ID()];
+            if (Device.dwTimeGlobal - last >= 250)
+            {
+                last = Device.dwTimeGlobal;
+                Msg("~ [hp] drain id=%u '%s' hp %.4f -> %.4f (delta %.5f, wounds %u, bleeding %d)", m_object->ID(), m_object->cName().c_str(), GetHealth(),
+                    GetHealth() + m_fDeltaHealth, m_fDeltaHealth, u32(m_WoundVector.size()), m_bIsBleeding ? 1 : 0);
+            }
+        }
+    }
+
+    // ⭐The server's record has to hear about this too, not just about bullets.
+    // Taken before the delta is spent and reported after the clamp, so what the
+    // ledger stores is the health the creature actually ends up with. Gated on
+    // a real loss so an idle world costs one comparison. See NoteDrain.
+    const bool drained = (m_fDeltaHealth < -1e-5f);
+
     health() += m_fDeltaHealth;
 
     m_fPower += m_fDeltaPower;
@@ -251,6 +281,19 @@ void CEntityCondition::UpdateCondition()
     clamp(m_fRadiation, 0.0f, m_fRadiationMax);
     clamp(m_fEntityMorale, 0.0f, m_fEntityMoraleMax);
     clamp(m_fPsyHealth, 0.0f, m_fPsyHealthMax);
+
+    // ⚠Only the copy that really spends the health: a remote client mirrors the
+    // same creature and runs this code as a prediction. Same gate the hit record
+    // uses in CEntityAlive::Hit.
+    if (drained && m_object && m_object->Local() && Level().Server)
+    {
+        // Both books, and each ignores what is not its population. A player's
+        // body is on SVHealth's and a creature on SVNpcHealth's -- see
+        // death-report-asked-the-wrong-ledger: asking one of them about the
+        // other's is exactly how a death report learns to lie.
+        SVNpcHealth::NoteDrain(u16(m_object->ID()), GetHealth());
+        SVHealth::NoteDrain(u16(m_object->ID()), GetHealth());
+    }
 }
 
 float CEntityCondition::HitOutfitEffect(float hit_power, ALife::EHitType hit_type, s16 element, float AP)
@@ -293,13 +336,6 @@ float CEntityCondition::HitPowerEffect(float power_loss)
 
 CWound* CEntityCondition::AddWound(float hit_power, ALife::EHitType hit_type, u16 element)
 {
-    /*
-        if ( element == BI_NONE ) {
-          Msg( "! [%s]: %s: BI_NONE -> 0", __FUNCTION__, m_object->cName().c_str() );
-          element = 0;
-        }
-    */
-
     //максимальное число косточек 64
     VERIFY(element < 64 || BI_NONE == element);
 
@@ -348,28 +384,13 @@ CWound* CEntityCondition::ConditionHit(SHit* pHDS)
         // -------------------------------------------------
         // temp (till there is no death from psy hits)
         hit_power *= m_HitTypeK[pHDS->hit_type];
-        /*
-                m_fHealthLost = hit_power*m_fHealthHitPart*m_fHitBoneScale;
-                m_fDeltaHealth -= CanBeHarmed() ? m_fHealthLost : 0;
-                m_fDeltaPower -= hit_power*m_fPowerHitPart;
-        */
         // -------------------------------------------------
 
         //		hit_power *= m_HitTypeK[pHDS->hit_type];
         ChangePsyHealth(-hit_power);
         bAddWound = false;
         break;
-        /*
-            case ALife::eHitTypeBurn:
-                hit_power *= m_HitTypeK[pHDS->hit_type];
-                m_fHealthLost = hit_power*m_fHealthHitPart*m_fHitBoneScale;
-                m_fDeltaHealth -= CanBeHarmed() ? m_fHealthLost : 0;
-                m_fDeltaPower -= hit_power*m_fPowerHitPart;
-                bAddWound		=  false;
-                break;
-        dsh: обработка перенесена ниже, вместе с eHitTypeFireWound, что бы работала
-        секция entity_fire_particles.
-        */
+        // dsh: eHitTypeBurn обрабатывается ниже, вместе с eHitTypeFireWound, чтобы работала секция entity_fire_particles.
     case ALife::eHitTypeChemicalBurn: hit_power *= m_HitTypeK[pHDS->hit_type]; break;
     case ALife::eHitTypeShock:
         hit_power *= m_HitTypeK[pHDS->hit_type];
@@ -404,8 +425,6 @@ CWound* CEntityCondition::ConditionHit(SHit* pHDS)
     break;
     }
 
-    if (bDebug)
-        Msg("%s hitted in %s with %f[%f]", m_object->Name(), smart_cast<IKinematics*>(m_object->Visual())->LL_BoneName(pHDS->boneID), m_fHealthLost * 100.0f, hit_power_org);
     //раны добавляются только живому
     if (bAddWound && GetHealth() > 0)
         return AddWound(hit_power * m_fWoundBoneScale, pHDS->hit_type, pHDS->boneID);
@@ -526,22 +545,6 @@ void CEntityCondition::SConditionChangeV::load(LPCSTR sect, LPCSTR prefix)
         float v = READ_IF_EXISTS(pSettings, r_float, sect, str, 0.0f);
         value(CCV_NAMES[i]) = v;
     }
-    /*
-    strconcat				(sizeof(str),str,"radiation_v",prefix);
-    m_fV_Radiation			= pSettings->r_float(sect,str);
-    strconcat				(sizeof(str),str,"radiation_health_v",prefix);
-    m_fV_RadiationHealth	= pSettings->r_float(sect,str);
-    strconcat				(sizeof(str),str,"morale_v",prefix);
-    m_fV_EntityMorale		= pSettings->r_float(sect,str);
-    strconcat				(sizeof(str),str,"psy_health_v",prefix);
-    m_fV_PsyHealth			= pSettings->r_float(sect,str);
-    strconcat				(sizeof(str),str,"bleeding_v",prefix);
-    m_fV_Bleeding			= pSettings->r_float(sect,str);
-    strconcat				(sizeof(str),str,"wound_incarnation_v",prefix);
-    m_fV_WoundIncarnation	= pSettings->r_float(sect,str);
-    strconcat				(sizeof(str),str,"health_restore_v",prefix);
-    m_fV_HealthRestore		= READ_IF_EXISTS(pSettings,r_float,sect, str,0.0f);
-    */
 }
 
 float CEntityCondition::GetParamByName(LPCSTR name)

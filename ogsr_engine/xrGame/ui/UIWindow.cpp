@@ -1,33 +1,14 @@
 // UIWindow.cpp: implementation of the CUIWindow class.
 //
 //////////////////////////////////////////////////////////////////////
-#include "stdafx.h"
+#include "StdAfx.h"
+#include "xr_platform_seh.h"
 #include "UIWindow.h"
 #include "../UICursor.h"
 #include "../MainMenu.h"
-#include "HudManager.h"
+#include "HUDManager.h"
 #include "../Include/xrRender/DebugRender.h"
 
-//#define LOG_ALL_WNDS
-#ifdef LOG_ALL_WNDS
-int ListWndCount = 0;
-struct DBGList
-{
-    int num;
-    bool closed;
-};
-xr_vector<DBGList> dbg_list_wnds;
-void dump_list_wnd()
-{
-    Msg("------Total  wnds %d", dbg_list_wnds.size());
-    xr_vector<DBGList>::iterator _it = dbg_list_wnds.begin();
-    for (; _it != dbg_list_wnds.end(); ++_it)
-        if (!(*_it).closed)
-            Msg("--leak detected ---- wnd = %d", (*_it).num);
-}
-#else
-void dump_list_wnd() {}
-#endif
 
 static xr_vector<std::pair<shared_str, Frect>> g_wnds_rects;
 BOOL g_show_wnd_rect = FALSE;
@@ -60,7 +41,7 @@ static void draw_rect(const Frect& r, const u32 color, const shared_str& name)
         const float x = r.lt.x - (r.lt.x >= 20 ? 20 : 0);
         const float y = r.lt.y > Device.dwHeight / 2 ? r.lt.y - F->CurrentHeight_() - 20 : r.rb.y + 20;
         F->Out(x, y, name.c_str());
-        F->SetColor(D3DCOLOR_XRGB(255, 0, 255));
+        F->SetColor(color_xrgb(255, 0, 255));
     }
 }
 
@@ -112,13 +93,6 @@ CUIWindow::CUIWindow()
     m_bClickable = false;
     m_bPP = false;
     m_dwFocusReceiveTime = 0;
-#ifdef LOG_ALL_WNDS
-    ListWndCount++;
-    m_dbg_id = ListWndCount;
-    dbg_list_wnds.push_back(DBGList());
-    dbg_list_wnds.back().num = m_dbg_id;
-    dbg_list_wnds.back().closed = false;
-#endif
 }
 
 CUIWindow::~CUIWindow()
@@ -133,28 +107,6 @@ CUIWindow::~CUIWindow()
 
     if (GetPPMode())
         MainMenu()->UnregisterPPDraw(this);
-
-#ifdef LOG_ALL_WNDS
-    xr_vector<DBGList>::iterator _it = dbg_list_wnds.begin();
-    bool bOK = false;
-    for (; _it != dbg_list_wnds.end(); ++_it)
-    {
-        if ((*_it).num == m_dbg_id && !(*_it).closed)
-        {
-            bOK = true;
-            (*_it).closed = true;
-            dbg_list_wnds.erase(_it);
-            break;
-        }
-        if ((*_it).num == m_dbg_id && (*_it).closed)
-        {
-            Msg("--CUIWindow [%d] already deleted", m_dbg_id);
-            bOK = true;
-        }
-    }
-    if (!bOK)
-        Msg("CUIWindow::~CUIWindow.[%d] cannot find window in list", m_dbg_id);
-#endif
 }
 
 void CUIWindow::Init(Frect* pRect) { SetWndRect(*pRect); }
@@ -272,7 +224,7 @@ void CUIWindow::DoDetachChild(CUIWindow* pChild, bool from_destructor)
 
     if (from_destructor && pChild->IsAutoDelete())
     {
-        Msg("!![" __FUNCTION__ "] detaching autodelete window from destructor : [%s]", pChild->WindowName_script());
+        Msg("!![%s] detaching autodelete window from destructor : [%s]", __FUNCTION__, pChild->WindowName_script());
         // LogStackTrace("");
     }
 
@@ -285,11 +237,11 @@ void CUIWindow::DetachChild(CUIWindow* pChild, bool from_destructor)
     if (!pChild)
         return;
 
-    __try
+    XR_SEH_TRY
     {
         m_ChildWndList.remove(pChild);
     }
-    __except (ExceptStackTrace("Exception catched in m_ChildWndList.remove(pChild)"))
+    XR_SEH_EXCEPT(ExceptStackTrace("Exception catched in m_ChildWndList.remove(pChild)"))
     {
         FATAL("Exception catched in m_ChildWndList.remove(pChild)! Please send logs and minidumps to the engine developers!");
     }
@@ -603,8 +555,6 @@ void CUIWindow::SendMessage(CUIWindow* pWnd, s16 msg, void* pData)
     }
 }
 
-CUIWindow* CUIWindow::GetCurrentMouseHandler() { return GetTop()->GetChildMouseHandler(); }
-
 CUIWindow* CUIWindow::GetChildMouseHandler()
 {
     CUIWindow* pWndResult;
@@ -645,15 +595,6 @@ bool CUIWindow::BringToTop(CUIWindow* pChild)
     //поместить на вершину списка
     m_ChildWndList.push_back(pChild);
 
-    return true;
-}
-
-bool CUIWindow::BringToBottom(CUIWindow* pChild)
-{
-    if (!IsChild(pChild))
-        return false;
-    m_ChildWndList.remove(pChild);
-    m_ChildWndList.push_front(pChild);
     return true;
 }
 
@@ -750,14 +691,6 @@ void CUIWindow::SetParent(CUIWindow* pNewParent)
     R_ASSERT(!(m_pParentWnd && m_pParentWnd->IsChild(this)));
 
     m_pParentWnd = pNewParent;
-}
-
-void CUIWindow::ShowChildren(bool show)
-{
-    //.	m_dbg_flag.set(512,TRUE);
-    for (WINDOW_LIST_it it = m_ChildWndList.begin(); m_ChildWndList.end() != it; ++it)
-        (*it)->Show(show);
-    //.	m_dbg_flag.set(512,FALSE);
 }
 
 void CUIWindow::DetachFromParent()

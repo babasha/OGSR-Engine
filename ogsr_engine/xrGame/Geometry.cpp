@@ -1,8 +1,8 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "Geometry.h"
 #include "PHDynamicData.h"
 #include "ExtendedGeom.h"
-#include "dcylinder//dCylinder.h"
+#include "dcylinder/dCylinder.h"
 // global
 
 static void computeFinalTx(dGeomID geom_transform, dReal* final_pos, dReal* final_R)

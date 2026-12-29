@@ -6,7 +6,7 @@
 //	Description : ALife Online Offline Group class
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "xrServer_Objects_ALife_Monsters.h"
 #include "ai_space.h"
 #include "alife_simulator.h"
@@ -200,6 +200,9 @@ void CSE_ALifeOnlineOfflineGroup::try_switch_offline()
         if (alife().graph().actor()->o_Position.distance_to((*I).second->o_Position) <= alife().offline_distance())
             return;
     }
+
+    if (!alife().offline_budget_take((u32)m_members.size()))
+        return;
 
     alife().switch_offline(this);
 }

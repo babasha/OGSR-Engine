@@ -2,14 +2,14 @@
 // InfoDocument.cpp
 // InfoDocument - документ, содержащий сюжетную информацию
 ///////////////////////////////////////////////////////////////
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "InfoDocument.h"
 #include "PhysicsShell.h"
 #include "PDA.h"
-#include "inventoryowner.h"
-#include "xrserver_objects_alife_items.h"
-#include "../xr_3da/NET_Server_Trash/net_utils.h"
-#include "actor.h"
+#include "InventoryOwner.h"
+#include "xrServer_Objects_ALife_Items.h"
+#include "../xr_3da/NET_Server_Trash/NET_utils.h"
+#include "Actor.h"
 
 CInfoDocument::CInfoDocument(void) {}
 

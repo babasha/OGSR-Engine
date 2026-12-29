@@ -9,20 +9,14 @@
 #include "shared_data.h"
 #include "xml_str_id_loader.h"
 
-#ifdef XRGAME_EXPORTS
-
 #include "PhraseDialogDefs.h"
 #include "character_community.h"
-
-#endif
 
 //////////////////////////////////////////////////////////////////////////
 // SSpecificCharacterData: данные о конкретном персонаже
 //////////////////////////////////////////////////////////////////////////
 struct SSpecificCharacterData : CSharedResource
 {
-#ifdef XRGAME_EXPORTS
-
     SSpecificCharacterData();
     virtual ~SSpecificCharacterData();
 
@@ -42,13 +36,10 @@ struct SSpecificCharacterData : CSharedResource
     int m_crouch_type;
 
     xr_string m_critical_wound_weights;
-#endif
     shared_str m_terrain_sect;
 
     //имя модели
     xr_string m_sVisual;
-
-#ifdef XRGAME_EXPORTS
 
     //начальный диалог
     shared_str m_StartDialog;
@@ -58,8 +49,6 @@ struct SSpecificCharacterData : CSharedResource
     shared_str m_icon_name;
     //команда
     CHARACTER_COMMUNITY m_Community;
-
-#endif
 
     //ранг
     CHARACTER_RANK_VALUE m_Rank;
@@ -75,7 +64,6 @@ struct SSpecificCharacterData : CSharedResource
     bool m_bNoRandom;
     //если персонаж является заданым по умолчанию для своей команды
     bool m_bDefaultForCommunity;
-#ifdef XRGAME_EXPORTS
     struct SMoneyDef
     {
         u32 min_money;
@@ -83,7 +71,6 @@ struct SSpecificCharacterData : CSharedResource
         bool inf_money;
     };
     SMoneyDef money_def{};
-#endif
 };
 
 class CInventoryOwner;
@@ -126,18 +113,15 @@ protected:
     shared_str m_OwnId;
 
 public:
-#ifdef XRGAME_EXPORTS
     LPCSTR Name() const;
     shared_str Bio() const;
     const CHARACTER_COMMUNITY& Community() const;
     SSpecificCharacterData::SMoneyDef& MoneyDef() { return data()->money_def; }
-#endif
 
     CHARACTER_RANK_VALUE Rank() const;
     CHARACTER_REPUTATION_VALUE Reputation() const;
     LPCSTR Visual() const;
 
-#ifdef XRGAME_EXPORTS
     LPCSTR SupplySpawn() const;
     LPCSTR NpcConfigSect() const;
     LPCSTR sound_voice_prefix() const;
@@ -147,7 +131,6 @@ public:
     LPCSTR critical_wound_weights() const;
 
     const shared_str& IconName() const { return data()->m_icon_name; };
-#endif
     shared_str terrain_sect() const;
 };
 

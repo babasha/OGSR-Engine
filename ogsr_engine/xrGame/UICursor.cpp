@@ -1,6 +1,7 @@
-#include "stdafx.h"
-#include "uicursor.h"
+#include "StdAfx.h"
+#include "UICursor.h"
 #include "ui/UIStatic.h"
+#include "ui_rml.h"
 
 CUICursor::CUICursor()
 {
@@ -38,22 +39,11 @@ void CUICursor::OnRender()
     if (!IsVisible())
         return;
 
-#ifdef DEBUG
-    static u32 last_render_frame = 0;
-    VERIFY(last_render_frame != Device.dwFrame);
-    last_render_frame = Device.dwFrame;
-
-    if (bDebug)
-    {
-        CGameFont* F = UI()->Font()->pFontDI;
-        F->SetAligment(CGameFont::alCenter);
-        F->SetHeightI(0.02f);
-        F->OutSetI(0.f, -0.9f);
-        F->SetColor(0xffffffff);
-        Fvector2 pt = GetCursorPosition();
-        F->OutNext("%f-%f", pt.x, pt.y);
-    }
-#endif
+    // ⚠While an RmlUi document has the pointer it draws its own arrow and gets
+    // every mouse delta, so this one never moves: over the trade screen (opened
+    // from the legacy talk dialog, which keeps this cursor on) it hung in place.
+    if (UIRml::WantsInput())
+        return;
 
     m_static->SetWndPos(vPos);
     m_static->Update();

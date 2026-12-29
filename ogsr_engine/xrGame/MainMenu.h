@@ -4,8 +4,8 @@ class CUIWindow;
 class CUIDialogWnd;
 class CUICursor;
 class CUIMessageBoxEx;
-#include "..\xr_3da\iinputreceiver.h"
-#include "..\xr_3da\IGame_Persistent.h"
+#include "../xr_3da/IInputReceiver.h"
+#include "../xr_3da/IGame_Persistent.h"
 #include "UIDialogHolder.h"
 #include "ui/UIWndCallback.h"
 #include "ui_base.h"
@@ -81,6 +81,8 @@ public:
     void OnRenderPPUI_PP();
 
     virtual void OnRender();
+    void OnRenderGuarded();   // SEH boundary, see MainMenu.cpp
+    void OnRenderBody();
     virtual void OnFrame(void);
     virtual void StartStopMenu(CUIDialogWnd* pDialog, bool bDoHideIndicators);
     virtual bool UseIndicators() { return false; }

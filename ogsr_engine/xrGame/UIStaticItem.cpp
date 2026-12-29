@@ -1,6 +1,6 @@
-#include "stdafx.h"
-#include "uistaticitem.h"
-#include "hudmanager.h"
+#include "StdAfx.h"
+#include "UIStaticItem.h"
+#include "HUDManager.h"
 
 void CreateUIGeom() { UIRender->CreateUIGeom(); }
 
@@ -14,9 +14,6 @@ CUIStaticItem::CUIStaticItem()
     iRemX = 0.0f;
     iRemY = 0.0f;
     alpha_ref = -1;
-#ifdef DEBUG
-    dbg_tex_name = NULL;
-#endif
 }
 
 CUIStaticItem::~CUIStaticItem() {}
@@ -25,9 +22,6 @@ void CUIStaticItem::CreateShader(LPCSTR tex, LPCSTR sh)
 {
     hShader->create(sh, tex, !!uFlags.test(flNoShaderCache));
 
-#ifdef DEBUG
-    dbg_tex_name = tex;
-#endif
     uFlags.set(flValidRect, FALSE);
     //uFlags.set(flValidOriginalRect, FALSE); // вызывать через ResetOriginalRect
 }

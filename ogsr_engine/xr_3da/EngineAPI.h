@@ -27,11 +27,6 @@ typedef DLL_API void __cdecl Factory_Destroy(DLL_Pure* O);
 
 class ENGINE_API CEngineAPI
 {
-private:
-    HMODULE hGame;
-    HMODULE hRender;
-    HMODULE hTuner;
-
 public:
     Factory_Create* pCreate;
     Factory_Destroy* pDestroy;
@@ -44,9 +39,4 @@ public:
 };
 
 #define NEW_INSTANCE(a) Engine.External.pCreate(a)
-//#define DEL_INSTANCE(a) \
-//    { \
-//        Engine.External.pDestroy(a); \
-//        a = NULL; \
-//    }
 

@@ -8,6 +8,8 @@
 // xrRenderVulkan — TESSENDORF FFT OCEAN. See vk_water_fft.h.
 
 #include "stdafx.h"
+#include "vk_env_snapshot.h"
+#include "vk_render_view.h"
 #include "vk_descriptors.h"     // VK::DescriptorWriter
 #include "vk_water_fft.h"
 #include "vk_image.h"
@@ -262,7 +264,7 @@ void Dispatch(VkCommandBuffer cmd)
     // around, not a scale the weather can zero.
     float windX = 1.f, windZ = 0.f, gust = 0.f;
     if (g_pGamePersistent) {
-        auto& env = g_pGamePersistent->Environment();
+        auto& env = ES();
         if (env.CurrentEnv) {
             const float a = env.CurrentEnv->wind_direction;
             windX = std::cos(a); windZ = std::sin(a);
@@ -304,7 +306,7 @@ void Dispatch(VkCommandBuffer cmd)
     // ---- stage 2: evolve to now and pack -----------------------------------
     PushSpec sp{};
     sp.base = s_base; sp.ratio = s_ratio;
-    sp.time     = Device.fTimeGlobal;
+    sp.time     = RV().fTimeGlobal;
     sp.repeat   = std::clamp(ps_r_wtr_fft_repeat, 10.f, 3600.f);
     sp.depth    = std::clamp(ps_r_wtr_fft_depth, 0.5f, 500.f);
     sp.cascades = (s32)kCascades;
@@ -355,7 +357,7 @@ void Destroy()
     if (s_sampler)   { vkDestroySampler(dev, s_sampler, nullptr);            s_sampler = VK_NULL_HANDLE; }
     auto killImg = [&](VkImage& img, VmaAllocation& a, VkImageView& v) {
         if (v)   { vkDestroyImageView(dev, v, nullptr); v = VK_NULL_HANDLE; }
-        if (img) { vmaDestroyImage(VulkanHW.m_Allocator, img, a); img = VK_NULL_HANDLE; a = VK_NULL_HANDLE; }
+        if (img) { VK::Vram::DestroyImage(VulkanHW.m_Allocator, img, a); img = VK_NULL_HANDLE; a = VK_NULL_HANDLE; }
     };
     killImg(s_h0, s_h0A, s_h0V);
     killImg(s_spec, s_specA, s_specV);

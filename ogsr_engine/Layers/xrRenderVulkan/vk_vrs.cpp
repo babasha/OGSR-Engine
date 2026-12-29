@@ -8,6 +8,7 @@
 // Variable Rate Shading — depth-driven SRI built by compute. See vk_vrs.h.
 
 #include "stdafx.h"
+#include "vk_render_view.h"
 #include "vk_descriptors.h"     // VK::DescriptorWriter
 #include "vk_vrs.h"
 #include "HW_Vulkan.h"
@@ -16,11 +17,13 @@
 #include "vk_shaders.h"    // g_ShaderManager (vrs_build.comp.spv)
 #include "vk_profiler.h"   // Prof::NameImage
 #include "vk_buffer.h"     // CVulkanBuffer (tile-histogram readback)
-#include "../../xr_3da/device.h" // Device.dwTimeGlobal (histogram log throttle)
+#include "../../xr_3da/device.h" // RV().dwTimeGlobal (histogram log throttle)
 
 extern int   ps_r_vrs;        // 0 off / 1 mild / 2 aggressive
 extern float ps_r_vrs_near;   // metres: below this stays 1x1 (level 1 threshold)
 extern float ps_r_vrs_far;    // metres: above this goes coarsest (level 1 threshold)
+extern int   ps_r_world_geom_stats; // HW counters on World/Depth + World/Statics (see GeomStats*)
+extern int   ps_r_tree_stats;       // its per-pass HW counters use the SAME query type - one at a time
 
 namespace VK { namespace VRS {
 
@@ -179,8 +182,8 @@ void BuildFromDepth(VkCommandBuffer cmd, u32 frameIndex, VkImageView depthView, 
     if (s_histPtr[cur]) {
         const u32 c1 = s_histPtr[cur][0], c2 = s_histPtr[cur][1], c4 = s_histPtr[cur][2];
         static u32 s_lastLog = 0;
-        if (c1 + c2 + c4 && Device.dwTimeGlobal > s_lastLog + 3000) {
-            s_lastLog = Device.dwTimeGlobal;
+        if (c1 + c2 + c4 && RV().dwTimeGlobal > s_lastLog + 3000) {
+            s_lastLog = RV().dwTimeGlobal;
             const u32 total = c1 + c2 + c4;
             Msg("[VK VRS] tiles 1x1=%u 2x2=%u 4x4=%u (%u%% coarse of %u)",
                 c1, c2, c4, (c2 + c4) * 100u / total, total);
@@ -258,8 +261,8 @@ void StatsBegin(VkCommandBuffer cmd, u32 frameIndex)
         if (vkGetQueryPoolResults(VulkanHW.m_Device, s_statsPool, slot, 1, sizeof(inv), &inv,
                                   sizeof(inv), VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) {
             static u32 s_lastLog = 0;
-            if (Device.dwTimeGlobal > s_lastLog + 3000) {
-                s_lastLog = Device.dwTimeGlobal;
+            if (RV().dwTimeGlobal > s_lastLog + 3000) {
+                s_lastLog = RV().dwTimeGlobal;
                 Msg("[VK VRS] world-color FS invocations = %.2fM", double(inv) / 1e6);
             }
         }
@@ -319,8 +322,8 @@ void SubStatsReset(VkCommandBuffer cmd, u32 frameIndex)
                 vkGetQueryPoolResults(VulkanHW.m_Device, s_occPool, slot, 1, sizeof(smp), &smp,
                                       sizeof(smp), VK_QUERY_RESULT_64_BIT);
             static u32 s_lastLog = 0;
-            if (Device.dwTimeGlobal > s_lastLog + 3000) {
-                s_lastLog = Device.dwTimeGlobal;
+            if (RV().dwTimeGlobal > s_lastLog + 3000) {
+                s_lastLog = RV().dwTimeGlobal;
                 Msg("[VK FSinv] cpuFlush=%.2fM gpuTerrain=%.2fM gpuMesh=%.2fM dyn=%.2fM skin=%.2fM | total=%.2fM | gpuSamplesPassed=%.2fM",
                     double(inv[0]) / 1e6, double(inv[1]) / 1e6, double(inv[2]) / 1e6, double(inv[3]) / 1e6,
                     double(inv[4]) / 1e6,
@@ -335,10 +338,117 @@ void SubStatsReset(VkCommandBuffer cmd, u32 frameIndex)
     s_occOpen = false;
 }
 
+// ---- r_world_geom_stats: hardware counters on World/Depth and World/Statics --
+// See the header note. Seven statistics in BIT ORDER (that is the order Vulkan
+// writes them, not the order they are OR-ed): IA vertices, IA primitives, VS
+// invocations, clipping primitives, FS invocations, tess-control patches,
+// tess-eval invocations.
+// r_world_geom_stats 1: slots 0-1 bracket the two ZONES.
+// r_world_geom_stats 2: slots 2-4 split the DEPTH PREPASS by who draws - statics,
+//   trees, skinned. The modes are exclusive because Vulkan allows ONE active
+//   pipeline-statistics query per command buffer, so a sub-bracket cannot nest
+//   inside slot 0.
+// Built 26-08 because "who owns the 29.6M fragment invocations in a DEPTH-ONLY
+// pass" could not be answered by inference: two-phase removed 26% of the draws and
+// 17% of the triangles and moved neither the fragments nor the time, and
+// r_tree_dist cannot test the tree half at all (floored at 250 m in TreeFlodCutDist).
+static constexpr u32 kGeomSlots = 5;    // 0 = World/Depth, 1 = World/Statics, 2 = Depth/statics, 3 = Depth/trees, 4 = Depth/skinned
+static constexpr u32 kGeomVals  = 7;
+VkQueryPool s_geomPool    = VK_NULL_HANDLE;
+bool        s_geomUsed[N] = {};
+int         s_geomOpen    = -1;
+
+void GeomStatsReset(VkCommandBuffer cmd, u32 frameIndex)
+{
+    if (!ps_r_world_geom_stats || VulkanHW.m_Device == VK_NULL_HANDLE) return;
+    if (s_geomPool == VK_NULL_HANDLE) {
+        VkQueryPoolCreateInfo qci{ VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO };
+        qci.queryType  = VK_QUERY_TYPE_PIPELINE_STATISTICS;
+        qci.queryCount = N * kGeomSlots;
+        qci.pipelineStatistics =
+              VK_QUERY_PIPELINE_STATISTIC_INPUT_ASSEMBLY_VERTICES_BIT
+            | VK_QUERY_PIPELINE_STATISTIC_INPUT_ASSEMBLY_PRIMITIVES_BIT
+            | VK_QUERY_PIPELINE_STATISTIC_VERTEX_SHADER_INVOCATIONS_BIT
+            | VK_QUERY_PIPELINE_STATISTIC_CLIPPING_PRIMITIVES_BIT
+            | VK_QUERY_PIPELINE_STATISTIC_FRAGMENT_SHADER_INVOCATIONS_BIT
+            | VK_QUERY_PIPELINE_STATISTIC_TESSELLATION_CONTROL_SHADER_PATCHES_BIT
+            | VK_QUERY_PIPELINE_STATISTIC_TESSELLATION_EVALUATION_SHADER_INVOCATIONS_BIT;
+        if (vkCreateQueryPool(VulkanHW.m_Device, &qci, nullptr, &s_geomPool) != VK_SUCCESS) {
+            s_geomPool = VK_NULL_HANDLE; return;
+        }
+    }
+    const u32 slot = frameIndex % N;
+    if (s_geomUsed[slot]) {
+        // ONE SLOT AT A TIME, deliberately. A batched read of all kGeomSlots fails
+        // as a whole (VK_NOT_READY) the moment ONE query in the range was reset but
+        // never begun — and that is the normal case here, because the two modes use
+        // disjoint slots. Batching it made the instrument print NOTHING at all,
+        // which reads exactly like "the counters are zero".
+        u64 v[kGeomSlots * kGeomVals] = {};
+        bool anyGeom = false;
+        for (u32 s = 0; s < kGeomSlots; ++s)
+            if (vkGetQueryPoolResults(VulkanHW.m_Device, s_geomPool, slot * kGeomSlots + s, 1,
+                                      sizeof(u64) * kGeomVals, v + s * kGeomVals,
+                                      sizeof(u64) * kGeomVals, VK_QUERY_RESULT_64_BIT) == VK_SUCCESS)
+                anyGeom = true;
+        if (anyGeom) {
+
+            // dwTimeContinual, NOT dwTimeGlobal: a sweep freezes the game clock
+            // (time_factor 0.001) and a throttle on dwTimeGlobal then prints ONCE
+            // and goes silent for the rest of the run. That trap already cost this
+            // session one misread of the group-occupancy diag.
+            static u32 s_lastGeom = 0;
+            if (RV().dwTimeContinual > s_lastGeom + 3000) {
+                s_lastGeom = RV().dwTimeContinual;
+                static const char* kName[kGeomSlots] = { "World/Depth  ", "World/Statics", "Depth/statics", "Depth/trees  ", "Depth/skinned" };
+                for (u32 s = 0; s < kGeomSlots; ++s) {
+                    const u64* q = v + s * kGeomVals;
+                    if (!q[0] && !q[4]) continue;   // slot belongs to the other mode
+                    Msg("[VK Geom] %s IAvert=%.2fM IAprim=%.2fM VSinv=%.2fM clipPrim=%.2fM FSinv=%.2fM | tessPatch=%.2fM tessEval=%.2fM",
+                        kName[s], double(q[0]) / 1e6, double(q[1]) / 1e6, double(q[2]) / 1e6,
+                        double(q[3]) / 1e6, double(q[4]) / 1e6, double(q[5]) / 1e6, double(q[6]) / 1e6);
+                }
+            }
+        }
+        s_geomUsed[slot] = false;
+    }
+    vkCmdResetQueryPool(cmd, s_geomPool, slot * kGeomSlots, kGeomSlots);
+    s_geomOpen = -1;
+}
+
+void GeomStatsBegin(VkCommandBuffer cmd, u32 frameIndex, u32 idx)
+{
+    // Vulkan allows ONE active pipeline-statistics query per command buffer, and the
+    // tree ledger brackets its own passes inside World/Depth. Yield to it rather than
+    // produce an invalid command buffer; r_tree_stats and r_world_geom_stats are
+    // deliberately mutually exclusive (so is r_fsinv_split, gated at the call site).
+    if (ps_r_tree_stats) return;
+    if (!ps_r_world_geom_stats || s_geomPool == VK_NULL_HANDLE || idx >= kGeomSlots) return;
+    if (s_geomOpen >= 0) return;   // one active pipeline-stats query at a time
+    vkCmdBeginQuery(cmd, s_geomPool, (frameIndex % N) * kGeomSlots + idx, 0);
+    s_geomOpen = (int)idx;
+}
+
+void GeomStatsEnd(VkCommandBuffer cmd, u32 frameIndex, u32 idx)
+{
+    if (!ps_r_world_geom_stats || s_geomPool == VK_NULL_HANDLE || idx >= kGeomSlots) return;
+    if (s_geomOpen != (int)idx) return;
+    vkCmdEndQuery(cmd, s_geomPool, (frameIndex % N) * kGeomSlots + idx);
+    s_geomOpen = -1;
+    s_geomUsed[frameIndex % N] = true;
+}
+
+
 void SubOccBegin(VkCommandBuffer cmd, u32 frameIndex)
 {
     if (s_occPool == VK_NULL_HANDLE || s_occOpen) return;
-    vkCmdBeginQuery(cmd, s_occPool, frameIndex % N, VK_QUERY_CONTROL_PRECISE_BIT);
+    // ⚠ PRECISE is only legal when the device enabled occlusionQueryPrecise. This call
+    // passed it unconditionally since it was written and was out of spec the whole time
+    // (VUID-vkCmdBeginQuery-queryType-00800, surfaced 25-08) — a driver was free to
+    // answer "non-zero" instead of a true sample count, which is exactly the number
+    // this split is read for. The feature is now requested in HW_Vulkan.cpp.
+    vkCmdBeginQuery(cmd, s_occPool, frameIndex % N,
+                    VulkanHW.m_bOcclusionQueryPrecise ? VK_QUERY_CONTROL_PRECISE_BIT : 0);
     s_occOpen = true;
 }
 
@@ -364,32 +474,10 @@ void SubStatsEnd(VkCommandBuffer cmd, u32 frameIndex, u32 idx)
     if (idx == kSub - 1) s_subUsed[frameIndex % N] = true;
 }
 
-void CmdSetRate(VkCommandBuffer cmd)
-{
-    // The world-color pipelines carry a FRAGMENT_SHADING_RATE dynamic state whenever
-    // the HW supports VRS (m_bVRSSupported), independent of whether the VRS module
-    // was inited (r_vrs). So a rate MUST be settable here even when VRS is off — else
-    // those draws hit VUID-09238 ("dynamic state never set"). Lazily resolve the fn.
-    if (!pfnSetRate) {
-        if (!VulkanHW.m_bVRSSupported || VulkanHW.m_Device == VK_NULL_HANDLE) return;
-        pfnSetRate = (PFN_vkCmdSetFragmentShadingRateKHR)
-                     vkGetDeviceProcAddr(VulkanHW.m_Device, "vkCmdSetFragmentShadingRateKHR");
-        if (!pfnSetRate) return;
-    }
-    const VkExtent2D rate = { 1, 1 };
-    const VkFragmentShadingRateCombinerOpKHR ops[2] = {
-        VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR,
-        VK_FRAGMENT_SHADING_RATE_COMBINER_OP_REPLACE_KHR,
-    };
-    pfnSetRate(cmd, &rate, ops);
-    static bool s_logged = false;
-    if (!s_logged) { s_logged = true; Msg("[VK VRS] attachment-rate combiner set (pfn=%p)", (void*)pfnSetRate); }
-}
-
 void CmdSetPipelineRate(VkCommandBuffer cmd, u32 w, u32 h)
 {
     if (!VulkanHW.m_bVRSPipelineSupported) return;
-    if (!pfnSetRate) {   // lazy-resolve like CmdSetRate — this path must work with r_vrs 0 (never Init'ed)
+    if (!pfnSetRate) {   // lazy-resolve — this path must work with r_vrs 0 (never Init'ed)
         if (VulkanHW.m_Device == VK_NULL_HANDLE) return;
         pfnSetRate = (PFN_vkCmdSetFragmentShadingRateKHR)
                      vkGetDeviceProcAddr(VulkanHW.m_Device, "vkCmdSetFragmentShadingRateKHR");
@@ -429,6 +517,9 @@ void Destroy()
     s_statsOpen = false;
     if (s_subPool) { vkDestroyQueryPool(VulkanHW.m_Device, s_subPool, nullptr); s_subPool = VK_NULL_HANDLE; }
     if (s_occPool) { vkDestroyQueryPool(VulkanHW.m_Device, s_occPool, nullptr); s_occPool = VK_NULL_HANDLE; }
+    if (s_geomPool) { vkDestroyQueryPool(VulkanHW.m_Device, s_geomPool, nullptr); s_geomPool = VK_NULL_HANDLE; }
+    for (u32 i = 0; i < N; ++i) s_geomUsed[i] = false;
+    s_geomOpen = -1;
     for (u32 i = 0; i < N; ++i) s_subUsed[i] = false;
     s_subOpen = -1;
     s_occOpen = false;

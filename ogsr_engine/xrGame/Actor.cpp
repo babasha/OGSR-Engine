@@ -1,19 +1,17 @@
-#include "stdafx.h"
+#include "StdAfx.h"
+#include "npc_perf.h"
 #include "Actor_Flags.h"
-#include "hudmanager.h"
-#ifdef DEBUG
-#include "ode_include.h"
-#include "PHDebug.h"
-#endif // DEBUG
+#include "ActorFirstPersonBody.h"
+#include "HUDManager.h"
 #include "alife_space.h"
-#include "hit.h"
+#include "Hit.h"
 #include "PHDestroyable.h"
 #include "Car.h"
-#include "xrserver_objects_alife_monsters.h"
-#include "CameraLook.h"
+#include "xrServer_Objects_ALife_Monsters.h"
+#include "cameralook.h"
 #include "CameraFirstEye.h"
 #include "player_hud.h"
-#include "effectorfall.h"
+#include "EffectorFall.h"
 #include "EffectorBobbing.h"
 #include "clsid_game.h"
 #include "ActorEffector.h"
@@ -21,7 +19,7 @@
 #include "SleepEffector.h"
 #include "character_info.h"
 #include "CustomOutfit.h"
-#include "actorcondition.h"
+#include "ActorCondition.h"
 #include "UIGameCustom.h"
 
 // breakpoints
@@ -34,35 +32,38 @@
 #include "ai_sounds.h"
 #include "ai_space.h"
 #include "trade.h"
-#include "inventory.h"
+#include "Inventory.h"
 #include "Physics.h"
-#include "level.h"
+#include "../xrCore/load_prof.h" // [frame prof]: what an ev.hit on the player spends
+#include "Level.h"
 #include "GamePersistent.h"
 #include "game_cl_base.h"
 #include "game_cl_single.h"
-#include "xrmessages.h"
+#include "xrMessages.h"
 #include "string_table.h"
-#include "usablescriptobject.h"
+#include "UsableScriptObject.h"
 #include "ExtendedGeom.h"
 #include "alife_registry_wrappers.h"
 #include "../Include/xrRender/Kinematics.h"
-#include "..\Include/xrRender/KinematicsAnimated.h"
-#include "artifact.h"
+#include "../Include/xrRender/KinematicsAnimated.h"
+#include "Artifact.h"
 #include "CharacterPhysicsSupport.h"
 #include "material_manager.h"
 #include "IColisiondamageInfo.h"
 #include "ui/UIMainIngameWnd.h"
 #include "ui/UIArtefactPanel.h"
 #include "map_manager.h"
-#include "GameTaskManager.h"
+#include "GametaskManager.h"
 #include "actor_memory.h"
-#include "Script_Game_Object.h"
-#include "Game_Object_Space.h"
+#include "script_game_object.h"
+#include "game_object_space.h"
 #include "script_callback_ex.h"
 #include "InventoryBox.h"
 #include "location_manager.h"
 #include "PHCapture.h"
 #include "CustomDetector.h"
+#include "actor_suppression.h"
+#include "actor_aim_assist.h"
 
 // Tip for action for object we're looking at
 constexpr const char* m_sCarCharacterUseAction = "car_character_use";
@@ -140,10 +141,6 @@ CActor::CActor() : CEntityAlive(), current_ik_cam_shift(0)
     m_holder = NULL;
     m_holderID = u16(-1);
 
-#ifdef DEBUG
-    Device.seqRender.Add(this, REG_PRIORITY_LOW);
-#endif
-
     //разрешить использование пояса в inventory
     inventory().SetBeltUseful(true);
 
@@ -198,9 +195,6 @@ CActor::~CActor()
 
     xr_delete(encyclopedia_registry);
     xr_delete(game_news_registry);
-#ifdef DEBUG
-    Device.seqRender.Remove(this);
-#endif
     // xr_delete(Weapons);
     for (int i = 0; i < eacMaxCam; ++i)
         xr_delete(cameras[i]);
@@ -216,6 +210,7 @@ CActor::~CActor()
 
     xr_delete(m_anims);
     xr_delete(m_vehicle_anims);
+    xr_delete(m_first_person_body);
 }
 
 void CActor::reinit()
@@ -237,21 +232,34 @@ void CActor::reinit()
 
 void CActor::reload(LPCSTR section)
 {
-    CEntityAlive::reload(section);
-    CInventoryOwner::reload(section);
-    material().reload(section);
-    CStepManager::reload(section);
-    memory().reload(section);
-    m_location_manager->reload(section);
+    const double _k = 1000.0 / double(CPU::QPCFreq());
+    u64 _t = CPU::QPC();
+    auto _take = [&_t]() -> double { const u64 n = CPU::QPC(); const double d = double(n - _t); _t = n; return d; };
+    CEntityAlive::reload(section);      const double _a = _take();
+    CInventoryOwner::reload(section);   const double _b = _take();
+    material().reload(section);         const double _c = _take();
+    CStepManager::reload(section);      const double _d = _take();
+    memory().reload(section);           const double _e = _take();
+    m_location_manager->reload(section);const double _f = _take();
+    Msg("[load step]   CActor::reload: entity %.0f | inventory owner %.0f | material %.0f | steps %.0f | memory %.0f | location %.0f ms",
+        _k * _a, _k * _b, _k * _c, _k * _d, _k * _e, _k * _f);
 }
 
 void CActor::Load(LPCSTR section)
 {
+    // The client spawn burst is 1161 objects and 289 ms of it, and ONE object owns
+    // 182: this one. Per-part QPC, printed once -- an actor is loaded once a level.
+    const double _profK = 1000.0 / double(CPU::QPCFreq());
+    u64 _profPrelude = 0, _profSnd = 0, _profOutfit = 0, _profRest = 0;
+    u64 _profT = CPU::QPC();
+    auto _profTake = [&_profT]() -> u64 { const u64 n = CPU::QPC(); const u64 d = n - _profT; _profT = n; return d; };
+
     // Msg						("Loading actor: %s",section);
-    inherited::Load(section);
-    material().Load(section);
-    CInventoryOwner::Load(section);
-    m_location_manager->Load(section);
+    inherited::Load(section);            const u64 _pInh = _profTake();
+    material().Load(section);            const u64 _pMat = _profTake();
+    CInventoryOwner::Load(section);      const u64 _pInv = _profTake();
+    m_location_manager->Load(section);   const u64 _pLoc = _profTake();
+    _profPrelude = _pInh + _pMat + _pInv + _pLoc;
 
     OnDifficultyChanged();
     //////////////////////////////////////////////////////////////////////////
@@ -310,12 +318,6 @@ void CActor::Load(LPCSTR section)
     bb.grow(vBOX_size);
     character_physics_support()->movement()->SetBox(0, bb);
 
-    //// m_PhysicMovementControl: Foots
-    // Fvector	vFOOT_center= pSettings->r_fvector3	(section,"ph_foot_center"	);
-    // Fvector	vFOOT_size	= pSettings->r_fvector3	(section,"ph_foot_size"		);
-    // bb.set	(vFOOT_center,vFOOT_center); bb.grow(vFOOT_size);
-    ////m_PhysicMovementControl->SetFoots	(vFOOT_center,vFOOT_size);
-
     // m_PhysicMovementControl: Crash speed and mass
     float cs_min = pSettings->r_float(section, "ph_crash_speed_min");
     float cs_max = pSettings->r_float(section, "ph_crash_speed_max");
@@ -364,6 +366,7 @@ void CActor::Load(LPCSTR section)
 
     // Weapons				= xr_new<CWeaponList> (this);
 
+    _profRest += _profTake();
     LPCSTR hit_snd_sect = pSettings->r_string(section, "hit_sounds");
     for (int hit_type = 0; hit_type < (int)ALife::eHitTypeMax; ++hit_type)
     {
@@ -391,6 +394,8 @@ void CActor::Load(LPCSTR section)
     // if( psActorFlags.test(AF_PSP) )
     //	cam_Set(eacLookAt);
     // else
+    _profSnd = _profTake();
+
     cam_Set(eacFirstEye);
 
     // sheduler
@@ -408,8 +413,10 @@ void CActor::Load(LPCSTR section)
     m_fDispCrouchFactor = pSettings->r_float(section, "disp_crouch_factor");
     m_fDispCrouchNoAccelFactor = pSettings->r_float(section, "disp_crouch_no_acc_factor");
 
+    _profRest += _profTake();
     LPCSTR default_outfit = READ_IF_EXISTS(pSettings, r_string, section, "default_outfit", 0);
     SetDefaultVisualOutfit(default_outfit);
+    _profOutfit = _profTake();
 
     //-----------------------------------------
     if (pSettings->line_exist(section, "lookout_angle"))
@@ -424,6 +431,10 @@ void CActor::Load(LPCSTR section)
     CurrentHeight = CameraHeight();
 
     m_news_to_show = READ_IF_EXISTS(pSettings, r_u32, section, "news_to_show", NEWS_TO_SHOW);
+    _profRest += _profTake();
+    Msg("[load step]   CActor::Load: entity %.0f | material %.0f | inventory owner %.0f | location %.0f | sounds %.0f (%d hit types) | outfit %.0f | rest %.0f ms",
+        _profK * double(_pInh), _profK * double(_pMat), _profK * double(_pInv), _profK * double(_pLoc),
+        _profK * double(_profSnd), (int)ALife::eHitTypeMax, _profK * double(_profOutfit), _profK * double(_profRest));
 }
 
 void CActor::PHHit(SHit& H) { m_pPhysics_support->in_Hit(H, !g_Alive()); }
@@ -444,18 +455,8 @@ void CActor::Hit(SHit* pHDS)
         sprintf_s(err, "Unknown/unregistered hit type [%d]", HDS.hit_type);
         R_ASSERT2(0, err);
     }
-#ifdef DEBUG
-    if (ph_dbg_draw_mask.test(phDbgCharacterControl))
-    {
-        DBG_OpenCashedDraw();
-        Fvector to;
-        to.add(Position(), Fvector().mul(HDS.dir, HDS.phys_impulse()));
-        DBG_DrawLine(Position(), to, D3DCOLOR_XRGB(124, 124, 0));
-        DBG_ClosedCashedDraw(500);
-    }
-#endif // DEBUG
 
-    callback(GameObject::entity_alive_before_hit)(&HDS);
+    { LoadProf::Scope _lp("actor.hit_cb"); callback(GameObject::entity_alive_before_hit)(&HDS); }
     if (HDS.ignore_flag)
         return;
 
@@ -492,6 +493,7 @@ void CActor::Hit(SHit* pHDS)
         {
             Fvector point = Position();
             point.y += CameraHeight();
+            LoadProf::Scope _lp("actor.hit_snd");
             S.play_at_pos(this, point);
         };
     }
@@ -504,6 +506,7 @@ void CActor::Hit(SHit* pHDS)
     {
         CObject* pLastHitter = Level().Objects.net_Find(m_iLastHitterID);
         CObject* pLastHittingWeapon = Level().Objects.net_Find(m_iLastHittingWeaponID);
+        LoadProf::Scope _lp("actor.hit_sector");
         HitSector(pLastHitter, pLastHittingWeapon);
     };
 
@@ -514,8 +517,9 @@ void CActor::Hit(SHit* pHDS)
             mstate_wishful &= ~mcSprint;
     }
 
-    HitMark(HDS.damage(), HDS.dir, HDS.who, HDS.bone(), HDS.p_in_bone_space, HDS.impulse, HDS.hit_type);
+    { LoadProf::Scope _lp("actor.hit_mark"); HitMark(HDS.damage(), HDS.dir, HDS.who, HDS.bone(), HDS.p_in_bone_space, HDS.impulse, HDS.hit_type); }
 
+    LoadProf::Scope _lp_rest("actor.hit_alive"); // the belt and CEntityAlive::Hit (conditions, wounds, HitSignal)
     float hit_power = HitArtefactsOnBelt(HDS.damage(), HDS.hit_type);
 
     if (GodMode())
@@ -681,6 +685,37 @@ void CActor::Die(CObject* who)
     xr_delete(m_sndShockEffector);
 }
 
+void stop_tutorial();
+
+void CActor::OnServerRevive(float health_fraction)
+{
+    const bool was_dead = !g_Alive();
+
+    inherited::OnServerRevive(health_fraction);
+    if (!was_dead || !g_Alive())
+        return;
+
+    // ⭐The "game over" sequencer holds the input receiver. Left running, the
+    // player is alive, standing, and unable to do anything -- which reads as a
+    // freeze rather than as a revive, and freezes are the one symptom this
+    // project has repeatedly mistaken for something else.
+    stop_tutorial();
+
+    // Back behind the eyes. Death parks the camera in free-look (unless
+    // AF_FIRST_PERSON_DEATH), and a revived player looking at their own body
+    // from outside has no way to tell they are back.
+    cam_Set(eacFirstEye);
+
+    // Movement intent was cleared on death and nothing re-arms it: the flags
+    // are wishes, so leaving them cleared simply means the first keypress
+    // starts working again -- but the death animation state must not persist.
+    mstate_wishful &= ~mcAnyMove;
+    mstate_real &= ~mcAnyMove;
+    UpdateAnimation();
+
+    Msg("~ [revive] actor %u back in first person, input released", ID());
+}
+
 void CActor::SwitchOutBorder(bool new_border_state)
 {
     if (new_border_state)
@@ -811,6 +846,8 @@ void CActor::UpdateCL()
     {
         psHUD_Flags.set(HUD_CROSSHAIR_RT2, true);
         psHUD_Flags.set(HUD_DRAW_RT, true);
+        ActorSuppression::update(*this);
+        AimAssist::update(*this);
     }
 
     Is3dssZoomed = false;
@@ -929,6 +966,7 @@ void CActor::UpdateCL()
 constexpr u32 TASKS_UPDATE_TIME = 1u;
 
 float NET_Jump = 0;
+u32 g_actor_test_move = 0; // mc* flags held by `ui_test move` (0 = none)
 
 void CActor::shedule_Update(u32 DT)
 {
@@ -944,6 +982,7 @@ void CActor::shedule_Update(u32 DT)
         character_physics_support()->CreateCharacter();
     }
 
+    NpcPerf::Scope _z_hud(NpcPerf::A_HUD);
     BOOL bHudView = HUDview();
     if (bHudView)
     {
@@ -975,7 +1014,10 @@ void CActor::shedule_Update(u32 DT)
         // Msg("---No hud view found, all items detached.");
     }
 
+    _z_hud.stop();
+
     //обновление инвентаря
+    NpcPerf::Scope _z_inv(NpcPerf::A_INVENTORY);
     if (!updated)
         inventory().RestoreBeltOrder();
     UpdateInventoryOwner(DT);
@@ -996,19 +1038,16 @@ void CActor::shedule_Update(u32 DT)
         m_sDefaultObjAction = nullptr;
         inherited::shedule_Update(DT);
 
-        /*		if (OnServer())
-                {
-                    Check_Weapon_ShowHideState();
-                };
-        */
         return;
     }
 
     if (m_holder)
         m_holder->UpdateEx(currentFOV());
 
+    _z_inv.stop();
+
     Device.Statistic->cam_Update.Begin();
-    cam_Update(float(Device.dwTimeDelta) / 1000.0f, currentFOV());
+    { NPC_ZONE(A_CAM); cam_Update(float(Device.dwTimeDelta) / 1000.0f, currentFOV()); }
     Device.Statistic->cam_Update.End();
 
     Device.OnCameraUpdated(true);
@@ -1024,6 +1063,7 @@ void CActor::shedule_Update(u32 DT)
     if (Level().CurrentControlEntity() == this && !m_holder)
     //------------------------------------------------
     {
+        NPC_ZONE(A_CONTROLS);
         CCF_Skeleton* skeleton = smart_cast<CCF_Skeleton*>(CFORM());
         skeleton->Calculate();
 
@@ -1040,7 +1080,6 @@ void CActor::shedule_Update(u32 DT)
         // Check for game-contacts
         Fvector C;
         float R;
-        // m_PhysicMovementControl->GetBoundingSphere	(C,R);
 
         Center(C);
         R = Radius();
@@ -1070,6 +1109,9 @@ void CActor::shedule_Update(u32 DT)
             if (g_bAutoClearCrouch)
                 mstate_wishful &= ~mcCrouch;
             //-----------------------------------------------------
+            // `ui_test move` (unattended runs): movement keys held by a script, re-applied each frame like the hold handler.
+            extern u32 g_actor_test_move;
+            mstate_wishful |= g_actor_test_move;
         }
     }
     else if (!m_holder)
@@ -1085,7 +1127,7 @@ void CActor::shedule_Update(u32 DT)
 
     NET_Jump = 0;
 
-    inherited::shedule_Update(DT);
+    { NPC_ZONE(A_INHERITED); inherited::shedule_Update(DT); }
 
     //эффектор включаемый при ходьбе
     if (!m_holder)
@@ -1229,7 +1271,19 @@ void CActor::shedule_Update(u32 DT)
 //#include "debug_renderer.h"
 void CActor::renderable_Render(u32 context_id, IRenderable* root)
 {
-//    if (!psAI_Flags.test(aiStalker))
+    // diag: log-verifiable proof a remote-player puppet entered the render
+    // graph -- the visibility fix in net_Spawn is exactly about making this
+    // line reachable for it. First few calls plus an ongoing throttled trace
+    // WITH position: distinguishes "rendered for a moment then vanished" from
+    // "renders continuously" (remove after the two-player visual capstone).
+    if (this != Level().CurrentControlEntity())
+    {
+        static u32 s_diag_puppet_rr = 0;
+        ++s_diag_puppet_rr;
+        if (s_diag_puppet_rr <= 5 || s_diag_puppet_rr % 301 == 0)
+            Msg("* [netupd] puppet actor renderable_Render #%u id=%u '%s' pos=(%.1f, %.1f, %.1f) sph=(%.1f, %.1f, %.1f) sR=%.2f styp=0x%x vis=%d", s_diag_puppet_rr, ID(), cName().c_str(), VPUSH(XFORM().c),
+                VPUSH(spatial.sphere.P), spatial.sphere.R, spatial.type, renderable.visual ? 1 : 0);
+    }
     {
         inherited::renderable_Render(context_id, root);
 
@@ -1248,6 +1302,24 @@ BOOL CActor::renderable_ShadowReceive()
     return TRUE;
 }
 
+// Called from CHUDManager::Render_MAIN, i.e. at the tail of the renderer's
+// dsgraph collection -- late enough that Device.vCamera* is final for the frame,
+// which is why the body is stepped here rather than in UpdateCL.
+void CActor::RenderFirstPersonBody(u32 context_id, IRenderable* root)
+{
+    if (!psActorFlags.test(AF_FIRST_PERSON_BODY))
+        return;
+
+    if (!m_first_person_body)
+    {
+        m_first_person_body = xr_new<CActorFirstPersonBody>();
+        m_first_person_body->Load();
+    }
+
+    m_first_person_body->OnFrame(this);
+    m_first_person_body->Render(context_id, root);
+}
+
 void CActor::g_PerformDrop()
 {
     b_DropActivated = FALSE;
@@ -1263,43 +1335,10 @@ void CActor::g_PerformDrop()
     pItem->SetDropManual(TRUE);
 }
 
-#ifdef DEBUG
-extern BOOL g_ShowAnimationInfo;
-#endif // DEBUG
 // HUD
 void CActor::OnHUDDraw(CCustomHUD* hud, u32 context_id, IRenderable* root)
 {
     g_player_hud->render_hud(context_id, root);
-
-#if 0 // ndef NDEBUG
-	if (Level().CurrentControlEntity() == this && g_ShowAnimationInfo)
-	{
-		string128 buf;
-		HUD().Font().pFontStat->SetColor	(0xffffffff);
-		HUD().Font().pFontStat->OutSet		(170,530);
-		HUD().Font().pFontStat->OutNext	("Position:      [%3.2f, %3.2f, %3.2f]",VPUSH(Position()));
-		HUD().Font().pFontStat->OutNext	("Velocity:      [%3.2f, %3.2f, %3.2f]",VPUSH(m_PhysicMovementControl->GetVelocity()));
-		HUD().Font().pFontStat->OutNext	("Vel Magnitude: [%3.2f]",m_PhysicMovementControl->GetVelocityMagnitude());
-		HUD().Font().pFontStat->OutNext	("Vel Actual:    [%3.2f]",m_PhysicMovementControl->GetVelocityActual());
-		switch (m_PhysicMovementControl->Environment())
-		{
-		case CPHMovementControl::peOnGround:	strcpy(buf,"ground");			break;
-		case CPHMovementControl::peInAir:		strcpy(buf,"air");				break;
-		case CPHMovementControl::peAtWall:		strcpy(buf,"wall");				break;
-		}
-		HUD().Font().pFontStat->OutNext	(buf);
-
-		if (IReceived != 0)
-		{
-			float Size = 0;
-			Size = HUD().Font().pFontStat->GetSize();
-			HUD().Font().pFontStat->SetSize(Size*2);
-			HUD().Font().pFontStat->SetColor	(0xffff0000);
-			HUD().Font().pFontStat->OutNext ("Input :		[%3.2f]", ICoincidenced/IReceived * 100.0f);
-			HUD().Font().pFontStat->SetSize(Size);
-		};
-	};
-#endif
 }
 
 void CActor::SetPhPosition(const Fmatrix& transform)
@@ -1321,6 +1360,21 @@ void CActor::ForceTransform(const Fmatrix& m)
         character_physics_support()->movement()->EnableCharacter();
 
     character_physics_support()->set_movement_position(m.c);
+    character_physics_support()->movement()->SetVelocity(0, 0, 0);
+}
+
+void CActor::net_MoveTo(const Fmatrix& m)
+{
+    // network-puppet motion: same as ForceTransform but WITHOUT the
+    // set_movement_position collision-correct/settle (see CGameObject::net_MoveTo)
+    if (!g_Alive())
+        return;
+    XFORM().set(m);
+
+    if (character_physics_support()->movement()->CharacterExist())
+        character_physics_support()->movement()->EnableCharacter();
+
+    character_physics_support()->movement()->SetPosition(m.c);
     character_physics_support()->movement()->SetVelocity(0, 0, 0);
 }
 

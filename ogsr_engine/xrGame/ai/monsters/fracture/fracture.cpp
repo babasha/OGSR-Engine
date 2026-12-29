@@ -1,4 +1,4 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "fracture.h"
 #include "fracture_state_manager.h"
 #include "../monster_velocity_space.h"
@@ -63,10 +63,6 @@ void CFracture::Load(LPCSTR section)
     anim().LinkAction(ACT_ATTACK, eAnimAttack);
     anim().LinkAction(ACT_STEAL, eAnimSteal);
     anim().LinkAction(ACT_LOOK_AROUND, eAnimLookAround);
-
-#ifdef DEBUG
-    anim().accel_chain_test();
-#endif
 
     PostLoad(section);
 }

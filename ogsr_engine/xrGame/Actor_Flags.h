@@ -26,16 +26,8 @@ enum
     AF_CAM_COLLISION_COP = 1 << 21,
     AF_ACTOR_SHADOW = 1 << 22,
     AF_THROW_DEBUG = 1 << 23,
+    AF_FIRST_PERSON_BODY = 1 << 24,
 };
-
-//enum
-//{
-//    CF_KEY_PRESS = (1 << 0),
-//    CF_KEY_HOLD = (1 << 1),
-//    CF_KEY_RELEASE = (1 << 2),
-//    CF_MOUSE_MOVE = (1 << 3),
-//    CF_MOUSE_WHEEL_ROT = (1 << 4),
-//};
 
 extern Flags32 psActorFlags;
 //extern Flags32 psCallbackFlags;

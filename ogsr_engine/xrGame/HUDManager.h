@@ -1,6 +1,6 @@
 #pragma once
 
-#include "..\xr_3da\CustomHUD.h"
+#include "../xr_3da/CustomHUD.h"
 #include "HitMarker.h"
 #include "UI.h"
 
@@ -92,5 +92,5 @@ public:
 
 private:
     void Render_Actor_Shadow(u32 context_id);
-    // void Render_Actor_FirstPersonBody(u32 context_id);
+    void Render_Actor_FirstPersonBody(u32 context_id);
 };

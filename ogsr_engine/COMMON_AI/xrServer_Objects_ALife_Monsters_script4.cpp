@@ -6,7 +6,7 @@
 //	Description : Server monsters for ALife simulator, script export, the second part
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "xrServer_Objects_ALife_Monsters.h"
 #include "xrServer_script_macroses.h"
 #include "alife_human_brain.h"
@@ -66,11 +66,9 @@ void CSE_ALifeHumanAbstract::script_register(lua_State* L)
 {
     module(L)[luabind_class_monster2(CSE_ALifeHumanAbstract, "cse_alife_human_abstract", CSE_ALifeTraderAbstract, CSE_ALifeMonsterAbstract)
                   .def("brain", &human_brain)
-#ifdef XRGAME_EXPORTS
                   .def("rank", &CSE_ALifeTraderAbstract::Rank)
                   .def("set_rank", &CSE_ALifeTraderAbstract::SetRank)
 
-#endif
     ];
 }
 

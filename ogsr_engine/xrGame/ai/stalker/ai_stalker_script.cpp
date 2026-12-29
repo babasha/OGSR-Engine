@@ -6,7 +6,7 @@
 //	Description : Stalker script functions
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "ai_stalker.h"
 #include "../../stalker_decision_space.h"
 #include "ai_stalker_space.h"
@@ -145,6 +145,10 @@ void CAI_Stalker::script_register(lua_State* L)
                              luabind::value("sound_kill_wounded", StalkerSpace::eStalkerSoundKillWounded),
                              luabind::value("sound_enemy_critically_wounded", StalkerSpace::eStalkerSoundEnemyCriticallyWounded),
                              luabind::value("sound_enemy_killed_or_wounded", StalkerSpace::eStalkerSoundEnemyKilledOrWounded),
+                             luabind::value("sound_friend_hit", StalkerSpace::eStalkerSoundFriendHit),
+                             luabind::value("sound_enemy_lost", StalkerSpace::eStalkerSoundEnemyLost),
+                             luabind::value("sound_come_out", StalkerSpace::eStalkerSoundComeOut),
+                             luabind::value("sound_search_go", StalkerSpace::eStalkerSoundSearchGo),
 
                              luabind::value("sound_script", StalkerSpace::eStalkerSoundScript)],
 

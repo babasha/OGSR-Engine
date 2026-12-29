@@ -29,10 +29,10 @@ public:
 
         IC CListItem*& next() { return (m_next); }
 
-        ~CListItem()
-        {
-            xr_delete(m_object);
-        }
+        // No destructor. A list item is a slot in a raw storage block (see
+        // createBlock), never an owner: the object belongs to whoever inserted
+        // it into the tree and is deleted there. This destructor did run -- on
+        // exactly one slot per block, and always the wrong one.
     };
 
     template <typename T>
@@ -61,10 +61,19 @@ public:
 
         void createBlock()
         {
-            m_blocks.emplace_back(xr_alloc<T>(m_max_object_count), [](T* p) {
-                p->~T();
-                xr_free(p);
-            });
+            // The block is RAW STORAGE, not an array of live objects: get_object()
+            // zeroes a slot as it hands it out and nothing ever constructs the
+            // rest. The deleter used to call ~T() on element 0 -- which is the
+            // LAST slot this pool ever hands out, because createBlock links the
+            // free list downwards from the end. On a level whose points fit in
+            // one block (131072 items; a level has thousands) element 0 was
+            // therefore never used, and ~CListItem freed whatever pointer the
+            // block's memory happened to hold. Fresh OS pages are zeroed, so a
+            // first load survived it; a RELOAD gets recycled memory, and the
+            // pool teardown then freed a random address and left the heap
+            // broken for the next level -- an allocator fault minutes later,
+            // in whatever code allocated next.
+            m_blocks.emplace_back(xr_alloc<T>(m_max_object_count), [](T* p) { xr_free(p); });
             T* B = 0;
             T* I = m_blocks.back().get();
             T* E = I + m_max_object_count;

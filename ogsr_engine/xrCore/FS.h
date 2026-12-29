@@ -8,14 +8,6 @@ constexpr auto CFS_CompressMark = 1ul << 31ul;
 
 XRCORE_API void VerifyPath(const std::string_view path);
 
-#ifdef DEBUG
-XRCORE_API extern u32 g_file_mapped_memory;
-XRCORE_API extern u32 g_file_mapped_count;
-XRCORE_API void dump_file_mappings();
-extern void register_file_mapping(void* address, const u32& size, LPCSTR file_name);
-extern void unregister_file_mapping(void* address, const u32& size);
-#endif // DEBUG
-
 //------------------------------------------------------------------------------------
 // Write
 //------------------------------------------------------------------------------------
@@ -100,7 +92,6 @@ public:
     u32 align();
     void open_chunk(u32 type);
     void close_chunk();
-    size_t chunk_size(); // returns size of currently opened chunk, 0 otherwise
     void w_compressed(void* ptr, size_t count, const bool encrypt = false, const bool is_ww = false);
     void w_chunk(u32 type, void* data, size_t size, const bool encrypt = false, const bool is_ww = false);
     virtual bool valid() { return true; }

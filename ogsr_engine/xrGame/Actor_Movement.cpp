@@ -1,25 +1,22 @@
 // Actor_Movement.cpp:	 передвижения актера
 //////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 
-#include "actor.h"
-#include "inventory.h"
-#include "weapon.h"
-#include "../xr_3da/camerabase.h"
+#include "Actor.h"
+#include "Inventory.h"
+#include "Weapon.h"
+#include "../xr_3da/CameraBase.h"
 #include "xrMessages.h"
 
-#include "level.h"
+#include "Level.h"
 #include "HUDManager.h"
 #include "UI.h"
 #include "string_table.h"
-#include "actorcondition.h"
+#include "ActorCondition.h"
 #include "game_cl_base.h"
 #include "WeaponMagazined.h"
 #include "CharacterPhysicsSupport.h"
-#ifdef DEBUG
-#include "phdebug.h"
-#endif
 #include "../xr_3da/CameraManager.h"
 #include "CameraEffector.h"
 #include "ActorEffector.h"
@@ -534,22 +531,6 @@ bool CActor::g_LadderOrient()
     M.i.invert();
     // M.j.invert();
 
-    // Fquaternion q1,q2,q3;
-    // q1.set(XFORM());
-    // q2.set(M);
-    // q3.slerp(q1,q2,dt);
-    // Fvector angles1,angles2,angles3;
-    // XFORM().getHPB(angles1.x,angles1.y,angles1.z);
-    // M.getHPB(angles2.x,angles2.y,angles2.z);
-    ////angle_lerp(angles3.x,angles1.x,angles2.x,dt);
-    ////angle_lerp(angles3.y,angles1.y,angles2.y,dt);
-    ////angle_lerp(angles3.z,angles1.z,angles2.z,dt);
-
-    // angles3.lerp(angles1,angles2,dt);
-    ////angle_lerp(angles3.y,angles1.y,angles2.y,dt);
-    ////angle_lerp(angles3.z,angles1.z,angles2.z,dt);
-    // angle_lerp(angles3.x,angles1.x,angles2.x,dt);
-    // XFORM().setHPB(angles3.x,angles3.y,angles3.z);
     Fvector position;
     position.set(Position());
     // XFORM().rotation(q3);

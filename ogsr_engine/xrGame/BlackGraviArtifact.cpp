@@ -4,16 +4,16 @@
 // такой же как и обычный, но при получении хита
 ///////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "BlackGraviArtifact.h"
 #include "PhysicsShell.h"
 #include "entity_alive.h"
 #include "ParticlesObject.h"
-#include "phmovementcontrol.h"
-#include "xrmessages.h"
-#include "physicsshellholder.h"
-#include "explosive.h"
-#include "../xr_3da/NET_Server_Trash/net_utils.h"
+#include "PHMovementControl.h"
+#include "xrMessages.h"
+#include "PhysicsShellHolder.h"
+#include "Explosive.h"
+#include "../xr_3da/NET_Server_Trash/NET_utils.h"
 #include "PHWorld.h"
 #include "CharacterPhysicsSupport.h"
 extern CPHWorld* ph_world;
@@ -67,6 +67,8 @@ struct SRP
 void CBlackGraviArtefact::net_Relcase(CObject* O)
 {
     inherited::net_Relcase(O);
+    if (m_GameObjectList.empty())
+        return;
     // for vector
     GAME_OBJECT_LIST_it I = std::remove_if(m_GameObjectList.begin(), m_GameObjectList.end(), SRP(smart_cast<CPhysicsShellHolder*>(O)));
     m_GameObjectList.erase(I, m_GameObjectList.end());

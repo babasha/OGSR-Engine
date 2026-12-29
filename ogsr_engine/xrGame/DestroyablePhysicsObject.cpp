@@ -1,7 +1,7 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "PHCollisionDamageReceiver.h"
 #include "PhysicObject.h"
-#include "hit.h"
+#include "Hit.h"
 #include "PHDestroyable.h"
 #include "hit_immunity.h"
 #include "damage_manager.h"
@@ -12,10 +12,6 @@
 #include "script_callback_ex.h"
 #include "script_game_object.h"
 #include "PhysicsShell.h"
-#ifdef DEBUG
-#include "PHWorld.h"
-extern CPHWorld* ph_world;
-#endif
 CDestroyablePhysicsObject ::CDestroyablePhysicsObject() { m_fHealth = 1.f; }
 
 CDestroyablePhysicsObject::~CDestroyablePhysicsObject() {}

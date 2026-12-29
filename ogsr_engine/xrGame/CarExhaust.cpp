@@ -1,13 +1,8 @@
-#include "stdafx.h"
-#ifdef DEBUG
-#include "ode_include.h"
-#include "../xr_3da/StatGraph.h"
-#include "PHDebug.h"
-#endif
+#include "StdAfx.h"
 #include "alife_space.h"
-#include "hit.h"
+#include "Hit.h"
 #include "PHDestroyable.h"
-#include "car.h"
+#include "Car.h"
 #include "../Include/xrRender/Kinematics.h"
 #include "PHWorld.h"
 extern CPHWorld* ph_world;
@@ -22,11 +17,6 @@ void CCar::SExhaust::Init()
     IKinematics* K = smart_cast<IKinematics*>(pcar->Visual());
     CBoneData& bone_data = K->LL_GetData(u16(bone_id));
     transform.set(bone_data.bind_transform);
-    /// transform.mulA(pcar->XFORM());
-    // Fmatrix element_transform;
-    // pelement->InterpolateGlobalTransform(&element_transform);
-    // element_transform.invert();
-    // transform.mulA(element_transform);
     p_pgobject = CParticlesObject::Create(*pcar->m_exhaust_particles, FALSE);
     Fvector zero_vector;
     zero_vector.set(0.f, 0.f, 0.f);

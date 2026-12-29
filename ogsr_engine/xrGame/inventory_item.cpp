@@ -6,13 +6,14 @@
 //	Description : Inventory item
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "inventory_item.h"
+#include "alife_version.h"
 #include "inventory_item_impl.h"
-#include "inventory.h"
+#include "Inventory.h"
 #include "Physics.h"
-#include "xrserver_objects_alife.h"
-#include "xrserver_objects_alife_items.h"
+#include "xrServer_Objects_ALife.h"
+#include "xrServer_Objects_ALife_Items.h"
 #include "entity_alive.h"
 #include "Level.h"
 #include "game_cl_base.h"
@@ -21,14 +22,10 @@
 #include "../Include/xrRender/Kinematics.h"
 #include "ai_object_location.h"
 #include "object_broker.h"
-#include "..\xr_3da\IGame_Persistent.h"
+#include "../xr_3da/IGame_Persistent.h"
 #include "alife_registry_wrappers.h"
 #include "alife_simulator_header.h"
-#include "grenade.h"
-
-#ifdef DEBUG
-#include "debug_renderer.h"
-#endif
+#include "Grenade.h"
 
 CInventoryItem::CInventoryItem()
 {
@@ -50,7 +47,6 @@ CInventoryItem::CInventoryItem()
 
     m_eItemPlace = eItemPlaceUndefined;
     m_Description = "";
-    m_cell_item = NULL;
 
     m_fPsyHealthRestoreSpeed = 0.f;
     m_fRadiationRestoreSpeed = 0.f;
@@ -250,27 +246,9 @@ void CInventoryItem::OnH_A_Independent()
 void CInventoryItem::OnH_B_Chield() {}
 
 void CInventoryItem::OnH_A_Chield() { inherited::OnH_A_Chield(); }
-#ifdef DEBUG
-extern Flags32 dbg_net_Draw_Flags;
-#endif
 
 void CInventoryItem::UpdateCL()
 {
-#ifdef DEBUG
-    if (bDebug)
-    {
-        if (dbg_net_Draw_Flags.test(1 << 4))
-        {
-            Device.seqRender.Remove(this);
-            Device.seqRender.Add(this);
-        }
-        else
-        {
-            Device.seqRender.Remove(this);
-        }
-    }
-
-#endif
 }
 
 void CInventoryItem::OnEvent(NET_Packet& P, u16 type)
@@ -408,7 +386,7 @@ void CInventoryItem::load(IReader& packet)
     }
     m_fCondition = packet.r_float();
     if (m_eItemPlace == eItemPlaceSlot)
-        if (ai().get_alife()->header().version() < 4)
+        if (alife_version() < 4)
         {
             auto slots = GetSlots();
             SetSlot(slots.size() ? slots[0] : NO_ACTIVE_SLOT);
@@ -527,24 +505,6 @@ void CInventoryItem::UpdateXForm()
     //	UpdatePosition	(mRes);
     object().Position().set(mRes.c);
 }
-
-#ifdef DEBUG
-
-void CInventoryItem::OnRender()
-{
-    if (bDebug && object().Visual())
-    {
-        if (!(dbg_net_Draw_Flags.is_any((1 << 4))))
-            return;
-
-        Fvector bc, bd;
-        object().Visual()->getVisData().box.get_CD(bc, bd);
-        Fmatrix M = object().XFORM();
-        M.c.add(bc);
-        Level().debug_renderer().draw_obb(M, bd, color_rgba(0, 0, 255, 255));
-    };
-}
-#endif
 
 DLL_Pure* CInventoryItem::_construct()
 {

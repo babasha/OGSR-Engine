@@ -1,5 +1,5 @@
-#include "stdafx.h"
-#include "physicsshell.h"
+#include "StdAfx.h"
+#include "PhysicsShell.h"
 
 using namespace luabind;
 

@@ -9,7 +9,9 @@ void CStatTimer::FrameStart()
     count = 0;
 }
 
-void CStatTimer::FrameEnd() { result = static_cast<float>(GetElapsed_ms()); }
+// Sub-ms resolution: GetElapsed_ms() truncates to whole milliseconds, which made
+// every [VK CPU] line read "sched=1.00 engine=2.00" — useless for a logic budget.
+void CStatTimer::FrameEnd() { result = GetElapsed_sec() * 1000.f; }
 
 pauseMngr* g_pauseMngr;
 

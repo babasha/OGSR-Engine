@@ -1,4 +1,4 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "UIListBox.h"
 #include "UIListBoxItem.h"
 #include "UIScrollBar.h"
@@ -126,62 +126,7 @@ LPCSTR CUIListBox::GetText(u32 idx)
     return smart_cast<IUITextControl*>(GetItem(idx))->GetText();
 }
 
-void CUIListBox::MoveSelectedUp()
-{
-    CUIWindow* w = GetSelected();
-    if (!w)
-        return;
-    //.	R_ASSERT(!m_flags.test(CUIScrollView::eMultiSelect));
-
-    WINDOW_LIST::reverse_iterator it = m_pad->GetChildWndList().rbegin();
-    WINDOW_LIST::reverse_iterator it_e = m_pad->GetChildWndList().rend();
-    WINDOW_LIST::reverse_iterator it_prev = it;
-
-    for (; it != it_e; ++it)
-    {
-        if (*it == w)
-        {
-            it_prev = it;
-            ++it_prev;
-            if (it_prev == it_e)
-                break;
-
-            std::swap(*it, *it_prev);
-            ForceUpdate();
-            break;
-        }
-    }
-}
-
-void CUIListBox::MoveSelectedDown()
-{
-    CUIWindow* w = GetSelected();
-    if (!w)
-        return;
-    //.	R_ASSERT(!m_flags.test(CUIScrollView::eMultiSelect));
-    WINDOW_LIST_it it = m_pad->GetChildWndList().begin();
-    WINDOW_LIST_it it_e = m_pad->GetChildWndList().end();
-    WINDOW_LIST_it it_next;
-
-    for (; it != it_e; ++it)
-    {
-        if (*it == w)
-        {
-            it_next = it;
-            ++it_next;
-            if (it_next == it_e)
-                break;
-
-            std::swap(*it, *it_next);
-            ForceUpdate();
-            break;
-        }
-    }
-}
-
 void CUIListBox::SetSelectedIDX(u32 idx) { SetSelected(GetItemByIDX(idx)); }
-
-void CUIListBox::SetSelectedTAG(u32 tag_val) { SetSelected(GetItemByTAG(tag_val)); }
 
 void CUIListBox::SetSelectedText(LPCSTR txt) { SetSelected(GetItemByText(txt)); }
 

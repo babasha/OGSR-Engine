@@ -6,21 +6,21 @@
 //	Description : AI Behaviour for monster "Crow"
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
-#include "../../physicsshell.h"
+#include "StdAfx.h"
+#include "../../PhysicsShell.h"
 #include "ai_crow.h"
-#include "../../hudmanager.h"
-#include "../../level.h"
+#include "../../HUDManager.h"
+#include "../../Level.h"
 #include "../../../Include/xrRender/Kinematics.h"
-#include "xrserver_objects_alife_monsters.h"
+#include "xrServer_Objects_ALife_Monsters.h"
 
 void CAI_Crow::SAnim::Load(IKinematicsAnimated* visual, LPCSTR prefix)
 {
-    // Bone-less stub visual returns invalid MotionID for every name → list
-    // stays empty and the assert at the bottom fires. Skip when there's no
-    // skeleton; the crow stays inert at the spawn spot but doesn't crash.
-    auto* k = visual ? visual->dcast_PKinematics() : nullptr;
-    if (!k || k->LL_BoneCount() == 0) return;
+    // ⚠A visual with no MOTIONS returns an invalid MotionID for every name →
+    // the list stays empty and the assert at the bottom fires. Bones are not
+    // the test: a headless host reads real bones from the .ogf and still has
+    // no animations. The crow stays inert at the spawn spot but doesn't crash.
+    if (!visual || visual->LL_MotionsSlotCount() == 0) return;
 
     const MotionID& M = visual->ID_Cycle_Safe(prefix);
     if (M)

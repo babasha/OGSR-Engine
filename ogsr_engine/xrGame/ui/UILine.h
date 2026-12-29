@@ -41,8 +41,6 @@ public:
 protected:
     int GetSize();
 
-    const CUILine* GetEmptyLine();
-    
     xr_vector<CUISubLine> m_subLines;
 
     CUILine* m_tmpLine;

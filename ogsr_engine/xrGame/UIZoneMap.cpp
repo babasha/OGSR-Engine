@@ -1,16 +1,16 @@
-#include "stdafx.h"
-#include "uizonemap.h"
+#include "StdAfx.h"
+#include "UIZoneMap.h"
 
-#include "hudmanager.h"
+#include "HUDManager.h"
 
 #include "InfoPortion.h"
-#include "Pda.h"
+#include "PDA.h"
 
 #include "Grenade.h"
-#include "level.h"
+#include "Level.h"
 #include "game_cl_base.h"
 
-#include "actor.h"
+#include "Actor.h"
 #include "ai_space.h"
 #include "game_graph.h"
 
@@ -61,6 +61,7 @@ void CUIZoneMap::Init()
     }
 
     xml_init.InitStatic(uiXml, "minimap:level_frame", 0, m_clipFrame);
+    m_xmlFrame = m_clipFrame->GetWndRect();
     // m_clipFrame->SetAutoDelete(true);
 
     xml_init.InitStatic(uiXml, "minimap:center", 0, m_center);
@@ -93,6 +94,39 @@ void CUIZoneMap::Render()
     m_clipFrame->Draw();
     m_background->Draw();
     m_compass->Draw();
+}
+
+void CUIZoneMap::SetViewRect(const Frect& r)
+{
+    const Frect& cur = m_clipFrame->GetWndRect();
+    if (fsimilar(cur.x1, r.x1, 0.5f) && fsimilar(cur.y1, r.y1, 0.5f) && fsimilar(cur.x2, r.x2, 0.5f) && fsimilar(cur.y2, r.y2, 0.5f))
+        return;
+
+    // The same three things SetupCurrentMap derives from the frame: the clip and
+    // working area (absolute -- the frame has no parent, so that is its own rect),
+    // the centre marker, and the zoom, which is relative to the frame's width.
+    m_clipFrame->SetWndRect(r);
+    m_center->SetWndPos(r.width() / 2, r.height() / 2);
+
+    Frect abs;
+    m_clipFrame->GetAbsoluteRect(abs);
+    m_activeMap->SetClipRect(abs);
+    m_activeMap->WorkingArea().set(abs);
+    ApplyZoom();
+}
+
+void CUIZoneMap::SetRoundView(bool round)
+{
+    // Every frame from CUIMainIngameWnd::Draw: SetupCurrentMap makes a fresh map on
+    // each level with zone_map.xml's own rounded flag, and this puts ours back.
+    auto* mm = static_cast<CUIMiniMap*>(m_activeMap);
+    const bool want = round || m_rounded;
+    if (mm->IsRounded() != want)
+        mm->SetRounded(want);
+    mm->SetRoundFill(round);
+    // Under the radar ring the map is a picture of its own, not a tint over the
+    // world: denser than zone_map.xml's alpha.
+    mm->SetTextureColor(color_argb(round ? _max(m_alpha, 215u) : m_alpha, 255, 255, 255));
 }
 
 void CUIZoneMap::SetHeading(float angle) const
@@ -180,7 +214,14 @@ void CUIZoneMap::SetupCurrentMap()
 void CUIZoneMap::ApplyZoom() const
 {
     Fvector2 wnd_size;
-    const float zoom_factor = float(m_clipFrame->GetWndRect().width()) / 100.0f;
+    // ⚠From the frame's HEIGHT, scaled by zone_map.xml's own aspect -- identical
+    // to the old width/100 for the XML box. The width is not a measure of size
+    // once the RmlUi HUD sets the box: UI units are stretched horizontally on a
+    // wide screen, so a square box on screen is narrow in UI units and the map
+    // came out zoomed a third further out than the legacy HUD showed it.
+    const Frect& f = m_clipFrame->GetWndRect();
+    const float xml_aspect = m_xmlFrame.height() > 0.f ? m_xmlFrame.width() / m_xmlFrame.height() : 1.f;
+    const float zoom_factor = f.height() * xml_aspect / 100.0f;
     wnd_size.x = m_activeMap->BoundRect().width() * zoom_factor * m_fScale;
     wnd_size.y = m_activeMap->BoundRect().height() * zoom_factor * m_fScale;
     m_activeMap->SetWndSize(wnd_size);

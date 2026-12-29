@@ -166,6 +166,8 @@ struct EmitterSample {
 bool Init();
 void Destroy();
 void DispatchComputeAndDraw(FrameContext& ctx);
+// RENDER_THREAD_PLAN step 7: pull the world .pe emitters off the live effects (PREPARE phase, extract side).
+void ExtractWorldEmitters();
 
 // --- #6 (drop CPU double-sim): GPU smoke → froxel media splat ---------------
 // Vol::Execute records this between its accum clear and resolve so GPU-routed

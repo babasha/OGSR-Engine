@@ -8,6 +8,9 @@
 
 #pragma once
 
+#include "object_handler_space.h"
+#include "ai_monster_space.h"
+
 #include "action_planner.h"
 
 class CAI_Stalker;
@@ -15,16 +18,6 @@ class CInventoryItem;
 class CWeapon;
 class CMissile;
 class CFoodItem;
-
-namespace ObjectHandlerSpace
-{
-enum EWorldProperties;
-};
-
-namespace MonsterSpace
-{
-enum EObjectAction;
-};
 
 class CObjectHandlerPlanner : public CActionPlanner<CAI_Stalker, true>
 {
@@ -54,13 +47,19 @@ private:
     void remove_operators(CObject* object);
     void init_storage();
     IC EWorldProperties object_property(EObjectAction object_action) const;
-#ifdef LOG_ACTION
-public:
-    virtual LPCSTR action2string(const _action_id_type& action_id);
-    virtual LPCSTR property2string(const _condition_type& property_id);
-#endif
 
 public:
+    // ⭐What the ANIMATOR asks this planner for, on a machine where the
+    // planner never runs.
+    //
+    // CStalkerAnimationManager::unknown_object_animation switches on
+    // current_action_state_id() to choose between the aiming, reloading and
+    // draw/holster torso sets. On a network client the planner is inert, so
+    // that id is meaningless -- but the machine that DOES run the planner can
+    // simply say what it came out as. Set to u32(-1) for "no override", which
+    // is what every non-networked object stays at.
+    u32 m_net_forced_state{u32(-1)};
+
     /*IC*/ _condition_type uid(const u32 id1, const u32 id0) const;
     IC bool object_action(_condition_type action_id, CObject* object);
     IC u32 current_action_object_id() const;
@@ -74,6 +73,7 @@ public:
 public:
     virtual void setup(CAI_Stalker* object);
     virtual void update();
+    void explain_failed_search(u32 first_us); // [oh retry]: what a no-plan search saw, and a second attempt
     void add_item(CInventoryItem* inventory_item);
     void remove_item(CInventoryItem* inventory_item);
     void set_goal(EObjectAction object_action, CGameObject* game_object, u32 min_queue_size, u32 max_queue_size, u32 min_queue_interval, u32 max_queue_interval);

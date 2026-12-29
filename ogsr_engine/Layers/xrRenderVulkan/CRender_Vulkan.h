@@ -18,7 +18,7 @@
 #include "../../xr_3da/pure.h"
 #include "../../xr_3da/fmesh.h"  // FSlideWindowItem
 
-namespace VK { class CVulkanShader; class CVulkanBuffer; class CDetailManager; class CTreeManager; class CLODManager; }
+namespace VK { class CVulkanShader; class CVulkanBuffer; class CDetailManager; class CTreeManager; class CLODManager; struct DynVisual; }
 class vkModelPool;
 class vkCWallmarksEngine;
 class vkCHOM;
@@ -106,6 +106,13 @@ public:
     // ----- IRender_interface : Visuals & wallmarks --------------------------
     void add_Visual(u32 context_id, IRenderable* root,
                     IRenderVisual* V, Fmatrix& m) override;
+    // Set only around the SMAP collection at the tail of Calculate(): while true,
+    // add_Visual routes into VK::g_ShadowOnlyVisuals instead of the drawn lists.
+    bool b_collect_shadow_only{false};
+    // Not null: collect here, for the ray scene only (NearbyRTVisuals).
+    xr_vector<VK::DynVisual>* collect_rays{};
+    void set_no_shadow_collect(bool on) override { b_collect_no_shadow = on; }
+    bool b_collect_no_shadow{false};
     void add_StaticWallmark(const wm_shader& S, const Fvector& P, float s,
                             CDB::TRI* T, Fvector* V) override;
     void add_StaticWallmark(IWallMarkArray* pArray, const Fvector& P, float s,
@@ -162,6 +169,15 @@ public:
 
     // ----- IRender_interface : Backbuffer -----------------------------------
     void Begin() override;
+    // TWO-SLOT PIPELINE: Begin() = Begin_Extract() only (main thread: the frame's view/environment snapshots, ring slot, the
+    // wait for that slot's previous GPU user, the texture-streamer tick). Begin_Render is the render side -- cluster streaming
+    // tick, swapchain acquire, command buffer begin, frame-graph begin, jitter -- and runs on the render thread at the head of
+    // the frame's first job (EnsureRenderBegun).
+    void Begin_Extract();
+    void Begin_Render();
+    void EnsureRenderBegun();   // render thread: Begin_Render once per frame, at the head of the frame's first job
+    // Render() = the extract finish (PREPARE) + a Render_Record() job queued to the render thread (every frame, never inline).
+    void Render_Record();
     void Clear() override;
     void End() override;
     void ClearTarget() override;

@@ -1,6 +1,6 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 
-#include "level.h"
+#include "Level.h"
 #include "level_sounds.h"
 #include "Actor_Flags.h"
 
@@ -56,9 +56,13 @@ extern XRSOUND_API float SoundRenderGetOcculution(Fvector& P, float R, Fvector* 
 
 void SStaticSound::Update(u32 game_time, u32 global_time)
 {
-    Fvector occ[3];
-    float occluder_volume = SoundRenderGetOcculution(m_Position, .2f, occ);
-    float vol = m_Volume * occluder_volume;
+    // 12-10-2026 (Switch, 12-bandit fight): the occlusion was rayed here for EVERY static sound of the level on EVERY
+    // frame (a ray through the level's geometry + one through level.som) -- the whole "level sounds" task of the second
+    // thread, 0.27 ms a frame -- yet the volume is only ever set when a sound STARTS. Now it is rayed only then.
+    auto vol = [this] {
+        Fvector occ[3];
+        return m_Volume * SoundRenderGetOcculution(m_Position, .2f, occ);
+    };
 
     if (ShouldPlay(static_cast<int>(game_time), m_ActiveTime))
     {
@@ -67,7 +71,7 @@ void SStaticSound::Update(u32 game_time, u32 global_time)
             if ((0 == m_PauseTime.x) && (0 == m_PauseTime.y))
             {
                 m_Source.play_at_pos(0, m_Position, sm_Looped);
-                m_Source.set_volume(vol);
+                m_Source.set_volume(vol());
                 m_Source.set_frequency(m_Freq);
                 m_StopTime = 0xFFFFFFFF;
             }
@@ -77,7 +81,7 @@ void SStaticSound::Update(u32 game_time, u32 global_time)
                 {
                     bool bFullPlay = (0 == m_PlayTime.x) && (0 == m_PlayTime.y);
                     m_Source.play_at_pos(0, m_Position, bFullPlay ? 0 : sm_Looped);
-                    m_Source.set_volume(vol);
+                    m_Source.set_volume(vol());
                     m_Source.set_frequency(m_Freq);
                     if (bFullPlay)
                     {
@@ -109,10 +113,6 @@ void SStaticSound::Update(u32 game_time, u32 global_time)
 //-----------------------------------------------------------------------------
 void SMusicTrack::Load(LPCSTR fn, LPCSTR params)
 {
-#ifdef DEBUG
-    m_DbgName = fn;
-#endif
-    
     string_path buff{};
     if (FS.exist(buff, fsgame::game_sounds, fn, ".ogg"))
     {
@@ -266,9 +266,6 @@ void CLevelSoundManager::Update()
                 m_CurrentTrack = indices[idx];
                 SMusicTrack& T = m_MusicTracks[m_CurrentTrack];
                 T.Play();
-#ifdef DEBUG
-                Log("- Play music track:", T.m_DbgName.c_str());
-#endif
             }
             else
             {

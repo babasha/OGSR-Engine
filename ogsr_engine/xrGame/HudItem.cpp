@@ -3,18 +3,21 @@
 //				собственный HUD (CWeapon, CMissile etc)
 //////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "HudItem.h"
+#include "Level.h"
+#include "xrServer.h" // net_client_controls: who is the authority for this item
 #include "player_hud.h"
-#include "../xr_3da/gamemtllib.h"
+#include "../xr_3da/GameMtlLib.h"
 #include <array>
 #include "HUDManager.h"
 #include "Weapon.h"
 #include "ActorCondition.h"
 #include "Missile.h"
 #include "../xr_3da/x_ray.h"
-#include "../../xr_3da/igame_persistent.h"
-#include "Pda.h"
+#include "../../xr_3da/IGame_Persistent.h"
+#include "PDA.h"
+#include "ai/stalker/ai_stalker.h"
 
 ENGINE_API extern float psHUD_FOV_def;
 
@@ -218,11 +221,58 @@ void CHudItem::renderable_Render(u32 context_id, IRenderable* root)
 
 bool CHudItem::Action(s32 cmd, u32 flags) { return false; }
 
+// ⭐⭐⭐Two processes must not both be the authority for one item.
+//
+// The host keeps its own game object for every entity, including the body a
+// network client has adopted -- and that copy's item is Local() there too
+// (Local() is true for practically everything on both sides). So both sides run
+// the state machine and both broadcast, and because the server's broadcast goes
+// back to EVERYONE including the sender, each side answers the other. A feedback
+// loop at frame rate.
+//
+// Every one of those events runs OnStateSwitch -> a fresh HUD animation -> one
+// more entry in svector<CBlend*,64>, so the client used to die on the 64th.
+// Single player never saw it, because there is only one copy.
+//
+// ⚠This was diagnosed and cured for CWeapon on 28-07-2026 (85,708 state events
+// on the client and 311,465 on the host in half a minute, for one rifle) -- but
+// the cure went into CWeapon::SwitchState only, and a bolt is not a CWeapon. It
+// is a CMissile, which uses this base version, and on 01-08 the same loop was
+// measured on a bolt: 6417 GE_WPN_STATE_CHANGE over 300 frames (~21 per frame),
+// 1769 blend evictions in 14.7 s. Hence the check lives HERE now, where every
+// HUD item gets it.
+//
+// ⛔What does NOT work, tried first: dropping the sender from the server's
+// broadcast. SwitchState records the next state and sends; the state is APPLIED
+// when the event comes back. Cut the return path and the item can never change
+// state at all -- with that change the player could not even fire.
+//
+// Level().Server is null on a client, so a player's own item is unaffected, and
+// other players still learn the state from the owning client's broadcast.
+bool CHudItem::host_shadow_of_a_driven_body() const
+{
+    if (!Level().Server || !object().H_Parent())
+        return false;
+    return Level().Server->net_client_controls(object().H_Parent()->ID());
+}
+
 void CHudItem::SwitchState(u32 S)
 {
     SetNextState(S); // Very-very important line of code!!! :)
 
-    if (object().Local() && !object().getDestroy())
+    const bool host_shadow = host_shadow_of_a_driven_body();
+    const bool will_send = object().Local() && !object().getDestroy() && !host_shadow;
+
+    // dbg_wpn_trace: who drives this item's state, and by which route. Printed
+    // because a whole evening was spent arguing about it from the code alone
+    // and the code alone gave the wrong answer twice -- see the note on
+    // GE_WPN_STATE_CHANGE in xrServer_process_event.cpp.
+    extern int g_dbg_wpn_trace;
+    if (g_dbg_wpn_trace)
+        Msg("~ [wpn_trace] SwitchState id=%u '%s' -> state=%u | Local=%d %s", object().ID(), object().cNameSect().c_str(), S, (int)object().Local(),
+            will_send ? "=> SENDING GE_WPN_STATE_CHANGE" : (host_shadow ? "=> not sent: host shadow of a player-driven body" : "=> not sent (not Local)"));
+
+    if (will_send)
     {
         // !!! Just single entry for given state !!!
         NET_Packet P;
@@ -239,6 +289,10 @@ void CHudItem::OnEvent(NET_Packet& P, u16 type)
     case GE_WPN_STATE_CHANGE: {
         u8 S;
         P.r_u8(S);
+        extern int g_dbg_wpn_trace;
+        if (g_dbg_wpn_trace)
+            Msg("~ [wpn_trace] RECEIVED GE_WPN_STATE_CHANGE id=%u '%s': state=%u (was %u) | Local=%d", object().ID(), object().cNameSect().c_str(), (u32)S, GetState(),
+                (int)object().Local());
         OnStateSwitch(u32(S), GetState());
     }
     break;
@@ -323,13 +377,44 @@ void CHudItem::UpdateCL()
             }
         }
     }
+    // ⭐The same ending, for a state that had no animation to wait for. Kept out
+    // of the branch above rather than folded into it: that one owns a real
+    // motion and its marks, this one owns nothing but a deadline, and mixing
+    // them would leave a half-set motion state behind.
+    else if (m_dwUntimedStateEndTm && Device.dwTimeGlobal > m_dwUntimedStateEndTm)
+    {
+        m_dwUntimedStateEndTm = 0;
+        OnAnimationEnd(m_startedMotionState);
+    }
 
     AllowHudBobbing((Core.Features.test(xrCore::Feature::wpn_bobbing) && allow_bobbing) || (g_actor && g_actor->PsyAuraAffect));
 
     TimeLockAnimation();
 }
 
-void CHudItem::OnH_A_Chield() {}
+// A stalker's weapon or grenade: its states are timed by first-person motions
+// (motion_length), so the first-person model must be in the pool before the
+// stalker first draws it -- loaded in the background now, as it comes online.
+bool CHudItem::NpcTimedByHud() const
+{
+    // not CLS_ID: it comes from the section's "class" (AI_STL_S in SoC), not the factory's id
+    return g_player_hud && HudSection().size() && smart_cast<CAI_Stalker*>(object().H_Parent());
+}
+
+void CHudItem::OnH_A_Chield()
+{
+    if (NpcTimedByHud() && (smart_cast<CWeapon*>(this) || smart_cast<CMissile*>(this)))
+        g_player_hud->prefetch_hud_item(HudSection());
+}
+
+// The model is not in the pool yet: ask for it and time this state without it.
+bool CHudItem::NpcHudPending() const
+{
+    if (!NpcTimedByHud() || g_player_hud->find_hud_item(HudSection()))
+        return false;
+    g_player_hud->prefetch_hud_item(HudSection());
+    return true;
+}
 
 void CHudItem::OnH_B_Chield()
 {
@@ -360,17 +445,13 @@ void CHudItem::on_a_hud_attach()
     if (m_current_motion_def)
     {
         PlayHUDMotion_noCB(m_current_motion, false);
-#ifdef DEBUG
-        //		Msg("continue playing [%s][%d]",m_current_motion.c_str(), Device.dwFrame);
-#endif // #ifdef DEBUG
     }
     else
     {
-#ifdef DEBUG
-        //		Msg("no active motion");
-#endif // #ifdef DEBUG
     }
 }
+
+static u32 untimed_state_duration(u32 state);
 
 u32 CHudItem::PlayHUDMotion(const char* M, const bool bMixIn, const u32 state, const bool randomAnim, float speed)
 {
@@ -391,7 +472,9 @@ u32 CHudItem::PlayHUDMotion(const char* M, const bool bMixIn, const u32 state, c
     }
 
     // Msg("~~[%s] Playing motion [%s] for [%s]", __FUNCTION__, M.c_str(), HudSection().c_str());
+    const bool hud_pending = !HudItemData() && NpcHudPending();
     u32 anim_time = PlayHUDMotion_noCB(M, bMixIn, randomAnim, speed);
+    m_dwUntimedStateEndTm = 0; // a real animation now owns the ending
     if (anim_time > 0)
     {
         m_bStopAtEndAnimIsRunning = true;
@@ -401,9 +484,53 @@ u32 CHudItem::PlayHUDMotion(const char* M, const bool bMixIn, const u32 state, c
         m_startedMotionState = state;
     }
     else
+    {
         m_bStopAtEndAnimIsRunning = false;
+        // the stalker's first-person model is still loading: its nominal time, not "never ends"
+        if (const u32 nominal = hud_pending ? untimed_state_duration(state) : 0)
+        {
+            m_dwUntimedStateEndTm = Device.dwTimeGlobal + nominal;
+            m_startedMotionState = state;
+        }
+    }
 
     return anim_time;
+}
+
+// ⭐⭐⭐How long a state lasts when there is no animation to time it by.
+//
+// These states set the weapon PENDING, and pending is cleared in exactly one
+// place: OnAnimationEnd. So an animation that never plays does not make the
+// state instant -- it makes it ETERNAL, and every later command is refused
+// (CWeaponMagazined::Action returns false while IsPending). That is how an
+// armed NPC ends up holding a drawn rifle it can never fire: the whole combat
+// brain works, orders the shot, and the hands are still "showing" the weapon.
+//
+// ⚠Measured 27-07 on the headless host: two hostile stalkers, four metres
+// apart, combat planner running, "hands want FIRING1" -- and the object
+// handler pinned at Show with the weapon in eShowing. This is that bug.
+//
+// Not gated on being headless. A weapon whose content is missing anm_show is
+// just as permanently broken on a real client, and the honest reading of "the
+// animation does not exist" is "it takes its nominal time", not "it never
+// ends". Real content always has these, so a client never reaches this code.
+static u32 untimed_state_duration(u32 state)
+{
+    switch (state)
+    {
+    case CHUDState::eShowing:
+    case CHUDState::eHiding: return 800;
+    case CHUDState::eReload: return 2000;
+    case CHUDState::eMisfire: return 1000;
+    case CHUDState::eDeviceSwitch: return 800;
+    case CHUDState::eSprintStart:
+    case CHUDState::eSprintEnd: return 300;
+
+    // Firing is driven by the weapon's own rate-of-fire clock (fTime), and idle
+    // is a loop with no end by design. Ending either on a timer would fight the
+    // code that owns it.
+    default: return 0;
+    }
 }
 
 u32 CHudItem::PlayHUDMotion(std::initializer_list<const char*> Ms, const bool bMixIn, const u32 state, const bool randomAnim, float speed)
@@ -411,14 +538,20 @@ u32 CHudItem::PlayHUDMotion(std::initializer_list<const char*> Ms, const bool bM
     for (const auto* M : Ms)
         if (AnimationExist(M))
             return PlayHUDMotion(M, bMixIn, state, randomAnim, speed);
-    /*
-    xr_string dbg_anim_name;
-    for (const auto* M : Ms) {
-        dbg_anim_name += M;
-        dbg_anim_name += ", ";
+
+    const u32 nominal = untimed_state_duration(state);
+    if (nominal)
+    {
+        m_dwUntimedStateEndTm = Device.dwTimeGlobal + nominal;
+        m_startedMotionState = state;
+
+        static bool s_warned = false;
+        if (!s_warned)
+        {
+            s_warned = true;
+            Msg("! [hud_item] '%s' has no animation for state %u -- states with no animation now take their nominal time instead of never ending", HudSection().c_str(), state);
+        }
     }
-    Msg("~~[%s] Motions [%s] not found for [%s]", __FUNCTION__, dbg_anim_name.c_str(), HudSection().c_str());
-    */
     return 0;
 }
 
@@ -429,6 +562,11 @@ u32 CHudItem::PlayHUDMotion_noCB(const shared_str& motion_name, const bool bMixI
     if (HudItemData())
     {
         return HudItemData()->anim_play(motion_name, bMixIn, m_current_motion_def, randomAnim, speed);
+    }
+    else if (NpcHudPending())
+    {
+        m_current_motion_def = nullptr;
+        return 0;
     }
     else
     {
@@ -443,6 +581,7 @@ void CHudItem::StopCurrentAnimWithoutCallback()
     m_dwMotionCurrTm = 0;
     m_bStopAtEndAnimIsRunning = false;
     m_current_motion_def = nullptr;
+    m_dwUntimedStateEndTm = 0; // "without callback" has to mean this one too
     m_dwStateTime = 0;
 }
 
@@ -580,15 +719,16 @@ bool CHudItem::AnimationExist(const char* anim_name) const
         if (anm)
             return true;
     }
+    else if (NpcHudPending())
+    {
+        return false; // untimed_state_duration until the prefetcher is done
+    }
     else // Third person
     {
         const CMotionDef* temp_motion_def;
         if (g_player_hud->motion_length(anim_name, HudSection(), temp_motion_def) > 100)
             return true;
     }
-#ifdef DEBUG
-    Msg("~ [WARNING] ------ Animation [%s] does not exist in [%s]", anim_name, HudSection().c_str());
-#endif
     return false;
 }
 
@@ -891,7 +1031,7 @@ void CHudItem::UpdateHudAdditional(Fmatrix& trans, const bool need_update_collis
 
     auto pActor = smart_cast<const CActor*>(object().H_Parent());
     const u32 iMovingState = pActor->MovingState();
-    idx = b_aiming ? 1ui8 : 0ui8;
+    idx = b_aiming ? u8(1) : u8(0);
 
     //============= Боковой стрейф с оружием =============//
     {
@@ -1366,6 +1506,15 @@ void CHudItem::TimeLockAnimation()
     const u32 state = GetState();
     if ((state == eDeviceSwitch || state == eReload) && GetHUDmode())
     {
+        // ⚠shared_str::c_str() is NULL while empty, and m_current_motion stays
+        // empty until an animation has actually been played -- xr_strconcat
+        // then walks a null pointer and the CRT's invalid-parameter handler
+        // takes the process down. A headless host meets this on the first
+        // reload because it has no animations at all, but the hole is not
+        // headless-specific: with no motion there is no lock time to read.
+        if (!m_current_motion.size())
+            return;
+
         string128 anm_time_param;
         xr_strconcat(anm_time_param, "lock_time_end_", m_current_motion.c_str());
         const float time = READ_IF_EXISTS(pSettings, r_float, HudSection(), anm_time_param, 0) * 1000.f; // Читаем с конфига время анимации (например, lock_time_end_anm_reload)

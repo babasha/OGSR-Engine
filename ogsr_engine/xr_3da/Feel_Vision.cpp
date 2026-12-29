@@ -1,9 +1,9 @@
 #include "stdafx.h"
 
-#include "feel_vision.h"
-#include "render.h"
+#include "Feel_Vision.h"
+#include "Render.h"
 #include "xr_collide_form.h"
-#include "igame_level.h"
+#include "IGame_Level.h"
 #include "../xrCDB/cl_intersect.h"
 
 namespace Feel
@@ -261,8 +261,18 @@ void Vision::o_trace(Fvector& P, float dt, float vis_threshold)
                 // INVISIBLE, choose next point
                 I->fuzzy -= fuzzy_update_novis * dt;
                 clamp(I->fuzzy, -.5f, 1.f);
-                I->cp_LP.random_dir();
-                I->cp_LP.mul(.7f);
+                // 📏06-10 14:54: the player at a window, the wall up to his
+                // chest: a point anywhere in the body's box is mostly behind
+                // the sill, and a stalker crouched 13 m off, facing him, kept
+                // trying wall. Every other try is the head and shoulders --
+                // what shows over a sill, round a corner, above a fence.
+                if (::Random.randI(2))
+                    I->cp_LP.set(::Random.randF(-.3f, .3f), ::Random.randF(.55f, .85f), ::Random.randF(-.3f, .3f));
+                else
+                {
+                    I->cp_LP.random_dir();
+                    I->cp_LP.mul(.7f);
+                }
             }
             else
             {

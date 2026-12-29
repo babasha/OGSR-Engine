@@ -6,7 +6,7 @@
 //	Description : Patrol path parameters class
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "patrol_path_params.h"
 #include "patrol_path_manager.h"
 #include "ai_space.h"
@@ -17,11 +17,7 @@ CPatrolPathParams::CPatrolPathParams(LPCSTR caPatrolPathToGo, const PatrolPathMa
     m_path_name = caPatrolPathToGo;
     m_path = ai().patrol_paths().safe_path(m_path_name, true);
 
-#ifdef CRASH_ON_INVALID_VERTEX_ID
-    ASSERT_FMT(m_path, "[%s]: there is no patrol path %s", __FUNCTION__, caPatrolPathToGo);
-#else
     THROW3(m_path, "There is no patrol path", caPatrolPathToGo);
-#endif
 
     m_tPatrolPathStart = tPatrolPathStart;
     m_tPatrolPathStop = tPatrolPathStop;

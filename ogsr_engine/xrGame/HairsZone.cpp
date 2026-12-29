@@ -1,7 +1,7 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "HairsZone.h"
-#include "hudmanager.h"
-#include "level.h"
+#include "HUDManager.h"
+#include "Level.h"
 #include "PhysicsShellHolder.h"
 #include "entity_alive.h"
 #include "PHMovementControl.h"
@@ -34,21 +34,6 @@ void CHairsZone::CheckForAwaking()
                 return;
             }
         }
-        /*
-                u32 cnt = pObject->ps_Size();
-                if(cnt>2){
-                    CObject::SavedPosition p0 = pObject->ps_Element(cnt-1);
-                    CObject::SavedPosition p1 = pObject->ps_Element(cnt-2);
-
-                    float dist	= p0.vPosition.distance_to(p1.vPosition);
-                    float tm	= (p0.dwTime-p1.dwTime)/1000.0f;
-                    float sp	= dist/tm;
-                    if(sp>m_min_speed_to_react){
-                        SwitchZoneState				(eZoneStateAwaking);
-                        return;
-                    }
-                }
-        */
     }
 }
 
@@ -69,15 +54,6 @@ void CHairsZone::Affect(SZoneObjectInfo* O)
 
     Fvector P;
     XFORM().transform_tiny(P, CFORM()->getSphere().P);
-
-#ifdef DEBUG
-    if (bDebug)
-    {
-        char l_pow[255];
-        sprintf_s(l_pow, "zone hit. %.1f", Power(pGameObject->Position().distance_to(P)));
-        Msg("%s %s", *pGameObject->cName(), l_pow);
-    }
-#endif
 
     Fvector hit_dir;
     hit_dir.set(::Random.randF(-.5f, .5f), ::Random.randF(.0f, 1.f), ::Random.randF(-.5f, .5f));

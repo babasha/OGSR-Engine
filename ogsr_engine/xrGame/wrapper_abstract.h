@@ -10,7 +10,7 @@
 
 class CScriptGameObject;
 
-template <typename _object_type, template <typename _base_object_type> class ancestor, typename _base_object_type = CScriptGameObject>
+template <typename _object_type, template <typename> class ancestor, typename _base_object_type = CScriptGameObject>
 class CWrapperAbstract : public ancestor<_base_object_type>
 {
 protected:
@@ -33,7 +33,7 @@ public:
 
 class CPropertyStorage;
 
-template <typename _object_type, template <typename _base_object_type> class ancestor, typename _base_object_type = CScriptGameObject>
+template <typename _object_type, template <typename> class ancestor, typename _base_object_type = CScriptGameObject>
 class CWrapperAbstract2 : public ancestor<_base_object_type>
 {
 protected:

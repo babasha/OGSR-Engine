@@ -2,9 +2,9 @@
 //
 //////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
-#include <dinput.h>
-#include "uieditbox.h"
+#include "StdAfx.h"
+#include "xr_platform_keys.h"
+#include "UIEditBox.h"
 #include "../HUDManager.h"
 #include "UIColorAnimatorWrapper.h"
 

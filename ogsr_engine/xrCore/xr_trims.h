@@ -10,7 +10,6 @@ XRCORE_API LPCSTR _GetItem(LPCSTR, int, xr_string& p, char separator = ',', LPCS
 
 XRCORE_API LPSTR _GetItems(LPCSTR, int, int, LPSTR, char separator = ',');
 
-XRCORE_API u32 _ParseItem(LPCSTR src, xr_token* token_list);
 XRCORE_API void _SequenceToList(SStringVec& lst, LPCSTR in, char separator = ',');
 
 XRCORE_API LPSTR _Trim(LPSTR str);

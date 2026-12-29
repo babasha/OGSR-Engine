@@ -6,23 +6,23 @@
 //	Description : Visibility and look for all the biting monsters
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "base_monster.h"
-#include "../../../actor.h"
+#include "../../../Actor.h"
 #include "../../../ActorEffector.h"
 #include "../ai_monster_effector.h"
-#include "../../../hudmanager.h"
+#include "../../../HUDManager.h"
 #include "clsid_game.h"
 #include "../../../../Include/xrRender/KinematicsAnimated.h"
 #include "../../../sound_player.h"
-#include "../../../level.h"
+#include "../../../Level.h"
 #include "../../../script_callback_ex.h"
 #include "../../../script_game_object.h"
 #include "../../../game_object_space.h"
 #include "../../../ai_monster_space.h"
 #include "../control_animation_base.h"
 #include "../../../UIGameCustom.h"
-#include "../../../UI/UIStatic.h"
+#include "../../../ui/UIStatic.h"
 #include "../../../ai_object_location.h"
 
 #include "../../../ActorEffector.h"
@@ -283,18 +283,6 @@ void CBaseMonster::HitSignal(float amount, Fvector& vLocalDir, CObject* who, s16
         EnemyMan.add_enemy(obj);
 }
 
-void CBaseMonster::SetAttackEffector()
-{
-    CActor* pA = smart_cast<CActor*>(Level().CurrentEntity());
-    if (pA)
-    {
-        Actor()->Cameras().AddCamEffector(xr_new<CMonsterEffectorHit>(db().m_attack_effector.ce_time, db().m_attack_effector.ce_amplitude, db().m_attack_effector.ce_period_number,
-                                                                      db().m_attack_effector.ce_power));
-        Actor()->Cameras().AddPPEffector(
-            xr_new<CMonsterEffector>(db().m_attack_effector.ppi, db().m_attack_effector.time, db().m_attack_effector.time_attack, db().m_attack_effector.time_release));
-    }
-}
-
 void CBaseMonster::Hit_Psy(CObject* object, float value)
 {
     NET_Packet P;
@@ -308,23 +296,6 @@ void CBaseMonster::Hit_Psy(CObject* object, float value)
     HS.p_in_bone_space = (Fvector().set(0.f, 0.f, 0.f)); //	P.w_vec3		(Fvector().set(0.f,0.f,0.f));
     HS.impulse = (0.f); //	P.w_float		(0.f);
     HS.hit_type = (ALife::eHitTypeTelepatic); //	P.w_u16			(u16(ALife::eHitTypeTelepatic));
-    HS.Write_Packet(P);
-    u_EventSend(P);
-}
-
-void CBaseMonster::Hit_Wound(CObject* object, float value, const Fvector& dir, float impulse)
-{
-    NET_Packet P;
-    SHit HS;
-    HS.GenHeader(GE_HIT, object->ID()); //	u_EventGen	(P,GE_HIT, object->ID());
-    HS.whoID = (ID()); //	P.w_u16		(ID());
-    HS.weaponID = (ID()); //	P.w_u16		(ID());
-    HS.dir = (dir); //	P.w_dir		(dir);
-    HS.power = (value); //	P.w_float	(value);
-    HS.boneID = (smart_cast<IKinematics*>(object->Visual())->LL_GetBoneRoot()); //	P.w_s16		(smart_cast<IKinematics*>(object->Visual())->LL_GetBoneRoot());
-    HS.p_in_bone_space = (Fvector().set(0.f, 0.f, 0.f)); //	P.w_vec3	(Fvector().set(0.f,0.f,0.f));
-    HS.impulse = (impulse); //	P.w_float	(impulse);
-    HS.hit_type = (ALife::eHitTypeWound); //	P.w_u16		(u16(ALife::eHitTypeWound));
     HS.Write_Packet(P);
     u_EventSend(P);
 }

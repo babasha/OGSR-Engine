@@ -1,25 +1,31 @@
-#include "stdafx.h"
+#include "StdAfx.h"
+#include "../xrCore/load_prof.h"   // per-spawn breakdown
+#include "npc_perf.h"
 #include "GameObject.h"
 #include "PhysicsShell.h"
 #include "ai_space.h"
 #include "CustomMonster.h"
-#include "physicobject.h"
+#include "PhysicObject.h"
 #include "HangingLamp.h"
 #include "PhysicsShell.h"
 #include "game_sv_single.h"
 #include "level_graph.h"
 #include "ph_shell_interface.h"
 #include "script_game_object.h"
-#include "xrserver_objects_alife.h"
+#include "xrServer_Objects_ALife.h"
 #include "xrServer_Objects_ALife_Items.h"
+#include "InventoryOwner.h"
+#include "Inventory.h"
+#include "inventory_item.h"
+#include "WeaponMagazined.h"
 #include "game_cl_base.h"
 #include "object_factory.h"
 #include "../Include/xrRender/Kinematics.h"
 #include "game_graph.h"
 #include "ai_debug.h"
-#include "..\xr_3da\igame_level.h"
-#include "level.h"
-#include "../xr_3da/NET_Server_Trash/net_utils.h"
+#include "../xr_3da/IGame_Level.h"
+#include "Level.h"
+#include "../xr_3da/NET_Server_Trash/NET_utils.h"
 #include "script_callback_ex.h"
 #include "MathUtils.h"
 #include "game_level_cross_table.h"
@@ -32,7 +38,10 @@
 #include "PHCommander.h"
 #include "PHScriptCall.h"
 #include "debug_renderer.h"
-//#include "PHDebug.h"
+// GE_NPC_ACTIVE_ITEM carries what a server-driven creature is doing with its
+// weapon: sv_npc.h names the bits, object_handler.h owns the answer.
+#include "object_handler.h"
+#include "sv_npc.h"
 
 CGameObject::CGameObject()
 {
@@ -109,11 +118,6 @@ void CGameObject::reload(LPCSTR section)
 
 void CGameObject::net_Destroy()
 {
-#ifdef DEBUG
-    if (psAI_Flags.test(aiDestroy))
-        Msg("Destroying client object [%d][%s][%x]", ID(), *cName(), this);
-#endif
-
     VERIFY(m_spawned);
     if (!m_spawned)
         Msg("!![%s] Already destroyed object detected: [%s]", __FUNCTION__, this->cName().c_str());
@@ -153,33 +157,6 @@ void CGameObject::OnEvent(NET_Packet& P, u16 type)
     switch (type)
     {
     case GE_HIT:{
-        /*
-                    u16				id,weapon_id;
-                    Fvector			dir;
-                    float			power, impulse;
-                    s16				element;
-                    Fvector			position_in_bone_space;
-                    u16				hit_type;
-                    float			ap = 0.0f;
-
-                    P.r_u16			(id);
-                    P.r_u16			(weapon_id);
-                    P.r_dir			(dir);
-                    P.r_float		(power);
-                    P.r_s16			(element);
-                    P.r_vec3		(position_in_bone_space);
-                    P.r_float		(impulse);
-                    P.r_u16			(hit_type);	//hit type
-                    if ((ALife::EHitType)hit_type == ALife::eHitTypeFireWound)
-                    {
-                        P.r_float	(ap);
-                    }
-
-                    CObject*	Hitter = Level().Objects.net_Find(id);
-                    CObject*	Weapon = Level().Objects.net_Find(weapon_id);
-
-                    SHit	HDS = SHit(power, dir, Hitter, element, position_in_bone_space, impulse, (ALife::EHitType)hit_type, ap);
-        */
         SHit HDS;
         HDS.PACKET_TYPE = type;
         HDS.Read_Packet_Cont(P);
@@ -189,6 +166,201 @@ void CGameObject::OnEvent(NET_Packet& P, u16 type)
         //-------------------------------------------------------
         SetHitInfo(Hitter, Weapon, HDS.bone(), HDS.p_in_bone_space, HDS.dir);
         Hit(&HDS);
+    }
+    break;
+    case GE_NPC_ACTIVE_ITEM: {
+        // What a server-driven creature is holding. See SVNpc::PublishHands for
+        // why this event has to exist at all.
+        u16 item_id = 0xffff;
+        P.r_u16(item_id);
+        // posture rides along with the weapon -- see the enum in sv_npc.h for
+        // why it is polled with it rather than given a channel of its own
+        u16 posture = 0;
+        u16 action_state = u16(-1);
+        if (P.r_elapsed() >= 2)
+            P.r_u16(posture);
+        if (P.r_elapsed() >= 2)
+            P.r_u16(action_state);
+
+        // The host's own copy decided this; only the copies that cannot know
+        // need telling. Applying it here too would fight the AI that set it.
+        //
+        // ⚠⚠The test is "does this process have a server", NOT Local().
+        // cl_Process_Spawn force-sets M_SPAWN_OBJECT_LOCAL on EVERY object a
+        // network client spawns (Level_network_spawn.cpp:42, "force object to
+        // be local for server client"), so Local() is true for everything over
+        // there -- including other people's NPCs. Gating on it threw away every
+        // announcement this channel sent, silently, on the one machine that
+        // needed them. Cost a full build-and-play cycle to find.
+        if (Level().Server)
+            break;
+
+        // Posture first: it applies to the puppet whether or not the weapon
+        // announcement resolves, and an unarmed creature still crouches.
+        extern void net_puppet_note_posture(u16 id, u16 posture, u16 action_state);
+        net_puppet_note_posture(u16(ID()), posture, action_state);
+
+        // ⭐...and whether the weapon is on his back, applied to the object
+        // itself rather than recorded in the animation track. Everything that
+        // asks -- the bones the weapon hangs off, the offset it hangs at, the
+        // torso cycle -- reads it through CObjectHandler, and they must all get
+        // the same answer in the same frame. A debounce on this one would show
+        // a rifle floating between a hand and a shoulder blade.
+        if (CObjectHandler* OH = smart_cast<CObjectHandler*>(this))
+        {
+            const bool strapped = (0 != (posture & npc_posture_strapped));
+            // Drawing or holstering right now: the same four states the host
+            // excludes, arriving in the action field this packet already had.
+            const u16 act = u16((posture >> npc_posture_action_shift) & npc_posture_action_mask);
+            const bool moving = (act == npc_action_strap) || (act == npc_action_unstrap);
+            // ⭐Logged at the RECEIVING end and only on change. The sending end
+            // proves nothing about a channel: the last two holes of this shape
+            // were both a server that sent faithfully into a client that threw
+            // the message away. On change, because the announcement repeats
+            // every five seconds and a per-message line would bury the log.
+            // ⭐Where the motion ENDS, not where the weapon is right now. A
+            // holster is an announcement that the rifle is going on the back;
+            // the copy can act on that as soon as its own animation is done
+            // instead of waiting for a host whose transition timer is twice as
+            // long -- which is what made the weapon teleport a second after the
+            // hands had already come forward.
+            const bool to_back = (act == npc_action_strap);
+            // ⚠Reported on a change of DESTINATION, not of strapped_state():
+            // that one is false throughout every transition, so gating on it
+            // printed "in hands (holstering)" in the same millisecond the bones
+            // log said STRAP BONES. Two receiving-end reports about one fact,
+            // contradicting each other.
+            const bool dest = moving ? to_back : strapped;
+            if (dest != OH->net_destination())
+                Msg("~ [strap] client: %u '%s' -> weapon %s%s", ID(), cName().c_str(), dest ? "ON THE BACK" : "in hands",
+                    moving ? (to_back ? " (holstering)" : " (drawing)") : "");
+            OH->set_net_strapped(strapped, moving, to_back);
+        }
+
+        CInventoryOwner* IO = smart_cast<CInventoryOwner*>(this);
+        if (!IO)
+            break;
+
+        if (0xffff == item_id)
+        {
+            IO->inventory().SetActiveSlot(NO_ACTIVE_SLOT);
+            break;
+        }
+
+        CInventoryItem* item = smart_cast<CInventoryItem*>(Level().Objects.net_Find(item_id));
+        // ⚠A miss is normal, not an error: the announcement can outrun the
+        // item's own spawn packet. The server re-announces on a timer, so this
+        // heals itself rather than needing a queue here.
+        if (!item || IO->inventory().ActiveItem() == item)
+            break;
+
+        // ⭐⭐Placed, then made active DIRECTLY -- not through Activate().
+        //
+        // Activate() only queues the switch (m_iNextActiveSlot) and lets
+        // CInventory::Update drive it through the show/hide animation state
+        // machine. On a copy nobody simulates that machine has no reason to
+        // ever finish, and the engine already knows it: CInventoryOwner::load
+        // restores a saved owner's weapon with SetActiveSlot + a deferred
+        // activate, for exactly the same reason. This is that path.
+        //
+        // ⚠And the ONLY thing that draws a creature's weapon is
+        // CInventoryOwner::renderable_Render, which renders inventory()
+        // .ActiveItem() and nothing else. No active slot, no weapon -- however
+        // correctly it sits in the inventory.
+        const bool put = IO->inventory().Slot(item, true);
+        IO->inventory().SetActiveSlot(item->GetSlot());
+
+        Msg("~ [hands] client: %u '%s' told to hold %u '%s' -- slot %u, put=%d, active=%u, parent=%u", ID(), cName().c_str(), item_id, item->object().cName().c_str(),
+            u32(item->GetSlot()), put ? 1 : 0, IO->inventory().ActiveItem() ? IO->inventory().ActiveItem()->object().ID() : 0xffff,
+            item->object().H_Parent() ? item->object().H_Parent()->ID() : 0xffff);
+    }
+    break;
+    case GE_REVIVE: {
+        float health_fraction = 1.f;
+        P.r_float(health_fraction);
+
+        // ⚠Deliberately NOT gated on Level().Server, unlike the two
+        // announcements above -- and measured 05-08-2026: the host's in-process
+        // client DOES receive this broadcast, right after SVRevive revived the
+        // host's copy directly. The double application is refused one level
+        // down, by CEntityAlive::OnServerRevive's own "already alive" check,
+        // which is the right place for it: that guard also protects a genuine
+        // duplicate arriving at a remote client.
+        Msg("~ [revive] client: %u '%s' revived at %.2f health", ID(), cName().c_str(), health_fraction);
+        OnServerRevive(health_fraction);
+    }
+    break;
+    case GE_NPC_VISUAL: {
+        // The server re-dressed this creature. See SVNpc::SetVisual, and
+        // sv_visual_armour.h for why a change of model is a change of armour.
+        shared_str visual;
+        P.r_stringZ(visual);
+
+        // ⚠Level().Server, never Local() -- the same trap GE_NPC_ACTIVE_ITEM
+        // documents above. The host already changed its own entity before it
+        // sent this, and applying it twice there would rebuild a skeleton the
+        // host's AI is standing on for no reason.
+        if (Level().Server)
+            break;
+
+        // ⭐Said out loud on the RECEIVING end. This is one line per operator
+        // action, and it is the only thing that separates "the client never got
+        // it" from "the client got it and still draws the old body" -- two
+        // different bugs that look identical from inside the world.
+        Msg("~ [visual] client: %u '%s' re-dressed as '%s'", ID(), cName().c_str(), visual.c_str());
+        OnServerVisualChange(visual);
+    }
+    break;
+    case GE_NPC_SHOT: {
+        // A server-driven creature fired. See SVNpc::PublishShot.
+        u16 weapon_id = 0xffff;
+        Fvector fire_pos, fire_dir;
+        P.r_u16(weapon_id);
+        P.r_vec3(fire_pos);
+        P.r_dir(fire_dir);
+
+        // ⚠Level().Server, never Local() -- see GE_NPC_ACTIVE_ITEM above for
+        // the full story. The host's own weapon already did all of this when
+        // it actually fired.
+        if (Level().Server)
+            break;
+
+        // The aiming pose is latched here rather than replicated separately: a
+        // creature that is shooting is, by definition, aiming, and that is one
+        // channel instead of two. Done before the weapon lookup so a shooter
+        // whose weapon has not spawned yet still raises its rifle.
+        extern void net_puppet_note_shot(u16 id);
+        net_puppet_note_shot(u16(ID()));
+
+        CInventoryOwner* IO = smart_cast<CInventoryOwner*>(this);
+        if (!IO)
+            break;
+
+        // The weapon by id, falling back to whatever is in hands: the
+        // announcement can outrun the item's spawn, and being one frame late
+        // with a muzzle flash is better than dropping it.
+        CWeaponMagazined* W = smart_cast<CWeaponMagazined*>(Level().Objects.net_Find(weapon_id));
+        if (!W)
+            W = smart_cast<CWeaponMagazined*>(IO->inventory().ActiveItem());
+        if (!W || W->H_Parent() != this)
+            break;
+
+        W->OnNetworkShot(fire_pos, fire_dir);
+
+        // Same shape as the server's counter, so the two logs can be compared
+        // as RATES rather than as "somebody fired at some point" -- a shot that
+        // crosses the wire and a firefight that reaches the screen are
+        // different claims and the old modulus could only support the first.
+        static u32 s_shots = 0;
+        static u32 s_next_report = 0;
+        ++s_shots;
+        if (s_shots == 1)
+            Msg("~ [shot] client: %u '%s' fired %s -- first shot drawn", ID(), cName().c_str(), W->cNameSect().c_str());
+        if (Device.dwTimeGlobal >= s_next_report)
+        {
+            s_next_report = Device.dwTimeGlobal + 5000;
+            Msg("~ [shot] client: %u drawn so far", s_shots);
+        }
     }
     break;
     case GE_DESTROY: {
@@ -209,8 +381,25 @@ void CGameObject::OnEvent(NET_Packet& P, u16 type)
 
 void VisualCallback(IKinematics* tpKinematics);
 
+// Spawn-burst profiling (Level_network_spawn.cpp): the model load hides in here,
+// and it is the one part of a spawn that touches the disk.
+namespace SpawnProf
+{
+extern u64 s_visual;
+extern u32 s_visuals;
+extern u64 s_upgrades, s_reload, s_reinit, s_inherited, s_binder, s_binderReload;
+struct scope
+{
+    u64& sink;
+    u64  t0;
+    scope(u64& s) : sink(s), t0(CPU::QPC()) {}
+    ~scope() { sink += CPU::QPC() - t0; }
+};
+}   // namespace SpawnProf
+
 BOOL CGameObject::net_Spawn(CSE_Abstract* DC)
 {
+    LoadProf::Scope _lpNetSpawn("gameobject.net_Spawn");
     VERIFY(!m_spawned);
     if (m_spawned)
         Msg("!![%s] Already spawned object detected: [%s]", __FUNCTION__, this->cName().c_str());
@@ -265,10 +454,20 @@ BOOL CGameObject::net_Spawn(CSE_Abstract* DC)
                 Msg("! [%s]: visual_name[%s] not found in %s, keep original %s instead", __FUNCTION__, saved_visual, cName().c_str(), config_visual.c_str());
             }
             else
+            {
+                SpawnProf::scope _p(SpawnProf::s_visual);
+                LoadProf::Scope _lp("visual");
+                ++SpawnProf::s_visuals;
                 cNameVisual_set(saved_visual);
+            }
         }
         else
+        {
+            SpawnProf::scope _p(SpawnProf::s_visual);
+            LoadProf::Scope _lp("visual");
+            ++SpawnProf::s_visuals;
             cNameVisual_set(saved_visual);
+        }
 
         if (visual->flags.test(CSE_Visual::flObstacle))
         {
@@ -280,12 +479,6 @@ BOOL CGameObject::net_Spawn(CSE_Abstract* DC)
     // XForm
     XFORM().setXYZ(E->o_Angle);
     Position().set(E->o_Position);
-#ifdef DEBUG
-    if (ph_dbg_draw_mask1.test(ph_m1_DbgTrackObject) && _stricmp(PH_DBG_ObjectTrack(), *cName()) == 0)
-    {
-        Msg("CGameObject::net_Spawn obj %s Position set from CSE_Abstract %f,%f,%f", PH_DBG_ObjectTrack(), Position().x, Position().y, Position().z);
-    }
-#endif
     VERIFY(_valid(renderable.xform));
     VERIFY(!fis_zero(DET(renderable.xform)));
     CSE_ALifeObject* O = smart_cast<CSE_ALifeObject*>(E);
@@ -317,19 +510,17 @@ BOOL CGameObject::net_Spawn(CSE_Abstract* DC)
     if (pSettings->line_exist(cNameSect(), "use_ai_locations"))
         SetUseAI_Locations(!!pSettings->r_bool(cNameSect(), "use_ai_locations"));
 
-    load_upgrades(DC);
+    { SpawnProf::scope _p(SpawnProf::s_upgrades); LoadProf::Scope _lp("upgrades"); load_upgrades(DC); }
 
-    reload(*cNameSect());
-    CScriptBinder::reload(*cNameSect());
+    { SpawnProf::scope _p(SpawnProf::s_reload);       LoadProf::Scope _lp("reload");        reload(*cNameSect()); }
+    { SpawnProf::scope _p(SpawnProf::s_binderReload); LoadProf::Scope _lp("script.reload"); CScriptBinder::reload(*cNameSect()); }
 
-    reinit();
-    CScriptBinder::reinit();
-#ifdef DEBUG
-    if (ph_dbg_draw_mask1.test(ph_m1_DbgTrackObject) && _stricmp(PH_DBG_ObjectTrack(), *cName()) == 0)
     {
-        Msg("CGameObject::net_Spawn obj %s After Script Binder reinit %f,%f,%f", PH_DBG_ObjectTrack(), Position().x, Position().y, Position().z);
+        SpawnProf::scope _p(SpawnProf::s_reinit);
+        LoadProf::Scope _lp("reinit");
+        reinit();
+        CScriptBinder::reinit();
     }
-#endif
     // load custom user data from server
     if (!E->client_data.empty())
     {
@@ -352,11 +543,14 @@ BOOL CGameObject::net_Spawn(CSE_Abstract* DC)
             // but I propose do not touch this, or touch and then
             // test the whole spawn sequence
             Parent = this;
-            inherited::net_Spawn(DC);
+            { SpawnProf::scope _p(SpawnProf::s_inherited); inherited::net_Spawn(DC); }
             Parent = 0;
         }
         else
+        {
+            SpawnProf::scope _p(SpawnProf::s_inherited);
             inherited::net_Spawn(DC);
+        }
     }
     else
     {
@@ -390,29 +584,16 @@ BOOL CGameObject::net_Spawn(CSE_Abstract* DC)
                 Position().y = EPS_L + ai().level_graph().vertex_plane_y(*ai_location().level_vertex(), Position().x, Position().z);
         }
 
-        inherited::net_Spawn(DC);
+        { SpawnProf::scope _p(SpawnProf::s_inherited); inherited::net_Spawn(DC); }
     }
 
     m_bObjectRemoved = false;
 
-    spawn_supplies();
-#ifdef DEBUG
-    if (ph_dbg_draw_mask1.test(ph_m1_DbgTrackObject) && _stricmp(PH_DBG_ObjectTrack(), *cName()) == 0)
     {
-        Msg("CGameObject::net_Spawn obj %s Before CScriptBinder::net_Spawn %f,%f,%f", PH_DBG_ObjectTrack(), Position().x, Position().y, Position().z);
+        LoadProf::Scope _lp("supplies");
+        spawn_supplies();
     }
-    BOOL ret = CScriptBinder::net_Spawn(DC);
-#else
-    return (CScriptBinder::net_Spawn(DC));
-#endif
-
-#ifdef DEBUG
-    if (ph_dbg_draw_mask1.test(ph_m1_DbgTrackObject) && _stricmp(PH_DBG_ObjectTrack(), *cName()) == 0)
-    {
-        Msg("CGameObject::net_Spawn obj %s Before CScriptBinder::net_Spawn %f,%f,%f", PH_DBG_ObjectTrack(), Position().x, Position().y, Position().z);
-    }
-    return ret;
-#endif
+    { SpawnProf::scope _p(SpawnProf::s_binder); LoadProf::Scope _lp("script.net_spawn"); return CScriptBinder::net_Spawn(DC); }
 }
 
 void CGameObject::net_Save(NET_Packet& net_packet)
@@ -422,24 +603,8 @@ void CGameObject::net_Save(NET_Packet& net_packet)
     save(net_packet);
 
     // Script Binder Save ---------------------------------------
-#ifdef DEBUG
-    if (psAI_Flags.test(aiSerialize))
-    {
-        Msg(">> **** Save script object [%s] *****", *cName());
-        Msg(">> Before save :: packet position = [%u]", net_packet.w_tell());
-    }
-
-#endif
 
     CScriptBinder::save(net_packet);
-
-#ifdef DEBUG
-
-    if (psAI_Flags.test(aiSerialize))
-    {
-        Msg(">> After save :: packet position = [%u]", net_packet.w_tell());
-    }
-#endif
 
     // ----------------------------------------------------------
 
@@ -451,32 +616,10 @@ void CGameObject::net_Load(IReader& ireader)
     load(ireader);
 
     // Script Binder Load ---------------------------------------
-#ifdef DEBUG
-    if (psAI_Flags.test(aiSerialize))
-    {
-        Msg(">> **** Load script object [%s] *****", *cName());
-        Msg(">> Before load :: reader position = [%i]", ireader.tell());
-    }
-
-#endif
 
     CScriptBinder::load(ireader);
 
-#ifdef DEBUG
-
-    if (psAI_Flags.test(aiSerialize))
-    {
-        Msg(">> After load :: reader position = [%i]", ireader.tell());
-    }
-#endif
     // ----------------------------------------------------------
-#ifdef DEBUG
-    if (ph_dbg_draw_mask1.test(ph_m1_DbgTrackObject) && _stricmp(PH_DBG_ObjectTrack(), *cName()) == 0)
-    {
-        Msg("CGameObject::net_Load obj %s (loaded) %f,%f,%f", PH_DBG_ObjectTrack(), Position().x, Position().y, Position().z);
-    }
-
-#endif
 }
 
 void CGameObject::save(NET_Packet& output_packet) {}
@@ -605,9 +748,6 @@ void CGameObject::validate_ai_locations(bool decrement_reference)
     center.z = Position().z;
     u32 l_dwNewLevelVertexID = ai().level_graph().vertex_id(ai_location().level_vertex_id(), center);
 
-#ifdef DEBUG
-//	Msg								("%6d Searching for node for object %s (%.5f seconds)",Device.dwTimeGlobal,*cName(),timer.GetElapsed_sec());
-#endif
     VERIFY(ai().level_graph().valid_vertex_id(l_dwNewLevelVertexID));
 
     if (decrement_reference && (ai_location().level_vertex_id() == l_dwNewLevelVertexID))
@@ -682,12 +822,6 @@ void CGameObject::renderable_Render(u32 context_id, IRenderable* root)
     Visual()->getVisData().hom_frame = Device.dwFrame;
 }
 
-/*
-float CGameObject::renderable_Ambient	()
-{
-    return (ai().get_level_graph() && ai().level_graph().valid_vertex_id(level_vertex_id()) ? float(level_vertex()->light()/15.f) : 1.f);
-}
-*/
 
 CObject::SavedPosition CGameObject::ps_Element(u32 ID) const
 {
@@ -706,7 +840,7 @@ void CGameObject::u_EventGen(NET_Packet& P, u32 type, u32 dest)
 
 void CGameObject::u_EventSend(NET_Packet& P, u32 dwFlags) { Level().Send(P, dwFlags); }
 
-#include "bolt.h"
+#include "Bolt.h"
 void CGameObject::OnH_B_Chield()
 {
     inherited::OnH_B_Chield();
@@ -724,21 +858,6 @@ void CGameObject::OnH_B_Independent(bool just_before_destroy)
     if (ai().get_level_graph() && ai().level_graph().valid_vertex_id(parent->ai_location().level_vertex_id()))
         validate_ai_locations(false);
 }
-
-#ifdef DEBUG
-
-void CGameObject::OnRender()
-{
-    if (bDebug && Visual())
-    {
-        Fvector bc, bd;
-        Visual()->vis.box.get_CD(bc, bd);
-        Fmatrix M = XFORM();
-        M.c.add(bc);
-        Level().debug_renderer().draw_obb(M, bd, color_rgba(0, 0, 255, 255));
-    }
-}
-#endif
 
 BOOL CGameObject::UsedAI_Locations() { return (m_server_flags.test(CSE_ALifeObject::flUsedAI_Locations)); }
 
@@ -817,6 +936,7 @@ void CGameObject::shedule_Update(u32 dt)
 {
     ZoneScoped;
 
+    NpcPerf::Scope _z_skel(NpcPerf::G_SKELETON);
     CCF_Skeleton* skeleton = smart_cast<CCF_Skeleton*>(CFORM());
     if (skeleton && skeleton->NeedInitialCalculate())
     {
@@ -831,9 +951,24 @@ void CGameObject::shedule_Update(u32 dt)
 
     // Msg("-SUB-:[%x][%s] CGameObject::shedule_Update",smart_cast<void*>(this),cName().c_str());
 
+    _z_skel.stop();
+
     inherited::shedule_Update(dt);
-    FeelTouchAddonsUpdate();
-    CScriptBinder::shedule_Update(dt);
+    { NPC_ZONE(G_FEELADDONS); FeelTouchAddonsUpdate(); }
+
+    // ⭐Биндер RT-объекта (актёра) обновляется по периоду, а не каждый кадр:
+    // обоснование и замер -- у CScriptBinder::binder_rt_gate(). У объектов
+    // обычной очереди планировщик уже держит интервал, поэтому гейт им не нужен.
+    {
+        NPC_ZONE(G_BINDER);
+        const u64 _bt0 = NpcPerf::enabled ? CPU::QPC() : 0;
+        if (!shedule.b_RT)
+            CScriptBinder::shedule_Update(dt);
+        else if (u32 binder_dt = dt; CScriptBinder::binder_rt_gate(binder_dt))
+            CScriptBinder::shedule_Update(binder_dt);
+        if (NpcPerf::enabled)
+            NpcPerf::add_binder(typeid(*this).name(), 1000.0 * double(CPU::QPC() - _bt0) / double(CPU::QPCFreq()));
+    }
 }
 
 BOOL CGameObject::net_SaveRelevant() { return (CScriptBinder::net_SaveRelevant()); }
@@ -935,6 +1070,27 @@ void CGameObject::OnChangeVisual()
         destroy_anim_mov_ctrl();
     }
 }
+void CGameObject::OnServerVisualChange(shared_str visual)
+{
+    if (!visual.size() || cNameVisual() == visual)
+        return;
+
+    // ⚠The model has to EXIST on this machine. A client whose install is
+    // missing it would otherwise lose the object entirely -- cNameVisual_set
+    // leaves renderable.visual null and everything downstream reads that as
+    // "destroyed" -- and one missing file would delete an NPC from one player's
+    // world while everyone else keeps fighting it.
+    string_path fname;
+    strconcat(sizeof(fname), fname, visual.c_str(), ".ogf");
+    if (!FS.exist("$game_meshes$", fname) && !FS.exist("$level$", fname))
+    {
+        Msg("! [visual] %s (id %u): server asked for model '%s', which this install does not have -- keeping the old one", cName().c_str(), ID(), visual.c_str());
+        return;
+    }
+
+    cNameVisual_set(visual);
+}
+
 bool CGameObject::shedule_Needed()
 {
     return (!getDestroy());
@@ -954,7 +1110,7 @@ void CGameObject::create_anim_mov_ctrl(CBlend* b)
 void CGameObject::destroy_anim_mov_ctrl() { xr_delete(m_anim_mov_ctrl); }
 
 ///////////////////Перенесено из ai_object_location_impl.h////////////////////////
-IC void CAI_ObjectLocation::init()
+void CAI_ObjectLocation::init()
 {
     if (ai().get_level_graph())
         ai().level_graph().set_invalid_vertex(m_level_vertex_id);
@@ -1097,6 +1253,8 @@ void CGameObject::FeelTouchAddonsUpdate()
 
 void CGameObject::FeelTouchAddonsRelcase(CObject* O)
 {
+    if (feel_touch_addons.empty())   // nearly every object: skip before asking the level (see CScriptBinder::net_Relcase)
+        return;
     if (Level().is_removing_objects())
         return;
     for (auto& ft : feel_touch_addons)

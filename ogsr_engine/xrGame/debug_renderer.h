@@ -13,8 +13,8 @@
 //-- static debug items for actions like missiles throw, shots, etc., that don't need per-frame update
 struct CStaticDebugItem
 {
-    u32 mColor{D3DCOLOR_XRGB(255, 0, 0)}; // red
-    u32 mTextColor{D3DCOLOR_XRGB(255, 255, 255)}; // white
+    u32 mColor{color_xrgb(255, 0, 0)}; // red
+    u32 mTextColor{color_xrgb(255, 255, 255)}; // white
     shared_str mText{};
     float mNameDist{5.f};
     u32 mDrawMask{0xFFFFFFFF};
@@ -26,7 +26,7 @@ struct CStaticDebugLine : CStaticDebugItem
     Fvector mStartPos{};
     Fvector mEndPos{};
     shared_str mTextEnd{};
-    u32 mTextEndColor{D3DCOLOR_XRGB(255, 255, 255)}; // white
+    u32 mTextEndColor{color_xrgb(255, 255, 255)}; // white
 };
 
 struct CStaticDebugBox : CStaticDebugItem
@@ -76,11 +76,11 @@ public:
     void SetStaticDrawFlagDefault() { m_StaticDrawFlag = 0xFFFFFFFF; }
 
     void add_static_line(CStaticDebugLine& line);
-    void add_static_line(const Fvector& pos_start, const Fvector& pos_end, u32 color = D3DCOLOR_XRGB(255, 0, 0));
+    void add_static_line(const Fvector& pos_start, const Fvector& pos_end, u32 color = color_xrgb(255, 0, 0));
     void add_static_box(CStaticDebugBox& box);
-    void add_static_box(const Fmatrix& xform, const Fvector& half_size, u32 color = D3DCOLOR_XRGB(255, 0, 0), shared_str text = "");
+    void add_static_box(const Fmatrix& xform, const Fvector& half_size, u32 color = color_xrgb(255, 0, 0), shared_str text = "");
     void add_static_sphere(CStaticDebugSphere& sphere);
-    void add_static_sphere(const Fmatrix& xform, u32 color = D3DCOLOR_XRGB(255, 0, 0), shared_str text = "");
+    void add_static_sphere(const Fmatrix& xform, u32 color = color_xrgb(255, 0, 0), shared_str text = "");
     
     //-- render static items
     void OnRenderStaticItems();

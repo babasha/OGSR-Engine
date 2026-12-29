@@ -23,3 +23,4 @@ struct SAllDDWParams
 };
 
 extern SAllDDWParams worldDisablingParams;
+extern float g_ph_disable_k; // ph_disable_k: multiplier of the per-step sleep thresholds (DisablingParams.cpp)

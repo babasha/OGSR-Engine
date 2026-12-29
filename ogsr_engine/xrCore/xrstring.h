@@ -26,8 +26,6 @@ public:
 
     str_value* dock(pcstr value) const;
     void clean() const;
-    void dump() const;
-    void verify() const;
 
     [[nodiscard]] size_t stat_economy() const;
 

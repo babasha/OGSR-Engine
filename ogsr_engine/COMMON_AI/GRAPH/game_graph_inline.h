@@ -75,11 +75,7 @@ IC bool CGameGraph::accessible(const u32& vertex_id) const
 
 IC void CGameGraph::accessible(const u32& vertex_id, bool value) const
 {
-#ifdef CRASH_ON_INVALID_VERTEX_ID
-    ASSERT_FMT(valid_vertex_id(vertex_id), "invalid vertex_id %u", vertex_id);
-#else
     VERIFY(valid_vertex_id(vertex_id));
-#endif
     m_enabled[vertex_id] = value;
 }
 
@@ -96,15 +92,10 @@ IC const float& CGameGraph::edge_weight(const_iterator i) const { return (i->dis
 
 IC const CGameGraph::CVertex* CGameGraph::vertex(const u32& vertex_id) const
 {
-#ifdef CRASH_ON_INVALID_VERTEX_ID
-    ASSERT_FMT(valid_vertex_id(vertex_id), "invalid vertex_id %u", vertex_id);
-    return (m_nodes + vertex_id);
-#else
 #if _M_X64
     return (valid_vertex_id(vertex_id)) ? (m_nodes + vertex_id) : (m_nodes + header().vertex_count() - 1);
 #else
     return (m_nodes + vertex_id);
-#endif
 #endif
 }
 
@@ -149,13 +140,8 @@ IC const GameGraph::SLevel& GameGraph::CHeader::level(LPCSTR level_name) const
         if (!xr_strcmp((*I).second.name(), level_name))
             return ((*I).second);
 
-#ifdef DEBUG
-    Msg("! There is no specified level %s in the game graph!", level_name);
-    return (levels().begin()->second);
-#else
     R_ASSERT3(false, "There is no specified level in the game graph!", level_name);
     NODEFAULT;
-#endif
 }
 
 IC const GameGraph::SLevel* GameGraph::CHeader::level(LPCSTR level_name, bool) const

@@ -119,12 +119,6 @@ namespace luabind
 	template<class T, typename... Xs>
 	struct class_;
 
-/*    template <typename... Ts>
-    detail::null_type* get_const_holder(Ts&&...)
-    {
-        static_assert(imdexlib::false_v<Ts...>, "this function will only be invoked if the user hasn't defined a correct overload");
-        return nullptr;
-    }*/
     // TODO: this function will only be invoked if the user hasn't defined a correct overload
     // maybe we should have a static assert in here?
     inline detail::null_type* get_const_holder(...)
@@ -1011,6 +1005,22 @@ namespace luabind
 			add_setter(name, std::bind(detail::auto_set<T, D>(), _1, _2, member_ptr));
 #endif
             return std::move(*this);
+		}
+
+		// A data member inherited from a base class: `&Derived::m` has type `D Base::*`, which the
+		// overloads above cannot deduce as `D T::*` (MSVC accepted it anyway). The pointer converts
+		// implicitly to `D T::*`; for Base == T the overloads above are more specialized and win.
+		template<typename D, typename B>
+			requires (!std::is_same_v<B, T> && std::is_base_of_v<B, T>)
+		class_&& def_readonly(const char* name, D B::*member_ptr) &&
+		{
+			return std::move(*this).def_readonly(name, static_cast<D T::*>(member_ptr));
+		}
+		template<typename D, typename B>
+			requires (!std::is_same_v<B, T> && std::is_base_of_v<B, T>)
+		class_&& def_readwrite(const char* name, D B::*member_ptr) &&
+		{
+			return std::move(*this).def_readwrite(name, static_cast<D T::*>(member_ptr));
 		}
 
 		template<typename D, typename... GetPolicies>

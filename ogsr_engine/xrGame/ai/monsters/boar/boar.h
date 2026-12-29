@@ -1,6 +1,6 @@
 #pragma once
 
-#include "../BaseMonster/base_monster.h"
+#include "../basemonster/base_monster.h"
 #include "../controlled_entity.h"
 #include "script_export_space.h"
 
@@ -19,7 +19,6 @@ public:
 
     virtual void UpdateCL();
 
-    IC virtual bool CanExecRotationJump() { return true; }
     virtual void CheckSpecParams(u32 spec_params) override{};
 
     // look at enemy

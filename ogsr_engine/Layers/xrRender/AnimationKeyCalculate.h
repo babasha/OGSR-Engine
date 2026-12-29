@@ -25,36 +25,12 @@ IC bool operator<(const ConsistantKey& A, const ConsistantKey& B) // note: inver
 {
     return A.w > B.w;
 }
-/*
-IC void MakeKeysConsistant(ConsistantKey *keys, int count)
-{
-    // sort in decreasing order
-    std::sort(keys,keys+count);
-
-    // recalc
-    for (int i=0; i<count-1; i++) {
-        Fquaternion Q1,Q2;
-        Q1.add(keys[i].K->Q,keys[i+1].K->Q);
-        Q2.sub(keys[i].K->Q,keys[i+1].K->Q);
-        if (Q1.magnitude()<Q2.magnitude())	keys[i+1].K->Q.inverse_with_w();
-    }
-}
-*/
 IC void MakeKeysSelected(ConsistantKey* keys, int count)
 {
     // sort in decreasing order
     std::sort(keys, keys + count);
 }
 
-/*
-ICF float smooth(float x)
-{
-    float x0	= x*2.f-1.f;
-    float s 	= (x0<0.f)?-1.f:1.f;
-
-    return ((s*pow(_abs(x0),1.f/1.5f))+1.f)/2.f;
-}
-*/
 IC void QR2Quat(const CKeyQR& K, Fquaternion& Q)
 {
     Q.x = float(K.x) * KEY_QuantI;
@@ -122,55 +98,7 @@ IC void Dequantize(CKey& K, const CBlend& BD, const CMotion& M)
             QT8_2T(*K1t, M, T1);
             QT8_2T(*K2t, M, T2);
         }
-        /*
-        T1.x		= float(K1t->x)*M._sizeT.x+M._initT.x;
-        T1.y		= float(K1t->y)*M._sizeT.y+M._initT.y;
-        T1.z		= float(K1t->z)*M._sizeT.z+M._initT.z;
-
-        T2.x		= float(K2t->x)*M._sizeT.x+M._initT.x;
-        T2.y		= float(K2t->y)*M._sizeT.y+M._initT.y;
-        T2.z		= float(K2t->z)*M._sizeT.z+M._initT.z;
-        */
         D->T.lerp(T1, T2, delta);
-        /*
-        if ((_abs(D->T.y)>10000) || (_abs(D->T.x)>10000) || (_abs(D->T.z)>10000))
-        {
-        Log("xxx");
-        Log("Blend--------");
-        Log("blendAmount", B->blendAmount);
-        Log("timeCurrent", B->timeCurrent);
-        Log("timeTotal", B->timeTotal);
-        Log("bone_or_part", B->bone_or_part);
-
-        Log("blendAccrue", B->blendAccrue);
-        Log("blendFalloff", B->blendFalloff);
-        Log("blendPower", B->blendPower);
-        Log("speed", B->speed);
-        Log("playing", B->playing);
-        Log("stop_at_end", B->stop_at_end);
-        Log("motionID", (u32)B->motionID.idx);
-        Log("blend", B->blend);
-
-        Log("dwFrame", B->dwFrame);
-        Log("Device.dwFrame", Device.dwFrame);
-        Log("Blend-------end");
-
-        Log("Bone",LL_BoneName_dbg(SelfID));
-        Log("parent",*parent);
-        Msg("K1t %d,%d,%d",K1t->x,K1t->y,K1t->z);
-        Msg("K2t %d,%d,%d",K2t->x,K2t->y,K2t->z);
-
-        Log("count",count);
-        Log("time",time);
-        Log("frame",frame);
-        Log("T1",T1);
-        Log("T2",T2);
-        Log("delta",delta);
-        Log("Dt",D->T);
-        VERIFY(0);
-
-        }
-        */
     } // if (M.test_flag(flTKeyPresent))
     else
     {
@@ -189,16 +117,6 @@ IC void MixInterlerp(CKey& Result, const CKey* R, const CBlend* const BA[MAX_BLE
         break;
     case 1:
         Result = R[0];
-        /*
-        if(Result.T.y>10000){
-        Log("1");
-        Log("BLEND_INST",BLEND_INST.Blend.size());
-        Log("Bone",LL_BoneName_dbg(SelfID));
-        Msg("Result.Q %f,%f,%f,%f",Result.Q.x,Result.Q.y,Result.Q.z,Result.Q.w);
-        Log("Result.T",Result.T);
-        VERIFY(0);
-        }
-        */
         break;
     case 2: {
         float w0 = BA[0]->blendAmount;
@@ -209,23 +127,7 @@ IC void MixInterlerp(CKey& Result, const CKey* R, const CBlend* const BA[MAX_BLE
             w = 0;
         else
             w = w1 / ws;
-#ifdef DEBUG
-            //.					if (fis_zero(w0+w1) || (!_valid(w))){
-            //.						Debug.fatal		(DEBUG_INFO,"TO ALEXMX VERY IMPORTANT: (TOTAL: %f) w: %f, w0: %f, w1: %f, ws:%f, BIS:
-            //%d",w0+w1,w,w0,w1,ws,BLEND_INST.Blend.size()); .					}
-#endif
         KEY_Interp(Result, R[0], R[1], clampr(w, 0.f, 1.f));
-        /*
-        if(Result.T.y>10000){
-        Log("2");
-        Log("BLEND_INST",BLEND_INST.Blend.size());
-        Log("Bone",LL_BoneName_dbg(SelfID));
-        Msg("Result.Q %f,%f,%f,%f",Result.Q.x,Result.Q.y,Result.Q.z,Result.Q.w);
-        Log("Result.T",Result.T);
-        Log("parent",*parent);
-        VERIFY(0);
-        }
-        */
     }
     break;
     default: {
@@ -249,12 +151,6 @@ IC void MixInterlerp(CKey& Result, const CKey* R, const CBlend* const BA[MAX_BLE
                 d = S[cnt].w / total;
 
             clamp(d, 0.f, 1.f);
-
-#ifdef DEBUG
-            //.						if ((total==0) || (!_valid(S[cnt].w/total))){
-            //.							Debug.fatal		(DEBUG_INFO,"TO ALEXMX VERY IMPORTANT: (TOTAL: %f) w: %f, total: %f, count: %d, real count:
-            //%d",total,S[cnt].w,total,count,BLEND_INST.Blend.size()); .						}
-#endif
 
             KEY_Interp(Result, tmp, *S[cnt].K, d);
             tmp = Result;

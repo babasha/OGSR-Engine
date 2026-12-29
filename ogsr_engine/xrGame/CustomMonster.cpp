@@ -2,21 +2,24 @@
 //
 //////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
+#include "../xrCore/load_prof.h"   // per-spawn breakdown
 #include "ai_debug.h"
 #include "CustomMonster.h"
-#include "hudmanager.h"
+#include "sv_npc.h" // SVNpc::WatchPos -- position-ownership diagnostic
+#include "sv_npc_fight.h" // SVFight::WatchTick -- why it is not shooting
+#include "HUDManager.h"
 #include "ai_space.h"
-#include "ai/monsters/BaseMonster/base_monster.h"
-#include "xrserver_objects_alife_monsters.h"
-#include "xrserver.h"
+#include "ai/monsters/basemonster/base_monster.h"
+#include "xrServer_Objects_ALife_Monsters.h"
+#include "xrServer.h"
 #include "seniority_hierarchy_holder.h"
 #include "team_hierarchy_holder.h"
 #include "squad_hierarchy_holder.h"
 #include "group_hierarchy_holder.h"
-#include "customzone.h"
+#include "CustomZone.h"
 #include "clsid_game.h"
-#include "..\Include/xrRender/KinematicsAnimated.h"
+#include "../Include/xrRender/KinematicsAnimated.h"
 #include "detail_path_manager.h"
 #include "memory_manager.h"
 #include "visual_memory_manager.h"
@@ -28,34 +31,31 @@
 #include "level_graph.h"
 #include "game_graph.h"
 #include "movement_manager.h"
-#include "entitycondition.h"
+#include "EntityCondition.h"
 #include "sound_player.h"
-#include "level.h"
-#include "level_debug.h"
+#include "Level.h"
+#include "sv_motion_audit.h"
 #include "material_manager.h"
 #include "sound_user_data_visitor.h"
 #include "mt_config.h"
 #include "PHMovementControl.h"
 
 #include "date_time.h"
-#include "characterphysicssupport.h"
+#include "InventoryOwner.h" // the intent block reports what is in the hands
+#include "Inventory.h"
+#include "HudItem.h" // ...by its animation slot, which lives on CHudItem
+#include "ai/stalker/ai_stalker.h" // the backward-speed trace names the AI's own state
+#include "stalker_movement_manager.h"
+#include "CharacterPhysicsSupport.h"
 #include "ai/monsters/snork/snork.h"
 #include "ai/monsters/burer/burer.h"
 #include "GamePersistent.h"
-#include "actor.h"
+#include "Actor.h"
 #include "alife_simulator.h"
 #include "alife_object_registry.h"
 #include "client_spawn_manager.h"
 
-#ifdef DEBUG
-#include "debug_renderer.h"
-#endif
-
 extern int g_AI_inactive_time;
-
-#ifndef MASTER_GOLD
-Flags32 psAI_Flags = {0};
-#endif // MASTER_GOLD
 
 void CCustomMonster::SAnimState::Create(IKinematicsAnimated* K, LPCSTR base)
 {
@@ -65,15 +65,6 @@ void CCustomMonster::SAnimState::Create(IKinematicsAnimated* K, LPCSTR base)
     ls = K->ID_Cycle_Safe(strconcat(sizeof(buf), buf, base, "_ls"));
     rs = K->ID_Cycle_Safe(strconcat(sizeof(buf), buf, base, "_rs"));
 }
-
-// void __stdcall CCustomMonster::TorsoSpinCallback(CBoneInstance* B)
-//{
-//	CCustomMonster*		M = static_cast<CCustomMonster*> (B->callback_param());
-//
-//	Fmatrix					spin;
-//	spin.setXYZ				(0, M->NET_Last.o_torso.pitch, 0);
-//	B->mTransform.mulB_43	(spin);
-// }
 
 //////////////////////////////////////////////////////////////////////
 // Construction/Destruction
@@ -103,10 +94,6 @@ CCustomMonster::~CCustomMonster()
     if (g_pGameLevel)
         g_pGameLevel->SoundEvent_OnDestDestroy(this);
 
-#ifdef DEBUG
-    Msg("dumping client spawn manager stuff for object with id %d", ID());
-    Level().client_spawn_manager().dump(ID());
-#endif // DEBUG
 	if ( g_pGameLevel )
 	  Level().client_spawn_manager().clear(ID());
 }
@@ -125,42 +112,7 @@ void CCustomMonster::Load(LPCSTR section)
     character_physics_support()->movement()->Load(section);
     // Fbox	bb;
 
-    //// m_PhysicMovementControl: BOX
-    // Fvector	vBOX0_center= pSettings->r_fvector3	(section,"ph_box0_center"	);
-    // Fvector	vBOX0_size	= pSettings->r_fvector3	(section,"ph_box0_size"		);
-    // bb.set	(vBOX0_center,vBOX0_center); bb.grow(vBOX0_size);
-    // m_PhysicMovementControl->SetBox		(0,bb);
-
-    //// m_PhysicMovementControl: BOX
-    // Fvector	vBOX1_center= pSettings->r_fvector3	(section,"ph_box1_center"	);
-    // Fvector	vBOX1_size	= pSettings->r_fvector3	(section,"ph_box1_size"		);
-    // bb.set	(vBOX1_center,vBOX1_center); bb.grow(vBOX1_size);
-    // m_PhysicMovementControl->SetBox		(1,bb);
-
-    //// m_PhysicMovementControl: Foots
-    // Fvector	vFOOT_center= pSettings->r_fvector3	(section,"ph_foot_center"	);
-    // Fvector	vFOOT_size	= pSettings->r_fvector3	(section,"ph_foot_size"		);
-    // bb.set	(vFOOT_center,vFOOT_center); bb.grow(vFOOT_size);
-    // m_PhysicMovementControl->SetFoots	(vFOOT_center,vFOOT_size);
-
-    //// m_PhysicMovementControl: Crash speed and mass
-    // float	cs_min		= pSettings->r_float	(section,"ph_crash_speed_min"	);
-    // float	cs_max		= pSettings->r_float	(section,"ph_crash_speed_max"	);
-    // float	mass		= pSettings->r_float	(section,"ph_mass"				);
-    // m_PhysicMovementControl->SetCrashSpeeds	(cs_min,cs_max);
-    // m_PhysicMovementControl->SetMass		(mass);
-
     // m_PhysicMovementControl: Frictions
-    /*
-    float af, gf, wf;
-    af					= pSettings->r_float	(section,"ph_friction_air"	);
-    gf					= pSettings->r_float	(section,"ph_friction_ground");
-    wf					= pSettings->r_float	(section,"ph_friction_wall"	);
-    m_PhysicMovementControl->SetFriction	(af,wf,gf);
-
-    // BOX activate
-    m_PhysicMovementControl->ActivateBox	(0);
-    */
     ////////
 
     Position().y += EPS_L;
@@ -244,6 +196,311 @@ void CCustomMonster::mk_orientation(Fvector& dir, Fmatrix& mR)
     }
 }
 
+// ⭐⭐⭐What the SERVER puts on the wire for a creature it owns.
+//
+// ⚠Lives in one function called from BOTH net_Export implementations, because
+// CAI_Stalker::net_Export is a verbatim copy of CCustomMonster::net_Export
+// that does not call inherited -- so a rule written in one of them is dead
+// code for stalkers, which is every NPC this project cares about. Measured
+// 29-07-2026: a fix applied to the base class alone changed nothing at all.
+//
+// ⚠And the rule itself, which cost two sessions to find. The wire carried
+// NET.back(): the last entry the creature's BRAIN pushed onto its queue. That
+// queue gains entries on the AI's schedule -- roughly 10 Hz, and the interval
+// STRETCHES with how many creatures are being scheduled. So:
+//
+//     ordered to walk    client saw dt = 50 ms   (and even that was a guess:
+//                                                 the stamp had not moved, so
+//                                                 the receiver assumed 50)
+//     fighting, undriven client saw dt = 112-147 ms
+//
+// while the server's build rate was IDENTICAL in both cases -- 51.9 ms and
+// 52.6 ms, 19 Hz. The server was building nineteen times a second and shipping
+// the same stale entry two or three times in a row, and the receiver was
+// reconstructing its timeline out of a mixture of honest stamps and its own
+// invented ones. No amount of interpolation fixes a source that only says
+// something new eight times a second, at irregular intervals.
+//
+// On a server-authoritative build the answer is not subtle: this process IS
+// the authority for this creature, so what goes on the wire is where the
+// creature IS, stamped when it was read.
+//
+// ⭐The value is already smooth: the server runs the creature's own UpdateCL
+// every frame, which interpolates its NET queue into Position(). That
+// per-frame result was being computed and then thrown away.
+//
+// ⚠o_torso deliberately stays on the AI's cadence -- it is the brain's
+// decision about where to LOOK, and there is no higher-rate truth to sample.
+void CCustomMonster::net_Export_authority(CSE_ALifeCreatureAbstract* creature)
+{
+    if (!creature)
+        return;
+
+    // ⚠Cleared FIRST, not written last. The CSE mirror is the server's own
+    // long-lived entity: whatever was put in it stays there until somebody
+    // overwrites it. Neither branch below is taken for a creature this process
+    // is not the authority for -- and for a corpse -- so without this the wire
+    // would keep repeating the last intent of a creature that has stopped
+    // having one, which on the client reads as a dead man still walking.
+    creature->o_intent.clear();
+    creature->o_anim.clear();
+
+    if (server_driven())
+    {
+        creature->o_Position = Position();
+        creature->o_model = m_server_driven_yaw;
+        creature->timestamp = Level().timeServer();
+        net_Export_intent(creature);
+        // ⚠NO clips while the server drives the body. The animator here reads
+        // the BRAIN (movement type, body yaw), and a driven body goes where the
+        // drive takes it, not where the brain thinks it is: measured 22-09-2026,
+        // body and brain headings apart by more than 30 degrees on half of a
+        // guard's clip changes. Its clips would be faithful to the wrong thing.
+        // Humans are no longer driven this way (SVNpc::Steer); what still is --
+        // a mutant under an order -- keeps the client's own selectors.
+        return;
+    }
+
+    if (g_Alive() && Level().Server)
+    {
+        creature->o_Position = Position();
+        creature->o_model = angle_normalize(atan2f(XFORM().k.x, XFORM().k.z));
+        creature->timestamp = Level().timeServer();
+        net_Export_intent(creature);
+        net_Export_anim(creature);
+    }
+}
+
+// What the animator on this process is playing, part by part -- see
+// SNetAnimState. The "current" clip of a part is the newest channel-0 cycle on
+// it: when an animator switches, the new clip is pushed while the old one fades
+// out underneath, so the newest is the one being crossed INTO. A global clip
+// (played on every part at once) simply shows up on each of them.
+void CCustomMonster::net_Export_anim(CSE_ALifeCreatureAbstract* creature)
+{
+    SNetAnimState& out = creature->o_anim;
+    out.clear();
+
+    static_assert(SNetAnimState::kParts == MAX_PARTS, "the wire carries one entry per bone part");
+
+    IKinematicsAnimated* ka = smart_cast<IKinematicsAnimated*>(Visual());
+    if (!ka || 0 == ka->LL_MotionsSlotCount())
+        return; // no animator on this process -- the client falls back to its own
+
+    for (u16 p = 0; p < SNetAnimState::kParts; ++p)
+    {
+        CBlend* cur = nullptr;
+        for (u32 n = ka->LL_PartBlendsCount(p); n > 0; --n)
+        {
+            CBlend* B = ka->LL_PartBlend(p, n - 1);
+            if (B && 0 == B->channel && CBlend::eFREE_SLOT != B->blend_state())
+            {
+                cur = B;
+                break;
+            }
+        }
+        if (!cur || !cur->motionID.valid() || cur->motionID.slot > 0xff)
+            continue;
+
+        SNetAnimState::Part& o = out.part[p];
+        o.slot = u8(cur->motionID.slot);
+        o.idx = cur->motionID.idx;
+        float t = cur->timeCurrent;
+        clamp(t, 0.f, 65.f);
+        o.time_ms = u16(iFloor(t * 1000.f + 0.5f));
+        float s = cur->speed * 64.f;
+        clamp(s, 0.f, 255.f);
+        o.speed_q = u8(iFloor(s + 0.5f));
+        out.mask |= u8(1u << p);
+    }
+}
+
+// The presentation intent, sampled against the transform that was just written
+// into `creature` -- see SNetCreatureIntent for why this channel exists at all.
+//
+// ⭐⭐THE VELOCITY IS DIFFERENTIATED FROM THE EXPORTED POSITION, ON PURPOSE.
+// Not from the drive's intent, not from the movement manager, not from the
+// physics capsule -- from the very number the client is about to receive. The
+// client renders the segment between two consecutive exports; the velocity
+// reported with the second one is that segment's own average. So the legs
+// cannot disagree with the ground the model covers: they are the same
+// measurement, made once, by the machine that owns it.
+//
+// ⚠Sampled once per FRAME, not once per call. With two clients connected this
+// runs twice per build, and a second call in the same frame sees dt = 0 and a
+// zero displacement -- which reads as "stopped" and would flap the animation at
+// exactly the rate clients are added to the server.
+void CCustomMonster::net_Export_intent(CSE_ALifeCreatureAbstract* creature)
+{
+    // The numbering is shared with the posture byte (sv_npc.h) so that
+    // PostureOf can be copied straight into the wire's nibbles. Nail it down
+    // here, where both headers are in scope, rather than discover it drifting
+    // as a puppet quietly playing the wrong cycle.
+    static_assert(npc_mental_free == 0 && npc_mental_danger == 1 && npc_mental_panic == 2, "intent mental bits must match the posture byte");
+    static_assert(npc_action_idle == 0 && npc_action_aim == 1, "intent action nibble must match the posture byte");
+    static_assert(npc_posture_action_mask <= 0x7, "the action must fit the intent's high nibble");
+
+    SNetCreatureIntent& out = creature->o_intent;
+    out.clear();
+
+    const u32 now = Device.dwTimeGlobal;
+    const Fvector pos = creature->o_Position;
+    const float yaw = creature->o_model;
+
+    if (m_intent_frame != Device.dwFrame)
+    {
+        const u32 dt_ms = now - m_intent_ms;
+        // Below 10 ms the quotient is mostly quantization noise; above 250 ms
+        // the creature was not being exported at all (just spawned, just came
+        // online) and the "displacement" is a teleport.
+        if (m_intent_ms && dt_ms >= 1 && dt_ms <= 250)
+        {
+            // ⭐⭐⭐ACCUMULATE, THEN DIVIDE ONCE. Do not average quotients.
+            //
+            // The first version of this took d/dt per sample and ran the result
+            // through an EMA, and it reported a creature walking at a measured
+            // 1.10 m/s as 0.72, and one being driven at 1.60 as 1.00. The
+            // per-sample quotient was never wrong -- the diagnostic below
+            // printed 1.10 m/s exactly, matching the content's own walk speed.
+            // What was wrong was averaging those quotients.
+            //
+            // ⚠The reason is a rate mismatch, and it is the same shape as the
+            // defect that made this whole channel necessary: this function is
+            // called on the EXPORT's schedule, and the body's position advances
+            // on the MOVEMENT's. So consecutive samples see 0, 0, a whole step,
+            // 0 -- and an exponential average of instantaneous quotients over
+            // such a train is not the mean speed, it is a number pulled toward
+            // whichever kind of sample happened to be last.
+            //
+            // Net displacement over elapsed time has no such sensitivity: it is
+            // the same answer however the motion is chunked inside the window,
+            // and it needs no smoothing constant to defend it.
+            Fvector d;
+            d.sub(pos, m_intent_pos);
+            d.y = 0.f;
+            m_intent_acc.add(d);
+            m_intent_acc_yaw += angle_normalize_signed(yaw - m_intent_yaw);
+            m_intent_acc_ms += dt_ms;
+
+            // One window per outgoing snapshot, near enough: the client renders
+            // the segment between two snapshots, so a velocity averaged over
+            // roughly that same span is the one that matches its picture.
+            if (m_intent_acc_ms >= 60)
+            {
+                const float win = float(m_intent_acc_ms) / 1000.f;
+                // world -> body frame. rotateY(yaw) puts forward at
+                // (sin, 0, cos), so right is (cos, 0, -sin).
+                const float s = _sin(yaw), c = _cos(yaw);
+                m_intent_vfwd = (m_intent_acc.x * s + m_intent_acc.z * c) / win;
+                m_intent_vstr = (m_intent_acc.x * c - m_intent_acc.z * s) / win;
+                m_intent_turn = m_intent_acc_yaw / win;
+
+                // ⭐The terms of the quotient, not just its result: a velocity
+                // that disagrees with the picture is either a wrong distance or
+                // a wrong interval, and those are fixed in different places.
+                extern int g_dbg_intent;
+                if (g_dbg_intent)
+                {
+                    static u32 s_diag = 0;
+                    if (++s_diag % 31 == 1)
+                        Msg("~ [intent] id=%u win=%ums d=%.4fm -> %.2f m/s (fwd %.2f str %.2f turn %.2f) | frame=%u driven=%d", ID(), m_intent_acc_ms,
+                            m_intent_acc.magnitude(), m_intent_acc.magnitude() / win, m_intent_vfwd, m_intent_vstr, m_intent_turn, Device.dwFrame,
+                            server_driven() ? 1 : 0);
+                }
+
+                // ⭐⭐WHERE A BACKWARD SPRINT COMES FROM -- printed at the one
+                // sample that measured it.
+                //
+                // Measured 01-08 in play: a stalker covering ground at 6.17 m/s
+                // with a body-frame forward component of -6.12, against a
+                // backward run clip the content pairs with 2.40. No backpedal
+                // can show that, and it is what "неестественно быстро назад"
+                // is. ⚠The obvious culprit was checked and CLEARED: the four
+                // eVelocity*Negative entries do read the forward row
+                // (stalker_movement_manager.cpp:168-172), but the velocity mask
+                // is built as eVelocityPositiveVelocity and the negative bit is
+                // only ever CLEARED, so those entries can never be selected.
+                //
+                // So the number has to name its own source instead: what the
+                // movement manager WANTS (m_fCurSpeed), what state it is in,
+                // and whether the server drive was carrying this body at the
+                // time. A desirable speed that matches means the AI asked for
+                // it; one that does not means something else moved the body.
+                if (m_intent_vfwd < -2.f)
+                {
+                    static u32 s_diag_back = 0;
+                    if (s_diag_back < 40)
+                    {
+                        ++s_diag_back;
+                        CAI_Stalker* S = smart_cast<CAI_Stalker*>(this);
+                        Msg("~ [backspeed] id=%u fwd=%.2f str=%.2f |v|=%.2f | want=%.2f mental=%d movement=%d body=%d driven=%d", ID(), m_intent_vfwd, m_intent_vstr,
+                            m_intent_acc.magnitude() / win, m_fCurSpeed, S ? int(S->movement().mental_state()) : -1, S ? int(S->movement().movement_type()) : -1,
+                            S ? int(S->movement().body_state()) : -1, server_driven() ? 1 : 0);
+                    }
+                }
+
+                m_intent_acc.set(0.f, 0.f, 0.f);
+                m_intent_acc_yaw = 0.f;
+                m_intent_acc_ms = 0;
+            }
+        }
+        m_intent_frame = Device.dwFrame;
+        m_intent_ms = now;
+        m_intent_pos = pos;
+        m_intent_yaw = yaw;
+
+        // Style: what the picture cannot measure. Straight out of the same
+        // function the 5 Hz posture event uses, so the two can never disagree
+        // -- and once this rides the update stream the event's copy of it is
+        // redundant.
+        u16 action_state = u16(-1);
+        const u16 posture = SVNpc::PostureOf(this, action_state);
+        const u8 action = u8((posture >> npc_posture_action_shift) & npc_posture_action_mask);
+
+        u8 style = 0;
+        if (posture & npc_posture_crouch)
+            style |= SNetCreatureIntent::fCrouch;
+        if (posture & npc_posture_wounded)
+            style |= SNetCreatureIntent::fWounded;
+        if (npc_action_aim == action)
+            style |= SNetCreatureIntent::fAim;
+        style |= u8(((posture >> npc_posture_mental_shift) & npc_posture_mental_mask) << SNetCreatureIntent::fMentalShift);
+        m_intent_style = style;
+
+        // ⚠The ANIMATION slot, not the inventory slot: it is what indexes the
+        // torso cycle set. An item that never declared one reads back as
+        // u32(-1), which masked into a nibble becomes a confident, wrong 15.
+        u8 slot = 0;
+        if (CInventoryOwner* io = smart_cast<CInventoryOwner*>(this))
+            if (CHudItem* held = smart_cast<CHudItem*>(io->inventory().ActiveItem()))
+            {
+                const u32 s = held->animation_slot();
+                if (s < 15)
+                    slot = u8(s);
+            }
+        m_intent_slot = u8(slot | (action << 4));
+    }
+
+    out.flags = u8(SNetCreatureIntent::fValid | m_intent_style);
+    out.slot = m_intent_slot;
+    out.v_fwd = SNetCreatureIntent::quantize(m_intent_vfwd, 8.f);
+    out.v_str = SNetCreatureIntent::quantize(m_intent_vstr, 8.f);
+    out.turn = SNetCreatureIntent::quantize(m_intent_turn, 16.f);
+
+    // ⚠Held rather than sampled, and therefore NOT cached with the rest: a
+    // rifle fires faster than the wire ticks, so an instantaneous flag is a
+    // coin toss. The client latches the aim pose off this and needs it to
+    // survive the gaps inside a burst.
+    if (m_intent_fire_ms && (now - m_intent_fire_ms) < 300)
+        out.flags |= SNetCreatureIntent::fFire;
+    if (m_intent_flinch_ms && (now - m_intent_flinch_ms) < 300)
+        out.flags |= SNetCreatureIntent::fFlinch;
+    // Same reason it is latched: the drive stamps it while it drives, and a
+    // released creature must stop claiming the tariff on its own.
+    if (m_intent_sprint_ms && (now - m_intent_sprint_ms) < 300)
+        out.slot |= SNetCreatureIntent::sSprint;
+}
+
 void CCustomMonster::net_Export(CSE_Abstract* E)
 {
     R_ASSERT(Local());
@@ -261,10 +518,39 @@ void CCustomMonster::net_Export(CSE_Abstract* E)
     creature->o_torso.yaw = N.o_torso.yaw;
     creature->o_torso.pitch = N.o_torso.pitch;
     creature->o_torso.roll = N.o_torso.roll;
+
+    // While the server drives this creature, the wire must carry the assertion.
+    // NET.back() is contested: net_ServerDriveTo rewrites it every server tick,
+    // but the stalker's shedule_Update pushes fresh entries with the AI's OWN
+    // m_body yaw (~10 Hz near a player) -- position survives that (the move
+    // gate keeps Position() asserted, and the pushed entry copies Position()),
+    // the heading does not. An export that samples between the push and the
+    // next tick ships the AI's heading, and on the remote client the puppet
+    // whipped 180 degrees for one snapshot and back -- reported from play as
+    // "разворачиваются на 180 градусов за один кадр".
+    net_Export_authority(creature);
     creature->s_team = u8(g_Team());
     creature->s_squad = u8(g_Squad());
     creature->s_group = u8(g_Group());
+
+    // ⭐The wire's own record of itself. Sampled HERE and not at the drive
+    // because this is the only place that knows what the client will actually
+    // receive -- the drive's intent and the exported pose are two different
+    // facts, and the whole point of the audit is that they might disagree.
+    SVMotionAudit::Note(u16(ID()), "export", creature->o_Position, creature->o_model, server_driven(), creature->timestamp);
 }
+
+// Thin-client driven puppet: the whole local update stack is a GHOST -- the
+// NET-lerp runs against stale entries, UpdatePositionAnimation consults a
+// movement manager nobody drives, foot IK and animation collision read a
+// physics capsule nobody simulates -- and each of them re-touches the model
+// after the interpolator has placed it. Each surfaced in play as its own
+// flavour of stutter (28-07: three rounds of "чуть-чуть дёргается"). A driven
+// puppet needs none of it: the interpolator moves it, PlayCycle animates it,
+// the renderer advances the blends on its own. The gate frees itself: on
+// death server_driven() decays within a second and the full update stack --
+// ragdoll included -- takes the body back.
+bool CCustomMonster::net_render_only_puppet() const { return (nullptr == Level().Server) && g_Alive() && server_driven(); }
 
 void CCustomMonster::shedule_Update(u32 DT)
 {
@@ -281,20 +567,17 @@ void CCustomMonster::shedule_Update(u32 DT)
     if (g_Alive())
     {
         if (g_mt_config.test(mtAiVision))
-#ifndef DEBUG
-            Device.add_to_seq_parallel(fastdelegate::MakeDelegate(this, &CCustomMonster::Exec_Visibility));
-#else // DEBUG
-        {
-            if (!psAI_Flags.test(aiStalker) || !!smart_cast<CActor*>(Level().CurrentEntity()))
-                Device.add_to_seq_parallel(fastdelegate::MakeDelegate(this, &CCustomMonster::Exec_Visibility));
-            else
-                Exec_Visibility();
-        }
-#endif // DEBUG
+            Device.add_to_seq_parallel(fastdelegate::MakeDelegate(this, &CCustomMonster::Exec_Visibility), "monster visibility");
         else
             Exec_Visibility();
         memory().update(dt);
         anomaly_detector().update_schedule();
+
+        // Sampled here, in the creature's own scheduled update, so a reading
+        // of its AI state cannot race the code that writes it -- and so the
+        // snapshot is taken at the moment the brain has just run, not at
+        // whatever point in the frame a console command happens to land.
+        SVFight::WatchTick(this);
     }
     inherited::shedule_Update(DT);
 
@@ -330,17 +613,6 @@ void CCustomMonster::shedule_Update(u32 DT)
             VERIFY(_valid(Position()));
             // Exec_Visibility		();
             VERIFY(_valid(Position()));
-            //////////////////////////////////////
-            // Fvector C; float R;
-            //////////////////////////////////////
-            // С Олеся - ПИВО!!!! (Диме :-))))
-            // m_PhysicMovementControl->GetBoundingSphere	(C,R);
-            //////////////////////////////////////
-            // Center(C);
-            // R = Radius();
-            //////////////////////////////////////
-            /// #pragma todo("Oles to all AI guys: perf/logical problem: Only few objects needs 'feel_touch' why to call update for everybody?")
-            ///			feel_touch_update		(C,R);
 
             net_update uNext;
             uNext.dwTimeStamp = Level().timeServer();
@@ -381,23 +653,39 @@ void CCustomMonster::UpdateCL()
     m_client_update_delta = Device.dwTimeGlobal - m_last_client_update_time;
     m_last_client_update_time = Device.dwTimeGlobal;
 
+    // render-only while the server drives this puppet on a thin client --
+    // see net_render_only_puppet() for the reasoning and the release rule
+    if (net_render_only_puppet())
+        return;
+
+    SVNpc::WatchPos(u16(ID()), "UpdateCL:in", Position());
+
+    // ⭐⭐THE FOURTH POINT, and the only one that can see a creature moving
+    // under its OWN brain.
+    //
+    // The other three are all downstream of somebody else's decision: `assert`
+    // samples the server's drive, `export` and `wire` fire only when a client
+    // is actually being told about this entity. A dog crossing a field on a
+    // headless host passes through none of them -- measured 31-07, ZERO
+    // samples on a live, running dog -- so the audit was blind to precisely
+    // the case it was wanted for, and "no samples" reads in the log exactly
+    // like "no motion defect".
+    //
+    // ⚠Taken before inherited::UpdateCL, so this is the pose the frame STARTS
+    // from: whatever moves this body during the frame then shows up as the
+    // step to the next sample rather than being folded into this one.
+    SVMotionAudit::Note(u16(ID()), "body", Position(), angle_normalize(atan2f(XFORM().k.x, XFORM().k.z)), server_driven());
+
     START_PROFILE("CustomMonster/client_update/inherited")
     inherited::UpdateCL();
     STOP_PROFILE
 
+    SVNpc::WatchPos(u16(ID()), "afterInherited", Position());
+
     CScriptEntity::process_sound_callbacks();
 
-    /*	//. hack just to skip 'CalculateBones'
-    if (sound().need_bone_data()) {
-        // we do this because we know here would be virtual function call
-        IKinematics					*kinematics = smart_cast<IKinematics*>(Visual());
-        VERIFY						(kinematics);
-        kinematics->CalculateBones	();
-    }
-    */
-
     if (g_mt_config.test(mtSoundPlayer))
-        Device.add_to_seq_parallel(fastdelegate::MakeDelegate(this, &CCustomMonster::update_sound_player));
+        Device.add_to_seq_parallel(fastdelegate::MakeDelegate(this, &CCustomMonster::update_sound_player), "monster sound player");
     else
     {
         START_PROFILE("CustomMonster/client_update/sound_player")
@@ -457,12 +745,25 @@ void CCustomMonster::UpdateCL()
     }
     STOP_PROFILE
 
+    SVNpc::WatchPos(u16(ID()), "afterNetLerp", Position());
+
     if (Local() && g_Alive())
     {
 #pragma todo("Dima to All : this is FAKE, network is not supported here!")
 
-        UpdatePositionAnimation();
+        // On a thin network client Local() is true for everything, so a
+        // server-driven puppet would run the full local movement/animation
+        // selection here -- a second animation master whose m_body yaw is
+        // frozen at its spawn value (Exec_Look is gated out on the client),
+        // fighting the cycles net_puppet_locomotion plays and whipping the
+        // model toward a stale heading. The interpolator is the only mover
+        // of these puppets; let it be the only animator too.
+        const bool thin_client_puppet = (nullptr == Level().Server) && server_driven();
+        if (!thin_client_puppet)
+            UpdatePositionAnimation();
     }
+
+    SVNpc::WatchPos(u16(ID()), "afterPosAnim", NET_Last.p_pos);
 
     // Use interpolated/last state
     if (g_Alive())
@@ -480,12 +781,9 @@ void CCustomMonster::UpdateCL()
         }
     }
 
-#ifdef DEBUG
-    if (IsMyCamera())
-        UpdateCamera();
-#endif // DEBUG
-
     update_animation_movement_controller();
+
+    SVNpc::WatchPos(u16(ID()), "UpdateCL:out", Position());
 
     STOP_PROFILE
 }
@@ -526,6 +824,27 @@ void CCustomMonster::eye_pp_s0()
 
     eye_matrix.setHPB(-rotation.current.yaw + m_fEyeShiftYaw, -rotation.current.pitch, 0);
     eye_matrix.c.add(X.c, m_tEyeShift);
+
+    // ⭐The eye where the body is. 📏06-10 15:37: a stalker crouched against
+    // the thin log wall of the player's room put his head -- the aim pose leans
+    // it forward -- through to the player's side: he saw him from there, stood
+    // up to shoot, lost him behind the wall standing, crouched, saw him again;
+    // his bursts all went into the wall, and his hands showed through it. From
+    // the body's axis at the eye's height out to the eye: a wall on the way, and
+    // the eye stays on this side of it.
+    Fvector axis = XFORM().c;
+    axis.y = eye_matrix.c.y;
+    Fvector out;
+    out.sub(eye_matrix.c, axis);
+    const float reach = out.magnitude();
+    if (reach > EPS_L)
+    {
+        constexpr float margin = .15f;
+        out.div(reach);
+        collide::rq_result hit;
+        if (Level().ObjectSpace.RayPick(axis, out, reach + margin, collide::rqtStatic, hit, nullptr))
+            eye_matrix.c.mad(axis, out, std::max(hit.range - margin, 0.f));
+    }
 }
 
 void CCustomMonster::update_range_fov(float& new_range, float& new_fov, float start_range, float start_fov)
@@ -590,16 +909,6 @@ void CCustomMonster::Exec_Visibility()
     Device.Statistic->AI_Vis.End();
 }
 
-#ifdef DEBUG
-void CCustomMonster::UpdateCamera()
-{
-    float new_range = eye_range, new_fov = eye_fov;
-    if (g_Alive())
-        update_range_fov(new_range, new_fov, memory().visual().current_state().m_max_view_distance * eye_range, eye_fov);
-    g_pGameLevel->Cameras().Update(eye_matrix.c, eye_matrix.k, eye_matrix.j, new_fov, .75f, new_range, 0);
-}
-#endif
-
 void CCustomMonster::HitSignal(float /**perc/**/, Fvector& /**vLocalDir/**/, CObject* /**who/**/) {}
 
 void CCustomMonster::Die(CObject* who)
@@ -611,6 +920,7 @@ void CCustomMonster::Die(CObject* who)
 
 BOOL CCustomMonster::net_Spawn(CSE_Abstract* DC)
 {
+    LoadProf::Scope _lpNetSpawn("custommonster.net_Spawn");
     memory().reload(*cNameSect());
     memory().reinit();
 
@@ -710,10 +1020,6 @@ void CCustomMonster::net_Destroy()
 
     Device.remove_from_seq_parallel(fastdelegate::MakeDelegate(this, &CCustomMonster::update_sound_player));
     Device.remove_from_seq_parallel(fastdelegate::MakeDelegate(this, &CCustomMonster::Exec_Visibility));
-
-#ifdef DEBUG
-    DBG().on_destroy_object(this);
-#endif
 }
 
 BOOL CCustomMonster::UsedAI_Locations() { return (TRUE); }
@@ -793,6 +1099,8 @@ void CCustomMonster::feel_sound_new(CObject* who, int type, CSound_UserDataPtr u
         return;
     memory().sound().feel_sound_new(who, type, user_data, position, power);
 }
+
+float CCustomMonster::feel_sound_range(CObject* who, int type) { return getDestroy() ? 1.f : memory().sound().hear_range(who, type); }
 
 bool CCustomMonster::useful(const CItemManager* manager, const CGameObject* object) const { return (memory().item().useful(object)); }
 
@@ -912,19 +1220,6 @@ bool CCustomMonster::update_critical_wounded(const u16& bone_id, const float& po
     m_critical_wound_accumulator += power - m_critical_wound_decrease_quant * time_delta;
     clamp(m_critical_wound_accumulator, 0.f, m_critical_wound_threshold);
 
-#if 0 // def DEBUG
-	Msg								(
-		"%6d [%s] update_critical_wounded: %f[%f] (%f,%f) [%f]",
-		Device.dwTimeGlobal,
-		*cName(),
-		m_critical_wound_accumulator,
-		power,
-		m_critical_wound_threshold,
-		m_critical_wound_decrease_quant,
-		time_delta
-	);
-#endif // DEBUG
-
     m_last_hit_time = Device.dwTimeGlobal;
     if (m_critical_wound_accumulator < m_critical_wound_threshold)
         return (false);
@@ -947,107 +1242,6 @@ bool CCustomMonster::update_critical_wounded(const u16& bone_id, const float& po
 
     return (false);
 }
-
-#ifdef DEBUG
-
-extern void dbg_draw_frustum(float FOV, float _FAR, float A, Fvector& P, Fvector& D, Fvector& U);
-void draw_visiblity_rays(CCustomMonster* self, const CObject* object, collide::rq_results& rq_storage);
-
-void CCustomMonster::OnRender()
-{
-    RCache.OnFrameEnd();
-
-    for (int i = 0; i < 1; ++i)
-    {
-        const xr_vector<CDetailPathManager::STravelPoint>& keys = !i ? movement().detail().m_key_points : movement().detail().m_key_points;
-        const xr_vector<DetailPathManager::STravelPathPoint>& path = !i ? movement().detail().path() : movement().detail().path();
-        u32 color0 = !i ? D3DCOLOR_XRGB(0, 255, 0) : D3DCOLOR_XRGB(0, 0, 255);
-        u32 color1 = !i ? D3DCOLOR_XRGB(255, 0, 0) : D3DCOLOR_XRGB(255, 255, 0);
-        u32 color2 = !i ? D3DCOLOR_XRGB(0, 0, 255) : D3DCOLOR_XRGB(0, 255, 255);
-        u32 color3 = !i ? D3DCOLOR_XRGB(255, 255, 255) : D3DCOLOR_XRGB(255, 0, 255);
-        float radius0 = !i ? .1f : .15f;
-        float radius1 = !i ? .2f : .3f;
-        {
-            for (u32 I = 1; I < path.size(); ++I)
-            {
-                const DetailPathManager::STravelPathPoint& N1 = path[I - 1];
-                Fvector P1;
-                P1.set(N1.position);
-                P1.y += 0.1f;
-                const DetailPathManager::STravelPathPoint& N2 = path[I];
-                Fvector P2;
-                P2.set(N2.position);
-                P2.y += 0.1f;
-                if (!fis_zero(P1.distance_to_sqr(P2), EPS_L))
-                    Level().debug_renderer().draw_line(Fidentity, P1, P2, color0);
-                if ((path.size() - 1) == I) // песледний box?
-                    Level().debug_renderer().draw_aabb(P1, radius0, radius0, radius0, color1);
-                else
-                    Level().debug_renderer().draw_aabb(P1, radius0, radius0, radius0, color2);
-            }
-
-            for (u32 I = 1; I < keys.size(); ++I)
-            {
-                CDetailPathManager::STravelPoint temp;
-                temp = keys[I - 1];
-                Fvector P1;
-                P1.set(temp.position.x, ai().level_graph().vertex_plane_y(temp.vertex_id), temp.position.y);
-                P1.y += 0.1f;
-
-                temp = keys[I];
-                Fvector P2;
-                P2.set(temp.position.x, ai().level_graph().vertex_plane_y(temp.vertex_id), temp.position.y);
-                P2.y += 0.1f;
-
-                if (!fis_zero(P1.distance_to_sqr(P2), EPS_L))
-                    Level().debug_renderer().draw_line(Fidentity, P1, P2, color1);
-                Level().debug_renderer().draw_aabb(P1, radius1, radius1, radius1, color3);
-            }
-        }
-    }
-    {
-        u32 node = movement().level_dest_vertex_id();
-        if (node == u32(-1))
-            node = 0;
-
-        Fvector P1 = ai().level_graph().vertex_position(node);
-        P1.y += 1.f;
-        Level().debug_renderer().draw_aabb(P1, .5f, 1.f, .5f, D3DCOLOR_XRGB(255, 0, 0));
-    }
-    if (g_Alive())
-    {
-        if (memory().enemy().selected())
-        {
-            Fvector P1 = memory().memory(memory().enemy().selected()).m_object_params.m_position;
-            P1.y += 1.f;
-            Level().debug_renderer().draw_aabb(P1, 1.f, 1.f, 1.f, D3DCOLOR_XRGB(0, 0, 0));
-        }
-
-        if (memory().danger().selected())
-        {
-            Fvector P1 = memory().danger().selected()->position();
-            P1.y += 1.f;
-            Level().debug_renderer().draw_aabb(P1, 1.f, 1.f, 1.f, D3DCOLOR_XRGB(0, 0, 0));
-        }
-    }
-
-    if (psAI_Flags.test(aiFrustum))
-    {
-        float new_range = eye_range, new_fov = eye_fov;
-
-        if (g_Alive())
-            update_range_fov(new_range, new_fov, memory().visual().current_state().m_max_view_distance * eye_range, eye_fov);
-
-        dbg_draw_frustum(new_fov, new_range, 1, eye_matrix.c, eye_matrix.k, eye_matrix.j);
-    }
-
-    if (psAI_Flags.test(aiMotion))
-        character_physics_support()->movement()->dbg_Draw();
-
-    if (bDebug)
-        smart_cast<IKinematics*>(Visual())->DebugRender(XFORM());
-}
-#endif // DEBUG
 
 void CCustomMonster::create_anim_mov_ctrl(CBlend* b)
 {
@@ -1086,5 +1280,82 @@ void CCustomMonster::ForceTransform(const Fmatrix& m)
         character_physics_support()->movement()->EnableCharacter();
 
     character_physics_support()->set_movement_position(m.c);
+    character_physics_support()->movement()->SetVelocity(0, 0, 0);
+}
+
+void CCustomMonster::net_ServerDriveTo(const Fvector& pos, float yaw)
+{
+    if (!g_Alive())
+        return;
+
+    // Speed, measured from the assertions rather than declared: the animation
+    // selector reads it, and the server never told us how fast it meant to go.
+    // Taken BEFORE the move, while Position() is still the previous assertion.
+    const u32 now = Device.dwTimeGlobal;
+    if (m_server_driven_at && now > m_server_driven_at)
+    {
+        Fvector step;
+        step.sub(pos, Position());
+        step.y = 0.f;
+        const float dt = float(now - m_server_driven_at) / 1000.f;
+        // Smoothed: one tick's worth of distance over one tick's worth of time
+        // is a ratio of two small noisy numbers, and the animation should not
+        // flicker between walk and stand because of it.
+        m_server_driven_speed = 0.9f * m_server_driven_speed + 0.1f * (step.magnitude() / dt);
+    }
+    m_server_driven_at = now;
+
+    // Claim the position first: move_along_path below consults this, and a
+    // claim that lands after the move is a claim the very next frame ignores.
+    // One second of authority per assertion -- long enough that an ordinary
+    // hitch does not hand the creature back mid-stride, short enough that a
+    // server which stops driving releases it promptly. See server_driven().
+    m_server_driven_until = now + 1000;
+    m_server_driven_yaw = yaw; // net_Export reads this while the claim holds
+
+    // The transform, the physics capsule and the movement manager, as for any
+    // teleport-free move.
+    Fmatrix F;
+    F.rotateY(yaw);
+    F.c = pos;
+    net_MoveTo(F);
+
+    // ⚠And the part that actually makes it stick. UpdateCL above ends with
+    //
+    //     XFORM().rotateY(NET_Last.o_model);
+    //     XFORM().translate_over(NET_Last.p_pos);
+    //
+    // unconditionally, every frame, for every living creature. So NET_Last is
+    // the creature's position, and the transform is a rendering of it: a
+    // server that writes only XFORM is overwritten before the next frame by a
+    // value that is one refresh of NET_Last out of date, and the creature
+    // creeps forward at a fraction of the speed it was given rather than not
+    // moving at all -- which is why this reads as a physics or animation
+    // problem instead of the assignment it is.
+    //
+    // NET.back() goes too: the extrapolation branch at the top of UpdateCL
+    // copies the whole of it over NET_Last, so leaving it stale would put the
+    // creature back the moment interpolation runs dry.
+    NET_Last.p_pos = pos;
+    NET_Last.o_model = yaw;
+    if (!NET.empty())
+    {
+        NET.back().p_pos = pos;
+        NET.back().o_model = yaw;
+    }
+}
+
+void CCustomMonster::net_MoveTo(const Fmatrix& m)
+{
+    // network-puppet motion: same as ForceTransform but WITHOUT the
+    // set_movement_position collision-correct/settle (see CGameObject::net_MoveTo)
+    if (!g_Alive())
+        return;
+    XFORM().set(m);
+
+    if (character_physics_support()->movement()->CharacterExist())
+        character_physics_support()->movement()->EnableCharacter();
+
+    character_physics_support()->movement()->SetPosition(m.c);
     character_physics_support()->movement()->SetVelocity(0, 0, 0);
 }

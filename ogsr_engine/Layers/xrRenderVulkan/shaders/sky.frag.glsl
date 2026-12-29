@@ -46,6 +46,12 @@ layout(std430, set = 0, binding = 8) buffer CloudDebug {
     uint sumAlphaM;     // sum of coverage x1000 (mean over skyPixels)
 } dbg;
 
+// The buffer above is a side effect, and a FS with side effects runs its depth test
+// late: every pixel of the fullscreen triangle paid the shader, the ones behind
+// houses and terrain too (07-10: a flat ~1 ms on the Switch wherever you stood).
+// Nothing here writes depth or discards, so the early test changes no result.
+layout(early_fragment_tests) in;
+
 #include "sky_ubo.glsl"
 
 layout(location = 0) in  vec3 vWorldDir;
@@ -192,6 +198,12 @@ void main()
         outc = mix(outc, dek.rgb / max(dek.a, 1e-4), dek.a);
         outc = mix(outc, cir.rgb, cir.a * (1.0 - dek.a * 0.85));
     }
+
+    // 10-10 the horizon in the fog colour (r_sky_fog_horizon, see vk_pass_sky.cpp): pure fog at and below the horizon,
+    // the sky back by the band's elevation -- the far edge of the world, clipped already fully fogged, then meets a sky
+    // of its own colour instead of popping against it as grey silhouettes.
+    if (S.fogColor.w > 0.0)
+        outc = mix(outc, S.fogColor.rgb, 1.0 - smoothstep(0.0, S.fogColor.w, dir.y));
 
     outColor = vec4(outc, 1.0);
 }

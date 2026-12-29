@@ -33,9 +33,6 @@
     <ClCompile Include="xrCDB_ray.cpp">
       <Filter>Kernel</Filter>
     </ClCompile>
-    <ClCompile Include="xrCDB_stress.cpp">
-      <Filter>Kernel</Filter>
-    </ClCompile>
     <ClCompile Include="xrCDB_tiled.cpp">
       <Filter>Kernel</Filter>
     </ClCompile>
@@ -282,9 +279,6 @@
       <Filter>Opcode</Filter>
     </ClInclude>
     <ClInclude Include="OpCoDe\OPC_TriTriOverlap.h">
-      <Filter>Opcode</Filter>
-    </ClInclude>
-    <ClInclude Include="OpCoDe\OPC_TriTriOverlapGilvan.h">
       <Filter>Opcode</Filter>
     </ClInclude>
     <ClInclude Include="OpCoDe\OPC_VolumeCollider.h">

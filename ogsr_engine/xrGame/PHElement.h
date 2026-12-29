@@ -3,7 +3,7 @@
 ///////////////////////////Implemetation//for//CPhysicsElement//////////////////
 
 #include "Geometry.h"
-#include "phdefs.h"
+#include "PHDefs.h"
 #include "PhysicsCommon.h"
 #include "PHSynchronize.h"
 #include "PHDisabling.h"
@@ -249,7 +249,6 @@ public: //
     void RunSimulation(const Fmatrix& start_from); //
     void ClearDestroyInfo();
     void GetAnimBonePos(Fmatrix& bp);
-    //		bool						CheckBreakConsistent					()
     CPHElement(); // aux
     virtual ~CPHElement(); // aux
 

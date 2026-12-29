@@ -9,6 +9,7 @@
 #define lj_api_c
 #define LUA_CORE
 
+#include <stdlib.h>
 #include "lj_obj.h"
 #include "lj_gc.h"
 #include "lj_err.h"
@@ -768,6 +769,49 @@ LUA_API void *lua_newuserdata(lua_State *L, size_t size)
   return uddata(ud);
 }
 
+/* OGSR: a userdata that will NEVER be finalized, whatever its metatable says.
+**
+** Every userdata is chained into the list hanging off the main thread, and
+** the atomic phase of each GC cycle -- the one piece of the cycle that cannot
+** be split -- walks that whole list to find the ones with __gc
+** (lj_gc_separateudata). 📏04-10-2026, Cordon at 60 fps: luabind made ~55k
+** userdata per cycle, almost all non-owning wrappers whose __gc does nothing;
+** with the finalizers gone the walk alone was still ~5 of a ~6 ms atomic
+** phase on the PC. A userdata made here goes on the ordinary object list like
+** a table instead: never walked, never resurrected, swept as plain garbage.
+** The caller must not need __gc to run for it -- ever. */
+LUA_API void *luaJIT_newuserdata_nofinalizer(lua_State *L, size_t size)
+{
+  global_State *g = G(L);
+  GCudata *ud;
+  lj_gc_check(L);
+  if (size > LJ_MAX_UDATA)
+    lj_err_msg(L, LJ_ERR_UDATAOV);
+  ud = lj_udata_new(L, (MSize)size, getcurrenv(L));
+  {
+    /* XROS_LUA_NOFIN=0: plain lua_newuserdata, for A/B. */
+    static int s_on = -1;
+    if (s_on < 0) { const char *e = getenv("XROS_LUA_NOFIN"); s_on = !(e && e[0] == '0'); }
+    if (s_on) {
+      /* lj_udata_new put it at the head of the userdata list: take it back
+      ** off and onto the root list, where lj_mem_newgco puts every other
+      ** object. */
+      lj_assertG(gcref(mainthread(g)->nextgc) == obj2gco(ud), "udata not at list head");
+      setgcrefr(mainthread(g)->nextgc, ud->nextgc);
+      setgcrefr(ud->nextgc, g->gc.root);
+      setgcref(g->gc.root, obj2gco(ud));
+      /* ⚠⚠NOT markfinalized(): being off the list is all it takes. On a
+      ** userdata that bit means "already finalized", and gc_mayclear drops
+      ** such userdata from the VALUES of weak tables even while alive --
+      ** luabind keeps weak tables (weak_ref, back references), and a first
+      ** version that set it failed at application start. */
+    }
+  }
+  setudataV(L, L->top, ud);
+  incr_top(L);
+  return uddata(ud);
+}
+
 LUA_API void lua_concat(lua_State *L, int n)
 {
   lj_checkapi_slot(n);
@@ -1249,9 +1293,12 @@ LUA_API int lua_resume(lua_State *L, int nargs)
 /* -- GC and memory management -------------------------------------------- */
 
 #include <time.h>
-#if LJ_TARGET_POSIX
-#include <sys/time.h>
-#elif LJ_TARGET_WINDOWS
+/* gc_step_timeout() below works in struct timespec (tv_sec/tv_nsec), not struct timeval
+** (tv_sec/tv_usec). <sys/time.h>'s timeradd()/timercmp() are for struct timeval, so using
+** them here on POSIX (as this used to, gated by LJ_TARGET_POSIX) is a type mismatch that
+** only happened to build on Windows, where this branch's own tv_nsec-based macros were used
+** instead. Define the same struct timespec versions unconditionally on both platforms.
+*/
 #define timercmp(a, b, CMP)                              \
   (((a)->tv_sec == (b)->tv_sec) ?                        \
    ((a)->tv_nsec CMP (b)->tv_nsec) :                    \
@@ -1266,7 +1313,6 @@ LUA_API int lua_resume(lua_State *L, int nargs)
         (result)->tv_nsec -= 1000000000;                \
       }                                                 \
   } while (0)
-#endif
 
 static void gc_step_timeout(lua_State *L, uint32_t timeout_usec)
 {
@@ -1285,6 +1331,46 @@ static void gc_step_timeout(lua_State *L, uint32_t timeout_usec)
 
     timespec_get(&tv_current, TIME_UTC);
   }
+}
+
+/* OGSR: LUA_GCSTEP with a wall-clock cap. LUA_GCSTEP keeps stepping until
+** the WHOLE accumulated debt is paid, however long that takes -- 📏04-10-2026,
+** an "8 KB" step that ran 74k propagate steps (13 ms on the PC, 14-29 ms on the
+** Switch, once every few seconds). Stopping early is safe: the collector is
+** incremental, the unpaid debt stays in g->gc.debt and the next call goes on
+** paying it. max_us <= 0 means no cap (plain LUA_GCSTEP). Returns 1 when a
+** cycle finished, -1 when the cap stopped it, 0 otherwise. */
+LUA_API int luaJIT_gcstep_capped(lua_State *L, int kb, int max_us)
+{
+  global_State *g = G(L);
+  GCSize a = (GCSize)(kb > 0 ? kb : 0) << 10;
+  struct timespec t_end, t_now;
+  if (max_us <= 0)
+    return lua_gc(L, LUA_GCSTEP, kb);
+  timespec_get(&t_end, TIME_UTC);
+  t_end.tv_nsec += (long)max_us * 1000;
+  while (t_end.tv_nsec >= 1000000000) { t_end.tv_sec++; t_end.tv_nsec -= 1000000000; }
+  g->gc.threshold = (a <= g->gc.total) ? (g->gc.total - a) : 0;
+  while (g->gc.total >= g->gc.threshold) {
+    if (lj_gc_step(L) > 0)
+      return 1;
+    /* The clock after EVERY lj_gc_step. It used to be every 16th, from when a
+    ** level ran with stepmul 5 (one lj_gc_step ~ one object). At stepmul 100
+    ** one lj_gc_step is ~10 sweep steps (100 objects) or 10 finalizers, so 16
+    ** of them were 1600 objects / 160 finalizers between two looks at the
+    ** clock -- 📏Switch 11-10 (au7, fight): "capped at 1500 us" steps of
+    ** 12-17 ms in sweep and 22-38 ms in finalize. A clock read is ~50 ns. */
+    timespec_get(&t_now, TIME_UTC);
+    if (!timercmp(&t_now, &t_end, <))
+      return -1;
+  }
+  return 0;
+}
+
+/* OGSR: the collector's unpaid work, in bytes (see luaJIT_gcstep_capped). */
+LUA_API size_t luaJIT_gcdebt(lua_State *L)
+{
+  return (size_t)G(L)->gc.debt;
 }
 
 LUA_API int lua_gc(lua_State *L, int what, int data)

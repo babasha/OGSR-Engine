@@ -1,12 +1,13 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "UIGameCustom.h"
-#include "ui.h"
-#include "level.h"
-#include "hudmanager.h"
+#include "UI.h"
+#include "Level.h"
+#include "HUDManager.h"
 #include "ui/UIMultiTextStatic.h"
 #include "ui/UIXmlInit.h"
 #include "object_broker.h"
 #include "string_table.h"
+#include "ui_rml.h"
 
 void Remove_all_statics()
 {
@@ -75,7 +76,12 @@ void CUIGameCustom::Render()
     {
         auto it = m_custom_statics_sorted.begin();
         for (; it != m_custom_statics_sorted.end(); ++it)
+        {
+            // The RmlUi HUD draws this one itself, from the static's state.
+            if (UIRml::HudAdopts(m_custom_statics[*it].m_name))
+                continue;
             m_custom_statics[*it].Draw();
+        }
     }
 }
 
@@ -134,11 +140,16 @@ SDrawStaticStruct* CUIGameCustom::AddCustomStatic(LPCSTR id, bool bSingleInstanc
 
 SDrawStaticStruct* CUIGameCustom::GetCustomStatic(LPCSTR id)
 {
-    st_vec::iterator it = std::find(m_custom_statics.begin(), m_custom_statics.end(), id);
-    if (it != m_custom_statics.end())
-    {
-        return &(*it);
-    }
+    // 12-10-2026 (Switch sampler): SDrawStaticStruct::operator==(LPCSTR) made a shared_str -- a string-table lookup
+    // under its lock -- for EVERY static compared. One key, pointer compares.
+    return GetCustomStatic(shared_str(id));
+}
+
+SDrawStaticStruct* CUIGameCustom::GetCustomStatic(const shared_str& id)
+{
+    for (SDrawStaticStruct& s : m_custom_statics)
+        if (s.m_name == id)
+            return &s;
     return NULL;
 }
 

@@ -1,6 +1,6 @@
 #pragma once
 
-#include "uiwindow.h"
+#include "UIWindow.h"
 #include "../script_export_space.h"
 #include "UIOptionsItem.h"
 
@@ -37,19 +37,14 @@ public:
     virtual void SendMessage(CUIWindow* pWnd, s16 msg, void* pData);
 
     int GetActiveIndex() { return m_iPushedIndex; }
-    int GetPrevActiveIndex() { return m_iPrevPushedIndex; }
     void SetNewActiveTab(const int iNewTab);
     const int GetTabsCount() const { return m_TabsArr.size(); }
 
     // Режим клавилатурных акселераторов (вкл/выкл)
     IC bool GetAcceleratorsMode() const { return m_bAcceleratorsEnable; }
-    void SetAcceleratorsMode(bool bEnable) { m_bAcceleratorsEnable = bEnable; }
 
     TABS_VECTOR* GetButtonsVector() { return &m_TabsArr; }
     CUIButton* GetButtonByIndex(int i);
-    const shared_str GetCommandName(int i);
-    CUIButton* GetButtonByCommand(const shared_str& n);
-    void ResetTab();
 
 protected:
     // Список кнопок - переключателей закладок

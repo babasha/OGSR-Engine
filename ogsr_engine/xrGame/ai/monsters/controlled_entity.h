@@ -24,7 +24,6 @@ class CControlledEntityBase
 public:
     virtual bool is_under_control() = 0;
 
-    virtual void set_data(const SControlledInfo& info) = 0;
     virtual SControlledInfo& get_data() = 0;
 
     virtual void set_task_follow(const CEntity* e) = 0;
@@ -56,7 +55,6 @@ class CControlledEntity : public CControlledEntityBase
 public:
     virtual bool is_under_control() { return (m_controller != 0); }
 
-    virtual void set_data(const SControlledInfo& info) { m_data = info; }
     virtual SControlledInfo& get_data() { return m_data; }
 
     virtual void set_task_follow(const CEntity* e);

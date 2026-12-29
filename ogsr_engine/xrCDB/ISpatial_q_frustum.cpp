@@ -1,6 +1,6 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "ISpatial.h"
-#include "frustum.h"
+#include "Frustum.h"
 
 class walker
 {

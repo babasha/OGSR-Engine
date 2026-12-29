@@ -10,7 +10,7 @@
 
 #include "script_game_object.h"
 
-#define TEMPLATE_SPECIALIZATION template <typename _object_type, template <typename _base_object_type> class ancestor, typename _base_object_type>
+#define TEMPLATE_SPECIALIZATION template <typename _object_type, template <typename> class ancestor, typename _base_object_type>
 #define CWrapper CWrapperAbstract<_object_type, ancestor, _base_object_type>
 #define CWrapper2 CWrapperAbstract2<_object_type, ancestor, _base_object_type>
 

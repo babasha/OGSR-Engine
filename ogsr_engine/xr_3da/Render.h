@@ -1,6 +1,6 @@
 #pragma once
 
-#include "../xrCDB/frustum.h"
+#include "../xrCDB/Frustum.h"
 
 #include "vis_common.h"
 
@@ -184,6 +184,13 @@ public:
 
     // Main
     virtual void add_Visual(u32 context_id, IRenderable* root, IRenderVisual* V, Fmatrix& m) = 0; // add visual leaf	(no culling performed at all)
+    // Visuals added while this is set are drawn normally but do NOT cast shadows.
+    // The one caller is the first-person body: whenever the actor's own model is
+    // being rasterized into the shadow maps (g_actor_shadow) it already carries the
+    // full silhouette, arms included, so the legs visual casting as well just puts a
+    // second, armless human shadow on the ground 0.65 m from the first.
+    // Default no-op: only the Vulkan backend routes on it.
+    virtual void set_no_shadow_collect(bool) {}
     virtual void add_StaticWallmark(const wm_shader& S, const Fvector& P, float s, CDB::TRI* T, Fvector* V) = 0;
     //	Prefer this function when possible
     virtual void add_StaticWallmark(IWallMarkArray* pArray, const Fvector& P, float s, CDB::TRI* T, Fvector* V) = 0;
@@ -391,5 +398,3 @@ extern Fvector4 ps_ssfx_wetsurfaces_1, ps_ssfx_wetsurfaces_2, ps_ssfx_wetsurface
 extern Fvector4 ps_ssfx_lightsetup_1;
 extern float ps_ssfx_gloss_factor;
 extern Fvector3 ps_ssfx_gloss_minmax;
-extern BOOL ps_ssfx_terrain_grass_align;
-extern float ps_ssfx_terrain_grass_slope;

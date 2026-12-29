@@ -13,6 +13,7 @@
 //
 // Bit layout MUST match WorldSpec* in vk_pipeline_cache.h:
 //   bit0 POM   bit1 SNOW   bit2 WET   bit3 IBL   bit4 DEBUG   bit5 FEEDBACK
+//   bit6 DDGI  (constant_id 7 = RR guides, keyed separately — see below)
 #ifndef WORLD_VARIANTS_GLSL
 #define WORLD_VARIANTS_GLSL
 
@@ -27,5 +28,22 @@ layout(constant_id = 4) const bool SPEC_DEBUG = true;   // any r_*_debug view ac
 // Кордон 23-07-2026); the occluded-fragment cost is solved by the EARLY_ZTEST
 // shader twin on no-z-write statics pipelines, NOT by toggling this bit.
 layout(constant_id = 5) const bool SPEC_FEEDBACK = true;
+// DDGI probe field in the ambient term (r_ddgi_light). False compiles the whole
+// lookup away — 16 atlas taps and the eight-probe loop with them — so the volume
+// costs a surface exactly nothing while it is off, which is also what keeps the
+// off path bit-identical to the shader that existed before it.
+layout(constant_id = 6) const bool SPEC_DDGI = true;
+// DLSS Ray Reconstruction guide writes (r_dlss_rr). Unlike every other bit here
+// this one is NOT part of the WorldSpec mask: it is stamped straight from
+// PipelineCache::Key::rrGuides, because it must track the ATTACHMENT LIST
+// exactly. False DCEs the EnvBRDFApprox2 evaluation and the three stores — which
+// matters, because the guide outputs are declared unconditionally (writes to a
+// location with no attachment are discarded) and the world FS is the hottest
+// shader in the renderer; "discarded" must not mean "computed anyway".
+layout(constant_id = 7) const bool SPEC_RRGUIDE = true;
+// A lamp in this frame has a shadow map (spot tile / point cube) or the flashlight
+// cookie (vk_env_light: WS_LAMPSH). Off compiles the per-lamp shadow lookups out of
+// shadeDynLight -- on GM20B they alone took the R1 terrain from 40 to 64 registers.
+layout(constant_id = 8) const bool SPEC_LAMPSH = true;
 
 #endif

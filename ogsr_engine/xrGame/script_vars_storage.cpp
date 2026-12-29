@@ -5,7 +5,7 @@
 //	Author		: Alexander Petrov
 //	Description : global script vars class, with saving content to savegame
 ////////////////////////////////////////////////////////////////////////////
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "alife_space.h"
 #include "script_vars_storage.h"
 #include "script_net_packet.h"
@@ -131,6 +131,11 @@ int CScriptVarsTable::load(IReader& memory_stream)
 
         if (LUA_TNETPACKET == sv.eff_type())
         {
+            if (sv.size > sizeof(sv.P->B.data) || memory_stream.elapsed() < sizeof(u32) + size_t(sv.size))
+            {
+                Debug.fatal(DEBUG_INFO, "Invalid saved packet size %u in table %s", sv.size, name());
+                return loaded;
+            }
             sv.P = xr_new<NET_Packet>();
             sv.P->B.count = sv.size;
             sv.P->r_seek(memory_stream.r_u32());

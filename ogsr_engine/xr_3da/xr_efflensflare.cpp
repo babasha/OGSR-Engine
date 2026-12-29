@@ -5,11 +5,11 @@
 #include "../COMMON_AI/object_broker.h"
 
 #include "xr_efflensflare.h"
-#include "igame_persistent.h"
+#include "IGame_Persistent.h"
 #include "Environment.h"
 #include "bone.h"
 #include "xr_object.h"
-#include "igame_level.h"
+#include "IGame_Level.h"
 
 #define BLEND_SPEED 4.0f
 
@@ -340,7 +340,18 @@ void CLensFlare::OnFrame(shared_str id)
     collide::ray_defs RD(TP.P, TP.D, TP.f, CDB::OPT_CULL, collide::rqtBoth);
     float fVisResult = 0.0f;
 
-    for (int i = 0; i < MAX_RAYS; ++i)
+    // ⭐One ray a frame, round robin (11-10): 📏Switch, a fight -- CLensFlare::OnFrame was 3.1% of the main thread, all
+    // of it these five RayQuery calls (static + dynamic). The flare blends its visibility over time (BLEND_SPEED), so a
+    // ray refreshed every 5th frame (~80 ms) looks the same. All five on the first frame and after a jump of the camera.
+    if (m_ray_cam.distance_to_sqr(Device.vCameraPosition) > 2.f * 2.f)
+        m_ray_full = true;
+    m_ray_cam.set(Device.vCameraPosition);
+    const int ray_first = m_ray_full ? 0 : int(m_ray_next % MAX_RAYS);
+    const int ray_last = m_ray_full ? MAX_RAYS : ray_first + 1;
+    m_ray_full = false;
+    ++m_ray_next;
+
+    for (int i = ray_first; i < ray_last; ++i)
     {
         TP.D = vSunDir;
         TP.D.add(Fvector().mul(vecSx, RayDeltas[i].x));
@@ -371,9 +382,11 @@ void CLensFlare::OnFrame(shared_str id)
             }
         }
 
-        fVisResult += TP.vis;
+        m_ray_vis[i] = TP.vis;
     }
 
+    for (int i = 0; i < MAX_RAYS; ++i)
+        fVisResult += m_ray_vis[i];
     fVisResult *= (1.0f / static_cast<float>(MAX_RAYS));
 
     blend_lerp(fBlend, fVisResult, BLEND_SPEED, Device.fTimeDelta);

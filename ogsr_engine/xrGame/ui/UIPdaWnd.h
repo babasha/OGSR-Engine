@@ -4,81 +4,31 @@
 #include "UIPdaAux.h"
 #include "../encyclopedia_article_defs.h"
 
-class CInventoryOwner;
-class CUIFrameLineWnd;
-class CUIButton;
-class CUITabControl;
-class CUIStatic;
-class CUIMapWnd;
-class CUIEncyclopediaWnd;
-class CUIDiaryWnd;
-class CUIActorInfoWnd;
-class CUIStalkersRankingWnd;
-class CUIEventsWnd;
-class CUIPdaContactsWnd;
-
+// ⭐13-10-2026: the MODEL of the PDA only. What the player sees is the RmlUi screen (ui_rml_pda.cpp); the legacy view
+// -- the 1024x768 frame with its seven tabs (CUIMapWnd, CUIEventsWnd, CUIDiaryWnd, CUIEncyclopediaWnd,
+// CUIPdaContactsWnd, CUIActorInfoWnd, CUIStalkersRankingWnd) and the user-mark window CUIPdaSpot -- is deleted. Kept
+// is what the game still talks to: the active tab (P / M / C, a tutorial step, the 3D PDA in the hands), "this part
+// changed" (PdaContentsChanged -> the HUD's flashing icon, g_pda_info_state, the screen's dirty tabs) and the 3D PDA's
+// joystick animation targets (PDA.cpp). It stays a CUIDialogWnd that is never shown: Lua's get_pda_wnd() hands it out
+// as a window, and code asking "is the PDA up?" of it gets the honest answer, no.
 class CUIPdaWnd : public CUIDialogWnd
 {
 private:
     typedef CUIDialogWnd inherited;
 
-protected:
-    //элементы декоративного интерфейса
-    CUIFrameLineWnd* UIMainButtonsBackground;
-    CUIFrameLineWnd* UITimerBackground;
-
-    // кнопки PDA
-    CUITabControl* UITabControl;
-
-    // Установить игровое время
-    void UpdateDateTime();
-    void DrawUpdatedSections();
-
-protected:
-    // Бэкграунд
-    CUIStatic* UIMainPdaFrame;
-    CUIStatic* m_updatedSectionImage;
-    CUIStatic* m_oldSectionImage;
-
-    // Текущий активный диалог
-    CUIWindow* m_pActiveDialog;
-    xr_vector<Fvector2> m_sign_places_main;
-
 public:
-    EPdaTabs m_pActiveSection;
-    // Поддиалоги PDA
-    CUIMapWnd* UIMapWnd;
-    CUIPdaContactsWnd* UIPdaContactsWnd;
-    CUIEncyclopediaWnd* UIEncyclopediaWnd;
-    CUIDiaryWnd* UIDiaryWnd;
-    CUIActorInfoWnd* UIActorInfo;
-    CUIStalkersRankingWnd* UIStalkersRanking;
-    CUIEventsWnd* UIEventsWnd;
-    virtual void Reset();
+    EPdaTabs m_pActiveSection{eptNoActiveTab};
 
-public:
-    CUIPdaWnd();
-    virtual ~CUIPdaWnd();
-
-    virtual void Init();
-
-    virtual void SendMessage(CUIWindow* pWnd, s16 msg, void* pData = NULL);
-
-    virtual void Draw();
-    virtual void Update();
-    virtual void Show();
-    virtual void Hide();
-    virtual bool OnMouse(float x, float y, EUIMessages mouse_action) override;
-    void MouseMovement(float x, float y);
-    virtual bool OnKeyboard(int dik, EUIMessages keyboard_action) override;
+    CUIPdaWnd() = default;
+    virtual ~CUIPdaWnd() = default;
 
     void SetActiveSubdialog(EPdaTabs section);
     virtual bool StopAnyMove() { return false; }
 
     void PdaContentsChanged(pda_section::part type, bool = true, bool = false);
+    virtual void Reset(); // also the scripts' ranking list (actor_stats.add_to_ranking)
 
-    Fvector2 last_cursor_pos{};
-    bool bButtonL{}, bButtonR{};
+    // the 3D PDA's joystick bone (CPda::UpdateHudAdditional)
     Fvector target_joystickrot{}, joystickrot{};
     float target_buttonpress{}, buttonpress{};
 

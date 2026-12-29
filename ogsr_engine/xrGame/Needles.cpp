@@ -8,7 +8,7 @@
 // BlackDrops - черные капли
 ///////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "Needles.h"
 #include "PhysicsShell.h"
 

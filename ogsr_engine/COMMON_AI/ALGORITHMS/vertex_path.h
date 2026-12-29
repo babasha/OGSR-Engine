@@ -12,7 +12,7 @@ template <bool bEuclidianHeuristics = true>
 struct CVertexPath
 {
 #pragma pack(push, 1)
-    template <template <typename _T> class T1>
+    template <template <typename> class T1>
     struct DataStoragePath
     {
         struct __vertex : public T1<__vertex>
@@ -20,7 +20,7 @@ struct CVertexPath
     };
 #pragma pack(pop)
 
-    template <template <typename _T> class _vertex>
+    template <template <typename> class _vertex>
     class CDataStorage
     {
     public:

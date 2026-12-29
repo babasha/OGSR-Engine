@@ -24,7 +24,7 @@ struct DynLight {
 
 layout(set = ENV_SET, binding = 0) uniform Lighting {
     vec4 sun_dir;        // xyz = travel dir (downward)
-    vec4 sun_color;      // rgb (final: r_sun_boost premultiplied)
+    vec4 sun_color;      // rgb final (vk_env_light SunRadiance), w = balanced transport
     vec4 hemi_color;     // rgb
     vec4 ambient;        // rgb (final: r_ambient_floor added)
     mat4 sun_vp;         // sun light view-proj (far cached map lookup)
@@ -54,7 +54,11 @@ layout(set = ENV_SET, binding = 0) uniform Lighting {
     vec4 pom_params7;    // SSS puddles: x=enable, y=level (coverage), z=mud print POM carve depth (r_mud_depth), w=macro scale
     vec4 cluster_params; // x=sliceScale, y=sliceBias, z=near, w=enable (0 off, 1 on, 2 debug)
     vec4 cluster_params2;// x=gridX, y=gridY, z=gridZ, w=maxLightsPerCluster
-    vec4 light_occ;      // x=enable, y=bury bias, z=march bias, w=strength (terrain/static light occlusion)
+    vec4 lamp_terrain;   // x = bitmask over lights[0..15]: the lamp stands in another sector than the ground above it
+                         //     (basement, bunker) -> it never reaches the terrain (vk_light.cpp);
+                         // y = 1: the flashlight's shadow x cookie is in the half-res sun mask's A (r_flash_mask, the R1
+                         //     receivers read it there and stay on the light variant);
+                         // z = r_terra_probe (the R1 terrain's sub-experiments 7..13 on the terrain alone); w unused
     vec4 sf_params;      // Surface Field: x=enable (r_sf), y=debug view (r_sf_debug 0..5), z=derive eps m (r_sf_eps), w=snow amount (r_snow)
     // Snow footprint deformation: a ring of recent foot contacts (vk_env_light fills
     // from Skinned_CollectFeet). snow_displace.glsl (VS) carves the snow at these.
@@ -95,6 +99,8 @@ layout(set = ENV_SET, binding = 0) uniform Lighting {
     // grass strength (0..1). spotShadowF picks y for flashlight tiles, spot_params.x else.
     // z = texture mip-LOD bias, log2(render/display) ≤ 0 — set when DLSS renders below
     // display res so material fetches keep display-res texture detail (0 otherwise).
+    // |w| = the corner of each atlas tile the spot maps are rendered into (r_spot_scale,
+    // 1 = the whole tile), w < 0 = the one-gather 2x2 PCF instead of 3x3 (r_spot_pcf 0).
     vec4 spot_flash;
     // Terrain DEPTH OFFSET (r_pom_zoff, SSFX port): x = strength (0 = off, 1 = SSFX
     // 0.11 m). Sinks terrain gl_FragDepth into the POM cracks in BOTH the depth
@@ -131,7 +137,7 @@ layout(set = ENV_SET, binding = 0) uniform Lighting {
     // asphalt collects nothing — the water level only ever sees centimetre texture
     // relief. x blends the Surface Field's concavity (SF_Concavity, the top-down map)
     // into the macro placement instead. Appended last (prefix-safe).
-    vec4 puddle_geo;         // x = geo blend 0..1, y = wet reflection range (m), z = terrain detail range (m), w reserved
+    vec4 puddle_geo;         // x = geo blend 0..1, y = wet reflection range (m), z = terrain detail range (m), w = 0 normal | 1 + v when sun shadow maps are off (v = camera sun visibility 0..1)
     // Material normal+gloss on statics (bump_common.glsl). x = normal strength
     // (r_bump), y = debug view (r_bump_debug: 1 world normal, 2 gloss), z = gloss
     // scale into IBL roughness (r_gloss_scale), w reserved. Appended last.
@@ -144,8 +150,38 @@ layout(set = ENV_SET, binding = 0) uniform Lighting {
     vec4 waterlvl;
     // SWASH FOAM left on bared ground. x = strength (0 = off), y = the exponent
     // that turns the wetness map's own decay into a two-second foam clock (see
-    // shoreFoam), z = time (s) for the drift, w reserved. Appended last.
+    // shoreFoam), z = drift time (s), w = reflection tier + temporal phase. Appended last.
     vec4 shorefoam;
+    // DDGI probe volume in the LIGHTING (vk_ddgi, bindings 34/35/36). x = how much
+    // of the sky-hemisphere fill the probe field replaces (r_ddgi_light x "the
+    // volume is live"; 0 = the analytic path, untouched), y = how strongly the
+    // BAKED sky access still multiplies the probe answer (r_ddgi_light_bake) —
+    // the lightmap is the only thing in this renderer that knows about tree
+    // crowns, which the collision BVH the probes trace does not contain.
+    // z = how much of that GI term comes from the FINAL GATHER (binding 37,
+    // vk_pass_gather) instead of the probe lookup — the same quantity resolved per
+    // pixel by a traced ray, so it is a blend between two estimates and not an
+    // addition. 0 whenever the gather has produced no image, which is what keeps a
+    // receiver from sampling a target that has never been written.
+    // w reserved. Appended last (prefix-safe).
+    vec4 ddgi_params;
+    // FINAL GATHER upsample (r_gather_upsample). x = 1 → bilateral 4-tap upsample of
+    // the half-res gather (weights by the view-depth the resolve puts in its alpha),
+    // 0 → the single bilinear tap this renderer used before.
+    // y = 1 → the gather also published a 2-BAND SH this frame (r_gather_sh, binding
+    // 38) and the receiver re-evaluates it for its own shading normal instead of
+    // reading one flat colour; 0 whenever that image is not bound.
+    // z = how strongly the directional term counts (r_gather_sh_k) — 1 is the
+    // calibrated value, above it the reconstruction is deliberately exaggerated to
+    // make the term visible in an A/B. w reserved. Appended last (prefix-safe).
+    vec4 gather_params;
+    // Sky SH9 coefficients mirrored from the binding-31 SSBO (same 9 x vec4 layout); valid when sh_params.w == 1.
+    // A fragment shader's UBO is a hardware cbuf on GM20B, the SSBO is 9 global loads per pixel. Appended last.
+    vec4 sky_sh[9];
+    vec4 fog_sky;        // 10-10: rgb = sky tint (sky_color x 1.7, linear), w = horizon band; 0 = flat fog_color (nx_fog.glsl)
+#ifdef DETAIL_ACTORS
+    vec4 grass_actors[2][4]; // [current, previous][player, three nearby actors]
+#endif
 } L;
 
 // Splat-mask UV: baked world-space mask (mask-less maps) or the material's own
@@ -179,6 +215,17 @@ layout(set = ENV_SET, binding = 7)  uniform samplerCube uSky1;         // sky am
 layout(set = ENV_SET, binding = 8)  uniform sampler2D   uAO;           // GTAO (half-res, bilinear upsample)
 layout(set = ENV_SET, binding = 9)  uniform sampler2D   uRainMap;      // top-down rain occlusion (wetness mask)
 layout(set = ENV_SET, binding = 10) uniform sampler2D   uSpotCookie;   // flashlight beam texture (cookie)
+// The projective texture of light i at a point (R4 lamp texture). One light a
+// frame carries it, the others are white.
+vec3 spotCookie(int i, vec3 wp)
+{
+    if (i != int(L.shadow_params.x) || L.shadow_params.z < 0.5) return vec3(1.0);
+    vec4 c = L.spot_vp * vec4(wp, 1.0);
+    if (c.w <= 0.0) return vec3(1.0);
+    vec2 uv = (c.xy / c.w) * 0.5 + 0.5;
+    uv.y = 1.0 - uv.y;
+    return textureLod(uSpotCookie, clamp(uv, 0.0, 1.0), 0.0).rgb;
+}
 layout(set = ENV_SET, binding = 11) uniform sampler2D   uWater;        // water depth (flow sim, metres)
 layout(set = ENV_SET, binding = 12) uniform sampler2D   uFlow;         // water velocity (flow sim, uv/sec)
 layout(set = ENV_SET, binding = 13) uniform sampler2D   uGround;       // top-down ground-height (statics+terrain, no trees)

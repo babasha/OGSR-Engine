@@ -1,4 +1,4 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "UIEditBox.h"
 #include "UIEditBoxEx.h"
 

@@ -1,13 +1,13 @@
 #include "stdafx.h"
 
 #include "Rain.h"
-#include "igame_persistent.h"
-#include "environment.h"
+#include "IGame_Persistent.h"
+#include "Environment.h"
 
 #include "../xr_3da/perlin.h"
 
-#include "render.h"
-#include "igame_level.h"
+#include "Render.h"
+#include "IGame_Level.h"
 #include "xr_object.h"
 
 CPerlinNoise1D* RainPerlin;
@@ -58,7 +58,7 @@ void CEffect_Rain::Prepare(Fvector2& offset, Fvector3& axis, float W_Velocity, f
 }
 
 // Born
-void CEffect_Rain::Born(Item& dest, float radius, float speed)
+void CEffect_Rain::Born(Item& dest, float radius, float speed, collide::rq_target tgt)
 {
     ZoneScoped;
 
@@ -88,8 +88,57 @@ void CEffect_Rain::Born(Item& dest, float radius, float speed)
     // Born
 
     float height = max_distance;
-    const BOOL b_hit = RayPick(dest.P, dest.D, height, collide::rqtBoth);
+    const BOOL b_hit = RayPickCached(dest.P, dest.D, height, tgt);
     RenewItem(dest, height, b_hit);
+}
+
+// 10-10 (see Rain.h): the top of the static geometry under a 0.5 m cell, one vertical ray the first time it is asked.
+float CEffect_Rain::HeightAt(float x, float z, float top)
+{
+    if (hcells.empty())
+        hcells.resize(kHCells);
+    const s32 kx = iFloor(x * (1.f / kHCell)), kz = iFloor(z * (1.f / kHCell));
+    HCell& c = hcells[(u32(kx) * 73856093u ^ u32(kz) * 19349663u) & (kHCells - 1)];
+    if (c.kx == kx && c.kz == kz && top <= c.top + 5.f)   // a camera 5+ m higher may see a roof the old ray started under
+        return c.y;
+    ++hprobes;
+    const Fvector s{(float(kx) + .5f) * kHCell, top, (float(kz) + .5f) * kHCell};
+    float range = max_distance * 2.f;
+    c.kx = kx;
+    c.kz = kz;
+    c.top = top;
+    c.y = RayPick(s, Fvector{0.f, -1.f, 0.f}, range, collide::rqtStatic) ? top - range : kHNone;
+    return c.y;
+}
+
+BOOL CEffect_Rain::RayPickCached(const Fvector& s, const Fvector& d, float& range, collide::rq_target tgt)
+{
+    // only what the cache can answer: the static level, a ray that falls
+    if (!hcache || tgt != collide::rqtStatic || d.y > -0.2f)
+        return RayPick(s, d, range, tgt);
+    const float inv = -1.f / d.y;   // metres along the ray per metre of fall
+    const float top = s.y;
+    float t = range + 1.f;
+    float h = HeightAt(s.x, s.z, top);
+    if (h > kHNone)
+        t = (s.y - h) * inv;
+    // the slanted ray against the height field: where it crosses the surface under its own point (2-3 steps converge for
+    // the drift a drop has; over an eave it settles on one side or the other, a splash 0.25 m off at worst)
+    for (int i = 0; i < 3 && t <= range; ++i)
+    {
+        const float hx = HeightAt(s.x + d.x * t, s.z + d.z * t, top);
+        const float tn = (hx > kHNone) ? (s.y - hx) * inv : range + 1.f;
+        if (_abs(tn - t) < 0.1f)
+        {
+            t = tn;
+            break;
+        }
+        t = tn;
+    }
+    if (t > range)
+        return FALSE;
+    range = t < 0.f ? 0.f : t;   // the surface above the start: the drop ends at once (RayPick would hit at ~0)
+    return TRUE;
 }
 
 BOOL CEffect_Rain::RayPick(const Fvector& s, const Fvector& d, float& range, collide::rq_target tgt)

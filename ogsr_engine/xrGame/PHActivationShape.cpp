@@ -1,10 +1,10 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "PHObject.h"
 #include "Physics.h"
 #include "MathUtils.h"
-#include "phvalidevalues.h"
+#include "PHValideValues.h"
 #include "PHActivationShape.h"
-#include "Extendedgeom.h"
+#include "ExtendedGeom.h"
 #include "SpaceUtils.h"
 #include "MathUtils.h"
 #include "../xr_3da/GameMtlLib.h"
@@ -12,29 +12,16 @@
 #include "PHWorld.h"
 #include "ode/src/util.h"
 
-#ifdef DEBUG
-#include "PHDebug.h"
-#endif // DEBUG
-
 #include "PHDynamicData.h"
 #include "PHSynchronize.h"
-#include "phnetstate.h"
+#include "PHNetState.h"
+#include "PhysicsShellHolder.h" // [ph activate] the name of the object
 static float max_depth = 0.f;
 static float friction_factor = 0.f;
 static float cfm = 1.e-10f;
 static float erp = 1.f;
-#ifdef DEBUG
-#define CHECK_POS(pos, msg, br) \
-    if (!valid_pos(pos, phBoundaries)) \
-    { \
-        Msg("pos:%f,%f,%f", pos.x, pos.y, pos.z); \
-        Msg(msg); \
-        VERIFY(!br); \
-    }
-
-#else
+int g_ph_activate_stall = 15; // ph_activate_stall: steps without the depth going down before the search gives up; 0 = the stock 10 x 15
 #define CHECK_POS(pos, msg, br)
-#endif
 void ActivateTestDepthCallback(bool& do_colide, bool bo1, dContact& c, SGameMtl* material_1, SGameMtl* material_2)
 {
     if (do_colide && !material_1->Flags.test(SGameMtl::flPassable) && !material_2->Flags.test(SGameMtl::flPassable))
@@ -139,27 +126,19 @@ void CPHActivationShape::Destroy()
 }
 bool CPHActivationShape::Activate(const Fvector need_size, u16 steps, float max_displacement, float max_rotation, bool un_freeze_later /*	=false*/)
 {
-#ifdef DEBUG
-    if (ph_dbg_draw_mask.test(phDbgDrawDeathActivationBox))
-    {
-        DBG_OpenCashedDraw();
-        Fmatrix M;
-        PHDynamicData::DMXPStoFMX(dBodyGetRotation(m_body), dBodyGetPosition(m_body), M);
-        Fvector v;
-        dGeomBoxGetLengths(m_geom, cast_fp(v));
-        v.mul(0.5f);
-        DBG_DrawOBB(M, v, D3DCOLOR_XRGB(0, 255, 0));
-    }
-#endif
     VERIFY(m_geom && m_body);
+    const u64 prof_t0 = CPU::QPC(); // [ph activate]
     CPHObject::activate();
-    ph_world->Freeze();
+    ph_world_freeze_scope freeze; // unfreezes on any path out of this function
     UnFreeze();
+    const u32 objects_touch = ph_world->ObjectsNumber(); // should be 1: the frozen world and this box
     max_depth = 0.f;
 
     dGeomUserDataSetObjectContactCallback(m_geom, GetMaxDepthCallback);
     // ph_world->Step();
     ph_world->StepTouch();
+    const float max_depth_touch = max_depth; // [ph activate] the summed depth it starts from
+    const u64 prof_touch = CPU::QPC();
     u16 num_it = 15;
     float fnum_it = float(num_it);
     float fnum_steps = float(steps);
@@ -191,6 +170,16 @@ bool CPHActivationShape::Activate(const Fvector need_size, u16 steps, float max_
     bool ret = false;
     V_PH_WORLD_STATE temp_state;
     ph_world->GetState(temp_state);
+    // [ph activate]: 📏08-10-2026 Switch v223/v229 a weapon falling out of a dead
+    // NPC's hands = ph.correct_spawn 25-39 ms; the sampler puts it all in the
+    // collisions of these steps (up to 10 x 15 world steps). The stall cut ends
+    // the search once the depth has not gone down by a tenth for ph_activate_stall
+    // steps: a box wedged where it cannot get out (a corpse, a wall) used to run
+    // all 150 and end in the same place, with ret false.
+    const float depth0 = max_depth_touch;
+    u32 nsteps = 0, max_objects = 0;
+    bool stalled = false; // this size step gave up
+    u32 stalls = 0;
     for (int m = 0; steps > m; ++m)
     {
         // float param =fnum_steps_r*(1+m);
@@ -198,6 +187,9 @@ bool CPHActivationShape::Activate(const Fvector need_size, u16 steps, float max_
         size.add(step_size);
         dGeomBoxSetLengths(m_geom, size.x, size.y, size.z);
         u16 attempts = 10;
+        float best_depth = flt_max;
+        u32 since_best = 0;
+        stalled = false;
         do
         {
             ret = false;
@@ -205,6 +197,8 @@ bool CPHActivationShape::Activate(const Fvector need_size, u16 steps, float max_
             {
                 max_depth = 0.f;
                 ph_world->Step();
+                ++nsteps;
+                max_objects = std::max(max_objects, u32(ph_world->ObjectsNumber()));
                 CHECK_POS(Position(), "pos after ph_world->Step()", false);
                 ph_world->CutVelocity(max_vel, max_a_vel);
                 CHECK_POS(Position(), "pos after CutVelocity", true);
@@ -214,30 +208,40 @@ bool CPHActivationShape::Activate(const Fvector need_size, u16 steps, float max_
                     ret = true;
                     break;
                 }
+                if (max_depth < best_depth * 0.9f)
+                {
+                    best_depth = max_depth;
+                    since_best = 0;
+                }
+                else if (g_ph_activate_stall > 0 && ++since_best >= u32(g_ph_activate_stall))
+                {
+                    stalled = true;
+                    break;
+                }
             }
             attempts--;
-        } while (!ret && attempts > 0);
-#ifdef DEBUG
-        Msg("correction attempts %d", 10 - attempts);
-#endif
+        } while (!ret && !stalled && attempts > 0);
+        stalls += stalled;
+    }
+    {
+        const double ms = 1000.0 * double(CPU::QPC() - prof_t0) / double(CPU::QPCFreq());
+        static u32 s_logs = 0;
+        if (ms >= 3.0 && s_logs < 64)
+        {
+            ++s_logs;
+            const CPhysicsShellHolder* ref = retrieveGeomUserData(m_geom)->ph_ref_object;
+            const double touch_ms = 1000.0 * double(prof_touch - prof_t0) / double(CPU::QPCFreq());
+            Msg("~ [ph activate] '%s' %.1f ms: touch %.1f ms (objects %u), %u steps (%.2f ms each), objects up to %u, depth %.3f -> %.3f%s, box %.2f x %.2f x %.2f",
+                ref ? ref->cName().c_str() : "?", ms, touch_ms, objects_touch, nsteps, nsteps ? (ms - touch_ms) / nsteps : 0.0, max_objects, depth0, max_depth,
+                ret ? "" : stalls ? " STALLED (cut)" : " not resolved", need_size.x, need_size.y, need_size.z);
+        }
     }
     RestoreVelocityState(temp_state);
     CHECK_POS(Position(), "pos after RestoreVelocityState(temp_state);", true);
-    if (!un_freeze_later)
-        ph_world->UnFreeze();
-#ifdef DEBUG
-    if (ph_dbg_draw_mask.test(phDbgDrawDeathActivationBox))
-    {
-        DBG_OpenCashedDraw();
-        Fmatrix M;
-        PHDynamicData::DMXPStoFMX(dBodyGetRotation(m_body), dBodyGetPosition(m_body), M);
-        Fvector v;
-        v.set(need_size);
-        v.mul(0.5f);
-        DBG_DrawOBB(M, v, D3DCOLOR_XRGB(0, 255, 255));
-        DBG_ClosedCashedDraw(30000);
-    }
-#endif
+    if (un_freeze_later)
+        freeze.release(); // the caller unfreezes; not ours to end
+    else
+        freeze.unfreeze();
     return ret;
 }
 const Fvector& CPHActivationShape::Position() { return cast_fv(dBodyGetPosition(m_body)); }

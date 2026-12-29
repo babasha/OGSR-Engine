@@ -2,9 +2,9 @@
 
 #include "../xrCDB/ISpatial.h"
 
-#include "isheduled.h"
-#include "irenderable.h"
-#include "icollidable.h"
+#include "ISheduled.h"
+#include "IRenderable.h"
+#include "ICollidable.h"
 
 class IObjectPhysicsCollision;
 class IPhysicsShell;
@@ -62,9 +62,6 @@ protected:
     svector<SavedPosition, 4> PositionStack;
 
 public:
-#ifdef DEBUG
-    u32 dbg_update_cl;
-#endif
     std::atomic_uint dwFrame_UpdateCL{};
     std::atomic_uint dwFrame_AsCrow{};
 

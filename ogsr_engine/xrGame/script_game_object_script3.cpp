@@ -6,7 +6,7 @@
 //	Description : XRay Script game object script export
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "script_game_object.h"
 #include "alife_space.h"
 #include "script_entity_space.h"
@@ -28,7 +28,7 @@
 #include "script_zone.h"
 #include "relation_registry.h"
 #include "GameTask.h"
-#include "car.h"
+#include "Car.h"
 #include "sight_manager_space.h"
 #include "../xr_3da/IGame_Persistent.h"
 
@@ -410,7 +410,6 @@ class_<CScriptGameObject> script_register_game_object2(class_<CScriptGameObject>
         // KD
 
         // by Real Wolf 11.07.2014
-        .def("get_cell_item", &CScriptGameObject::GetCellItem)
         .def("get_bone_name", &CScriptGameObject::GetBoneName)
 
         .def("get_hud_item_state", &CScriptGameObject::GetHudItemState)

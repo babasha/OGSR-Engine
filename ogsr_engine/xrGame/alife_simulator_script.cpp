@@ -6,7 +6,7 @@
 //	Description : ALife Simulator script export
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "alife_simulator.h"
 #include "ai_space.h"
 #include "alife_object_registry.h"
@@ -18,7 +18,8 @@
 #include "alife_spawn_registry.h"
 #include "alife_registry_container.h"
 #include "xrServer.h"
-#include "level.h"
+#include "alife_ext_hooks.h"
+#include "Level.h"
 #include "GameObject.h"
 
 namespace detail
@@ -58,15 +59,51 @@ bool valid_object_id(const CALifeSimulator* self, ALife::_OBJECT_ID object_id)
     return (object_id != 0xffff);
 }
 
+// ⭐alife():object(name) БЫЛ ПОЛНЫМ ПРОХОДОМ РЕЕСТРА НА КАЖДЫЙ ВЫЗОВ.
+// 📏05-10-2026 (прибор ogsr_gulag_prof): апдейт смарта val_smart_monster_lair_7
+// почти целиком -- одно условие {=gulag_population_ge =gulag_empty ...}; каждая
+// его функция зовёт xr_gulag.get_gulag_by_name -> alife():object(name), то есть
+// strcmp + виртуальный name_replace() по ВСЕМ объектам ALife (десятки тысяч,
+// включая патроны в рюкзаках). ПК 0.7-0.9 мс на условие, Switch ~5 мс на смарт.
+// Теперь найденный id запоминается по имени. Попадание ПРОВЕРЯЕТСЯ (объект с
+// этим id есть и называется так же), иначе -- прежний проход. Промах (имени нет)
+// стоит, как раньше: отрицательный ответ не кэшируется, объект может появиться.
+// ⚠Кэшируются только найденные имена -- память под реально спрашиваемые, а не
+// под весь реестр (Switch).
+namespace
+{
+std::mutex s_name_cache_lock;
+xr_unordered_map<const void*, std::pair<shared_str, ALife::_OBJECT_ID>> s_name_cache; // ключ -- строка в доке shared_str
+} // namespace
+
 CSE_ALifeDynamicObject* alife_object(const CALifeSimulator* self, LPCSTR name)
 {
     VERIFY(self);
+    if (!name)
+        return (0);
+
+    const shared_str key(name);
+    {
+        std::scoped_lock lock(s_name_cache_lock);
+        const auto it = s_name_cache.find(key.c_str());
+        if (it != s_name_cache.end())
+        {
+            CSE_ALifeDynamicObject* obj = self->objects().object(it->second.second, true);
+            if (obj && xr_strcmp(obj->name_replace(), name) == 0)
+                return obj;
+            s_name_cache.erase(it);
+        }
+    }
 
     for (CALifeObjectRegistry::OBJECT_REGISTRY::const_iterator it = self->objects().objects().begin(); it != self->objects().objects().end(); it++)
     {
         CSE_ALifeDynamicObject* obj = it->second;
         if (xr_strcmp(obj->name_replace(), name) == 0)
+        {
+            std::scoped_lock lock(s_name_cache_lock);
+            s_name_cache[key.c_str()] = {key, it->first};
             return (it->second);
+        }
     }
 
     return (0);
@@ -280,13 +317,6 @@ void CALifeSimulator__assign_story_id(CALifeSimulator* self, ALife::_OBJECT_ID _
     CSE_ALifeDynamicObject* obj = ai().alife().objects().object(_id);
     R_ASSERT(obj);
 
-#ifdef DEBUG
-    if (psAI_Flags.test(aiALife))
-    {
-        Msg("[LSS] Assigning story_id for object [%s][%s][%d][%x]", obj->name_replace(), obj->s_name.c_str(), obj->ID, obj);
-    }
-#endif
-
     if (!(ai().alife().story_objects().object(_story_id, true)))
     {
         obj->m_story_id = _story_id;
@@ -298,12 +328,6 @@ void CALifeSimulator__assign_story_id(CALifeSimulator* self, ALife::_OBJECT_ID _
 
 void CALifeSimulator__use_ai_locations(CALifeSimulator* self, CSE_Abstract* object, bool _use)
 {
-#ifdef DEBUG
-    if (psAI_Flags.test(aiALife))
-    {
-        Msg("[LSS] Assigning use of ai locations for object [%s][%s][%d][%x]", object->name_replace(), *object->s_name, object->ID, smart_cast<void*>(object));
-    }
-#endif
     CSE_ALifeDynamicObject* obj = ai().alife().objects().object(object->ID);
     R_ASSERT(obj);
 
@@ -407,7 +431,7 @@ void CALifeSimulator::script_register(lua_State* L)
                   .def("object", (CSE_ALifeDynamicObject * (*)(const CALifeSimulator*, ALife::_OBJECT_ID))(alife_object))
                   .def("object", (CSE_ALifeDynamicObject * (*)(const CALifeSimulator*, LPCSTR))(alife_object))
                   .def("object", (CSE_ALifeDynamicObject * (*)(const CALifeSimulator*, ALife::_OBJECT_ID, bool))(alife_object))
-                  .def("is_unloading", &is_unloading)
+                  .def("is_unloading", &CALifeSimulator::is_unloading)
                   .def("story_object", (CSE_ALifeDynamicObject * (*)(const CALifeSimulator*, ALife::_STORY_ID))(alife_story_object))
                   .def("set_switch_online", (void(CALifeSimulator::*)(ALife::_OBJECT_ID, bool))(&CALifeSimulator::set_switch_online))
                   .def("set_switch_offline", (void(CALifeSimulator::*)(ALife::_OBJECT_ID, bool))(&CALifeSimulator::set_switch_offline))
@@ -441,6 +465,10 @@ void CALifeSimulator::script_register(lua_State* L)
                   ,
               def("alife", &alife)];
 
+    // Optional out-of-tree game module registers its own global Lua functions
+    // here; null in the stock engine.
+    ALifeExt::fire_script_register(L);
+
     {
         if (story_ids.empty())
             generate_story_ids(story_ids, INVALID_STORY_ID, "story_ids", "INVALID_STORY_ID", "Invalid story id description (contains spaces)!", "INVALID_STORY_ID redifinition!",
@@ -468,37 +496,3 @@ void CALifeSimulator::script_register(lua_State* L)
     }
 }
 
-#if 0 // def DEBUG
-struct dummy {
-    int count;
-    lua_State* state;
-    int ref;
-};
-
-void CALifeSimulator::validate			()
-{
-	typedef CALifeSpawnRegistry::SPAWN_GRAPH::const_vertex_iterator	const_vertex_iterator;
-	const_vertex_iterator		I = spawns().spawns().vertices().begin();
-	const_vertex_iterator		E = spawns().spawns().vertices().end();
-	for ( ; I != E; ++I) {
-		luabind::wrap_base		*base = smart_cast<luabind::wrap_base*>(&(*I).second->data()->object());
-		if (!base)
-			continue;
-
-		if (!base->m_self.m_impl)
-			continue;
-
-		dummy					*_dummy = (dummy*)((void*)base->m_self.m_impl);
-		lua_State				**_state = &_dummy->state;
-		VERIFY2					(
-			base->m_self.state(),
-			make_string(
-				"0x%08x name[%s] name_replace[%s]",
-				*(int*)&_state,
-				(*I).second->data()->object().name(),
-				(*I).second->data()->object().name_replace()
-			)
-		);
-	}
-}
-#endif // DEBUG

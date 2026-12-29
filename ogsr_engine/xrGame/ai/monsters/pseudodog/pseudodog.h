@@ -1,6 +1,6 @@
 #pragma once
 
-#include "../BaseMonster/base_monster.h"
+#include "../basemonster/base_monster.h"
 #include "script_export_space.h"
 
 class CAI_PseudoDog : public CBaseMonster
@@ -33,7 +33,6 @@ public:
     virtual void reload(LPCSTR section);
 
     virtual bool ability_can_drag() { return true; }
-    virtual bool ability_psi_attack() { return true; }
 
     virtual void CheckSpecParams(u32 spec_params);
     // virtual void	play_effect_sound	();
@@ -43,11 +42,6 @@ public:
     virtual IStateManagerBase* create_state_manager();
 
 private:
-    /*
-    #ifdef DEBUG
-        virtual void	debug_on_key		(int key);
-    #endif
-    */
 
     DECLARE_SCRIPT_REGISTER_FUNCTION
 };

@@ -7,11 +7,11 @@
 #include "ShootingObject.h"
 #include "hud_item_object.h"
 #include "Actor_Flags.h"
-#include "..\Include/xrRender/KinematicsAnimated.h"
+#include "../Include/xrRender/KinematicsAnimated.h"
 #include "game_cl_single.h"
 #include "xrServer_Objects_ALife.h"
 #include "xrServer_Objects_ALife_Items.h"
-#include "actor.h"
+#include "Actor.h"
 #include "firedeps.h"
 
 // refs
@@ -395,7 +395,6 @@ public:
     //текущая дисперсия (в радианах) оружия с учетом используемого патрона
     float GetFireDispersion(bool with_cartridge);
     float GetFireDispersion(float cartridge_k);
-    //	const Fvector&			GetRecoilDeltaAngle	();
     virtual int ShotsFired() { return 0; }
 
     //параметы оружия в зависимоти от его состояния исправности
@@ -442,7 +441,6 @@ protected:
 
 protected:
     //для отдачи оружия
-    Fvector m_vRecoilDeltaAngle;
 
     //для сталкеров, чтоб они знали эффективные границы использования
     //оружия

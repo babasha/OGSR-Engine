@@ -1,14 +1,10 @@
 #pragma once
-#include "uigamecustom.h"
+#include "UIGameCustom.h"
 #include "ui/UIDialogWnd.h"
-#include "../xr_3da/NET_Server_Trash/net_utils.h"
+#include "../xr_3da/NET_Server_Trash/NET_utils.h"
 #include "game_graph_space.h"
 
-class CUIInventoryWnd;
-class CUITradeWnd;
 class CUIPdaWnd;
-class CUITalkWnd;
-class CUICarBodyWnd;
 class CInventory;
 
 class game_cl_Single;
@@ -42,10 +38,9 @@ public:
 
     virtual void HideShownDialogs();
 
-    CUIInventoryWnd* InventoryMenu;
+    // The inventory, the search, the trade and the talk are RmlUi screens
+    // (ui_rml_inv.cpp, reached through UIRml::); only the PDA is still a window.
     CUIPdaWnd* PdaMenu;
-    CUITalkWnd* TalkMenu;
-    CUICarBodyWnd* UICarBodyMenu;
     CChangeLevelWnd* UIChangeLevelWnd;
 
     void ShowHidePda(const bool show);
@@ -57,6 +52,11 @@ class CChangeLevelWnd : public CUIDialogWnd
     typedef CUIDialogWnd inherited;
     void OnCancel();
     void OnOk();
+    void SendChange();
+    void CancelMove();
+    // asked on RmlUi (level_change.rml) instead of drawn: the window only keeps the state
+    bool m_rml{};
+    void RmlDone();
 
 public:
     GameGraph::_GRAPH_ID m_game_vertex_id;
@@ -74,4 +74,6 @@ public:
     virtual void Show();
     virtual void Hide();
     virtual bool OnKeyboard(int dik, EUIMessages keyboard_action);
+    bool ShowRml();
+    bool ShownRml() const { return m_rml; }
 };

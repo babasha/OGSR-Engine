@@ -1,13 +1,13 @@
-#include "stdafx.h"
-#include "level.h"
+#include "StdAfx.h"
+#include "Level.h"
 #include "Level_Bullet_Manager.h"
-#include "xrserver.h"
+#include "xrServer.h"
 #include "game_cl_base.h"
-#include "xrmessages.h"
+#include "xrMessages.h"
 #include "../xr_3da/x_ray.h"
 #include "../xr_3da/device.h"
-#include "..\xr_3da\IGame_Persistent.h"
-#include "..\xr_3da\XR_IOConsole.h"
+#include "../xr_3da/IGame_Persistent.h"
+#include "../xr_3da/XR_IOConsole.h"
 #include "MainMenu.h"
 
 BOOL CLevel::net_Start(LPCSTR op_server, LPCSTR op_client)
@@ -150,7 +150,7 @@ bool CLevel::net_start5()
     };
     return true;
 }
-#include "hudmanager.h"
+#include "HUDManager.h"
 BOOL g_start_total_res = TRUE;
 xrServer::EConnect g_connect_server_err = xrServer::ErrConnect;
 

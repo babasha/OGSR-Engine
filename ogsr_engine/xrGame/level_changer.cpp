@@ -6,18 +6,18 @@
 //	Description : Level change object
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "level_changer.h"
-#include "hit.h"
-#include "actor.h"
-#include "xrserver_objects_alife.h"
-#include "level.h"
+#include "Hit.h"
+#include "Actor.h"
+#include "xrServer_Objects_ALife.h"
+#include "Level.h"
 #include "ai_object_location.h"
 #include "ai_space.h"
 #include "level_graph.h"
 #include "game_level_cross_table.h"
 
-#include "HudManager.h"
+#include "HUDManager.h"
 #include "UIGameSP.h"
 
 #include "patrol_path.h"
@@ -208,7 +208,7 @@ void CLevelChanger::ChangeLevel()
     }
 }
 
-#include "Debug_Renderer.h"
+#include "debug_renderer.h"
 
 void CLevelChanger::OnRender()
 {
@@ -219,7 +219,7 @@ void CLevelChanger::OnRender()
     xr_vector<CCF_Shape::shape_def>& l_shapes = ((CCF_Shape*)CFORM())->Shapes();
     xr_vector<CCF_Shape::shape_def>::iterator l_pShape;
 
-    constexpr u32 Color = D3DCOLOR_XRGB(255, 0, 255);
+    constexpr u32 Color = color_xrgb(255, 0, 255);
 
     for (l_pShape = l_shapes.begin(); l_shapes.end() != l_pShape; ++l_pShape)
     {

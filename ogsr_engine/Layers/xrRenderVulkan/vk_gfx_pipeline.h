@@ -55,6 +55,7 @@ public:
     explicit GfxPipelineBuilder(VkPipelineLayout layout);
 
     // ---- programmable stages (entry point is always "main") ----------------
+    GfxPipelineBuilder& Mesh(VkShaderModule m) { AddStage(VK_SHADER_STAGE_MESH_BIT_EXT,m); return *this; }
     GfxPipelineBuilder& Vert(VkShaderModule m, const VkSpecializationInfo* spec = nullptr);
     GfxPipelineBuilder& Frag(VkShaderModule m, const VkSpecializationInfo* spec = nullptr);
     GfxPipelineBuilder& Geom(VkShaderModule m);
@@ -104,6 +105,7 @@ public:
     // The pointed-to struct must outlive Build().
     GfxPipelineBuilder& RenderingNext(const void* p);
     GfxPipelineBuilder& CreateFlags(VkPipelineCreateFlags f);
+    GfxPipelineBuilder& FixedStats(VkPipelineCreateFlags f) { m_fixedStats = true; return CreateFlags(f); }
 
     // Creates the pipeline against the shared cache. `tagFmt` is printf-style
     // and names the pipeline in the failure log (no success log — call sites
@@ -149,6 +151,32 @@ private:
 
     const void*             m_renderingNext = nullptr;
     VkPipelineCreateFlags   m_flags = 0;
+    bool                    m_fixedStats = false;
 };
+
+// ============================================================================
+// PIPELINE STATISTICS (VK_KHR_pipeline_executable_properties) — what the DRIVER
+// compiled a pipeline into: registers per stage, occupancy, spill, instruction
+// count. It exists because this renderer keeps measuring deltas that the removed
+// WORK cannot explain — the crown ubershader priced one varying and five ALU ops
+// at 0.45 ms — and "that smells like an occupancy cliff" is a guess. This turns it
+// into a printed number, for any pipeline, not just the trees.
+//
+// TWO-PART CONTRACT, and getting it wrong yields an empty report rather than an
+// error: the statistics only exist for pipelines CREATED with the capture bit, so
+// r_pipe_stats must be 1 BEFORE the pipeline is built (i.e. before level load for
+// anything built at load). Capture is not free — it makes the driver keep the
+// compile artefacts — hence the default 0.
+namespace PipeStats
+{
+// Flags to OR into a pipeline's create flags: the capture bit when the extension
+// is up AND r_pipe_stats is on, otherwise 0. Call at pipeline creation.
+VkPipelineCreateFlags CreateFlags();
+
+// Print every executable's statistics for `pipe` under a caller-supplied name.
+// Says why it can print nothing (extension off / not captured) rather than
+// printing an empty block — a silent empty report reads as "no registers used".
+void Dump(VkPipeline pipe, const char* nameFmt, ...);
+} // namespace PipeStats
 
 } // namespace VK

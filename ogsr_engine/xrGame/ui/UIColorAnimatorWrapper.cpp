@@ -10,7 +10,7 @@
 //	постоянно считать время между апдейтами.
 //=============================================================================
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "UIColorAnimatorWrapper.h"
 #include "../../xr_3da/LightAnimLibrary.h"
 
@@ -38,22 +38,7 @@ CUIColorAnimatorWrapper::CUIColorAnimatorWrapper(const shared_str& animationName
     currColor = 0xffff0000;
 }
 
-void CUIColorAnimatorWrapper::SetColorAnimation(const shared_str& animationName)
-{
-    if (animationName.size() != 0)
-    {
-        colorAnimation = LALib.FindItem(*animationName);
-        R_ASSERT2(colorAnimation, *animationName);
-    }
-    else
-    {
-        colorAnimation = NULL;
-    }
-}
-
 //////////////////////////////////////////////////////////////////////////
-
-void CUIColorAnimatorWrapper::SetColorToModify(u32* colorToModify) { color = colorToModify; }
 
 //////////////////////////////////////////////////////////////////////////
 
@@ -106,40 +91,5 @@ void CUIColorAnimatorWrapper::Reset()
 
 //////////////////////////////////////////////////////////////////////////
 
-int CUIColorAnimatorWrapper::TotalFrames() const
-{
-    if (colorAnimation)
-    {
-        return colorAnimation->iFrameCount;
-    }
-    return 0;
-}
-
 //////////////////////////////////////////////////////////////////////////
 
-void CUIColorAnimatorWrapper::Reverese(bool value)
-{
-    reverse = value;
-
-    if (value)
-    {
-        kRev = (colorAnimation->iFrameCount - 1) / colorAnimation->fFPS;
-    }
-    else
-    {
-        kRev = 0.0f;
-    }
-
-    if (!Done())
-    {
-        animationTime = colorAnimation->iFrameCount / colorAnimation->fFPS - animationTime;
-    }
-}
-
-void CUIColorAnimatorWrapper::GoToEnd()
-{
-    prevGlobalTime = Device.dwTimeContinual / 1000.0f;
-    this->currFrame = colorAnimation->iFrameCount;
-    animationTime = colorAnimation->iFrameCount / colorAnimation->fFPS;
-    this->isDone = false;
-}

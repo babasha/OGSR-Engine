@@ -20,7 +20,6 @@ public:
     virtual void OnBtnDownClick();
 
     void AddItem_(const char* item, int id);
-    LPCSTR GetTokenText();
 
 protected:
     virtual bool CanPressUp();

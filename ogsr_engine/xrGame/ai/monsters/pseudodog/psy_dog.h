@@ -3,6 +3,7 @@
 #include "script_export_space.h"
 
 class CPsyDogPhantom;
+class CPsyDogAura;
 
 class CPsyDog : public CAI_PseudoDog
 {
@@ -43,11 +44,9 @@ public:
     virtual IStateManagerBase* create_state_manager();
 
     u8 get_phantoms_count();
-    bool must_hide() { return get_phantoms_count() == 0; }
 
 private:
     bool spawn_phantom();
-    void delete_phantom(CPsyDogPhantom*);
     void register_phantom(CPsyDogPhantom*);
     void unregister_phantom(CPsyDogPhantom*);
 

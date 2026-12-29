@@ -6,24 +6,24 @@
 //	Description : Miscellaneous functions for monster "Stalker"
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "ai_stalker.h"
 #include "ai_stalker_space.h"
-#include "../../bolt.h"
-#include "../../inventory.h"
+#include "../../Bolt.h"
+#include "../../Inventory.h"
 #include "character_info.h"
 #include "../../relation_registry.h"
 #include "../../memory_manager.h"
 #include "../../item_manager.h"
 #include "../../stalker_movement_manager.h"
-#include "../../explosive.h"
+#include "../../Explosive.h"
 #include "../../agent_manager.h"
 #include "../../agent_member_manager.h"
 #include "../../agent_explosive_manager.h"
 #include "../../agent_location_manager.h"
 #include "../../danger_object_location.h"
 #include "../../member_order.h"
-#include "../../level.h"
+#include "../../Level.h"
 #include "../../sound_player.h"
 #include "../../enemy_manager.h"
 #include "../../danger_manager.h"
@@ -42,6 +42,24 @@ bool CAI_Stalker::useful(const CItemManager* manager, const CGameObject* object)
 
     if (explosive && smart_cast<const CInventoryItem*>(object))
         agent_manager().location().add(xr_new<CDangerObjectLocation>(object, Device.dwTimeGlobal, DANGER_INFINITE_INTERVAL, DANGER_EXPLOSIVE_DISTANCE));
+
+    // dbg_death: the first time each stalker meets each explosive, say whether it
+    // became a grenade danger and, if not, which of the two conditions below
+    // stopped it. A stalker that never saw the grenade prints nothing at all.
+    extern int g_dbg_death;
+    if (explosive && g_dbg_death)
+    {
+        static xr_set<u32> s_seen;
+        if (s_seen.insert((u32(ID()) << 16) | u32(object->ID())).second)
+        {
+            const u16 thrower = explosive->CurrentParentID();
+            CObject* thrower_obj = (thrower != 0xffff) ? Level().Objects.net_Find(thrower) : nullptr;
+            Msg("~ [grenade] %u '%s' sees %u '%s' at %.1f m: thrower=%u '%s' -> %s", ID(), cName().c_str(), object->ID(), object->cNameSect().c_str(), Position().distance_to(object->Position()),
+                thrower, thrower_obj ? thrower_obj->cName().c_str() : "-",
+                (thrower == 0xffff) ? "NO DANGER (no thrower recorded on the explosive)"
+                                    : (smart_cast<CEntityAlive*>(thrower_obj) ? "danger 'grenade nearby' added" : "NO DANGER (thrower is not a live entity here)"));
+        }
+    }
 
     if (explosive && (explosive->CurrentParentID() != 0xffff))
     {

@@ -6,13 +6,13 @@
 //	Description : Base server game script export
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "game_sv_base.h"
 #include "xrMessages.h"
 #include "ui/UIInventoryUtilities.h"
 #include "xr_time.h"
-#include "../xr_3da/NET_Server_Trash/net_utils.h"
-#include "UI/UIGameTutorial.h"
+#include "../xr_3da/NET_Server_Trash/NET_utils.h"
+#include "ui/UIGameTutorial.h"
 #include "string_table.h"
 #include "object_broker.h"
 #include "player_hud.h"

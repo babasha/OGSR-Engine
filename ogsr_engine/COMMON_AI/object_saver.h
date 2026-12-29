@@ -8,40 +8,50 @@
 
 #pragma once
 
+#include <type_traits>
+
 template <class M, typename P>
 struct CSaver
 {
     template <typename T>
     struct CHelper1
     {
-        template <bool a>
-        IC static void save_data(const T& data, M& stream, const P& p)
+        // See object_comparer.h's CHelper for why a nested explicit
+        // specialization (illegal at namespace scope) is rewritten as
+        // std::bool_constant tag dispatch under an unchanged save_data<flag>(...)
+        // call syntax.
+        IC static void save_data(const T& data, M& stream, const P& p, std::false_type)
         {
             static_assert(!std::is_polymorphic_v<T>, "Cannot_save_polymorphic_classes_as_binary_data");
             stream.w(&data, sizeof(T));
         }
-
-        template <>
-        IC static void save_data<true>(const T& data, M& stream, const P& p)
+        IC static void save_data(const T& data, M& stream, const P& p, std::true_type)
         {
             T* data1 = const_cast<T*>(&data);
             data1->save(stream);
+        }
+        template <bool a>
+        IC static void save_data(const T& data, M& stream, const P& p)
+        {
+            save_data(data, stream, p, std::bool_constant<a>{});
         }
     };
 
     template <typename T>
     struct CHelper
     {
+        IC static void save_data(const T& data, M& stream, const P& p, std::false_type)
+        {
+            CHelper1<T>::template save_data<object_type_traits::is_base_and_derived_or_same_from_template<IPureSavableObject, T>::value>(data, stream, p);
+        }
+        IC static void save_data(const T& data, M& stream, const P& p, std::true_type)
+        {
+            CSaver<M, P>::save_data(*data, stream, p);
+        }
         template <bool pointer>
         IC static void save_data(const T& data, M& stream, const P& p)
         {
-            CHelper1<T>::save_data<object_type_traits::is_base_and_derived_or_same_from_template<IPureSavableObject, T>::value>(data, stream, p);
-        }
-
-        template <>
-        IC static void save_data<true>(const T& data, M& stream, const P& p)
-        {
-            CSaver<M, P>::save_data(*data, stream, p);
+            save_data(data, stream, p, std::bool_constant<pointer>{});
         }
     };
 
@@ -62,16 +72,18 @@ struct CSaver
     template <typename T>
     struct CHelper4
     {
+        IC static void save_data(const T& data, M& stream, const P& p, std::false_type)
+        {
+            CHelper<T>::template save_data<object_type_traits::is_pointer<T>::value>(data, stream, p);
+        }
+        IC static void save_data(const T& data, M& stream, const P& p, std::true_type)
+        {
+            CHelper3::save_data(data, stream, p);
+        }
         template <bool a>
         IC static void save_data(const T& data, M& stream, const P& p)
         {
-            CHelper<T>::save_data<object_type_traits::is_pointer<T>::value>(data, stream, p);
-        }
-
-        template <>
-        IC static void save_data<true>(const T& data, M& stream, const P& p)
-        {
-            CHelper3::save_data(data, stream, p);
+            save_data(data, stream, p, std::bool_constant<a>{});
         }
     };
 
@@ -126,7 +138,7 @@ struct CSaver
                 CSaver<M, P>::save_data(*I, stream, p);
     }
 
-    template <template <typename _1, typename _2> class T1, typename T2, typename T3>
+    template <template <typename, typename> class T1, typename T2, typename T3>
     IC static void save_data(const T1<T2, T3>& data, M& stream, const P& p, bool)
     {
         T1<T2, T3> temp = data;
@@ -136,7 +148,7 @@ struct CSaver
                 CSaver<M, P>::save_data(temp.top(), stream, p);
     }
 
-    template <template <typename _1, typename _2, typename _3> class T1, typename T2, typename T3, typename T4>
+    template <template <typename, typename, typename> class T1, typename T2, typename T3, typename T4>
     IC static void save_data(const T1<T2, T3, T4>& data, M& stream, const P& p, bool)
     {
         T1<T2, T3, T4> temp = data;
@@ -156,7 +168,7 @@ struct CSaver
     template <typename T>
     IC static void save_data(const T& data, M& stream, const P& p)
     {
-        CHelper4<T>::save_data<object_type_traits::is_stl_container<T>::value>(data, stream, p);
+        CHelper4<T>::template save_data<object_type_traits::is_stl_container<T>::value>(data, stream, p);
     }
 };
 

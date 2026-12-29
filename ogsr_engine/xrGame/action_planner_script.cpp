@@ -6,7 +6,7 @@
 //	Description : Action planner script export
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "script_action_planner_wrapper.h"
 #include "script_game_object.h"
 
@@ -17,6 +17,7 @@ void set_goal_world_state(CScriptActionPlanner* action_planner, CScriptActionPla
 bool get_actual(const CScriptActionPlanner* action_planner) { return (action_planner->actual()); }
 
 
+template <>
 void CActionPlanner<CScriptGameObject>::script_register(lua_State* L)
 {
     module(L)[class_<CScriptActionPlanner, CScriptActionPlannerWrapper>("action_planner")
@@ -38,8 +39,5 @@ void CActionPlanner<CScriptGameObject>::script_register(lua_State* L)
                   .def("set_goal_world_state", &set_goal_world_state)
     // KRodin: Это теперь не нужно, т.к. планировщик НПС теперь принудительно останавливается при их смерти.
     //.def("clear",						&CScriptActionPlanner::clear)
-#ifdef LOG_ACTION
-                  .def("show", &CScriptActionPlanner::show)
-#endif
     ];
 }

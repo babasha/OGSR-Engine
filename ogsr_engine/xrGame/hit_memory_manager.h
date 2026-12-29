@@ -10,10 +10,6 @@
 
 #include "memory_space.h"
 
-#ifdef DEBUG
-#define USE_SELECTED_HIT
-#endif
-
 namespace MemorySpace
 {
 struct CHitObject;
@@ -45,9 +41,6 @@ private:
     HITS* m_hits;
     DELAYED_HIT_OBJECTS m_delayed_objects;
     u32 m_max_hit_count;
-#ifdef USE_SELECTED_HIT
-    CHitObject* m_selected_hit;
-#endif
     ALife::_OBJECT_ID m_last_hit_object_id;
 
 public:
@@ -65,10 +58,7 @@ public:
     void add(const CHitObject& hit_object);
 
 public:
-    IC const HITS& objects() const;
-#ifdef USE_SELECTED_HIT
-    IC const CHitObject* hit() const;
-#endif
+    const HITS& objects() const;
     const CHitObject* hit(const CEntityAlive* object) const;
     IC void set_squad_objects(HITS* squad_objects);
     IC const ALife::_OBJECT_ID& last_hit_object_id() const;

@@ -360,41 +360,6 @@ void Limb::get_R1R2psi(AngleIntList psi[])
     Intersect(ff2, gg2, psi[3]);
 }
 
-int Limb::GetJointIntervals(Matrix G, AngleIntList f1[6], AngleIntList f2[6])
-{
-    float low[3], high[3];
-    Matrix c, s, o, c2, s2, o2;
-
-    if (!set_goal(G))
-        return 0;
-
-    solver.R1R2Psi(c, s, o, c2, s2, o2);
-
-    low[0] = min[2];
-    low[1] = min[1];
-    low[2] = min[0];
-
-    high[0] = max[2];
-    high[1] = max[1];
-    high[2] = max[0];
-
-    EulerPsiSolver E(euler1, c, s, o, low, high);
-    E.SolvePsiRanges(f1, f2);
-
-    low[0] = min[6];
-    low[1] = min[5];
-    low[2] = min[4];
-
-    high[0] = max[6];
-    high[1] = max[5];
-    high[2] = max[4];
-
-    EulerPsiSolver E2(euler2, c2, s2, o2, low, high);
-    E2.SolvePsiRanges(f1 + 3, f2 + 3);
-
-    return 1;
-}
-
 int Limb::SetGoalPos(const float g[3], const Matrix E, int limits)
 {
     solve = SolvePosOnly;
@@ -444,15 +409,6 @@ float Limb::PosToAngle(const float elbow[3])
 //
 // Calculates the swivel angle based on the elbow position and goal position
 //
-float Limb::KneeAngle(const float goal_pos[3], const float knee_pos[3])
-{
-    solver.EvaluateCircle(goal_pos);
-    short sv_solve = solve;
-    solve = SolvePosOnly; // any !=0
-    float swivel = PosToAngle(knee_pos);
-    solve = sv_solve;
-    return swivel;
-}
 
 //
 // Returns the index of the smallest element in a float array
@@ -892,15 +848,6 @@ int Limb::SolveByPos(const float pos[3], float x[], float* new_swivel, float* ne
     return SolveByAngle(swivel_angle, x, new_swivel, new_pos);
 }
 
-int Limb::InLimits(const float x[7]) const
-{
-    for (int i = 0; i < 7; i++)
-        if (!jt_limits[i].InRange(x[i]))
-            return 0;
-
-    return 1;
-}
-
 float round_up(float x)
 {
     if (x < 0)
@@ -931,34 +878,6 @@ void Limb::Debug(char* file1, char* file2)
     solver.R1R2Psi(c, s, o, c2, s2, o2);
     dump_file(file1, euler1, min, max, c, s, o);
     dump_file(file2, euler2, min + 4, max + 4, c2, s2, o2);
-}
-
-void Limb::ForwardKinematics(float x[7], Matrix R)
-{
-    Matrix temp;
-    static float yaxis[] = {0, 1, 0};
-
-    float t[3];
-
-    t[0] = x[2];
-    t[1] = x[1];
-    t[2] = x[0];
-    EulerEval(euler1, t, R);
-
-    solver.Tmatrix(temp);
-    hmatmult(R, temp, R);
-
-    rotation_axis_to_matrix(yaxis, x[3], temp);
-    hmatmult(R, temp, R);
-
-    solver.Smatrix(temp);
-    hmatmult(R, temp, R);
-
-    t[0] = x[6];
-    t[1] = x[5];
-    t[2] = x[4];
-    EulerEval(euler2, t, temp);
-    hmatmult(R, temp, R);
 }
 
 int Limb::SolveAim(float x[3], float psi_angle)

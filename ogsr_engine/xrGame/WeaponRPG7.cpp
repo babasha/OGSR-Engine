@@ -1,9 +1,9 @@
-#include "stdafx.h"
-#include "weaponrpg7.h"
-#include "xrserver_objects_alife_items.h"
-#include "explosiverocket.h"
-#include "entity.h"
-#include "level.h"
+#include "StdAfx.h"
+#include "WeaponRPG7.h"
+#include "xrServer_Objects_ALife_Items.h"
+#include "ExplosiveRocket.h"
+#include "Entity.h"
+#include "Level.h"
 #include "player_hud.h"
 #include "../Include/xrRender/Kinematics.h"
 #include "game_object_space.h"
@@ -91,8 +91,8 @@ void CWeaponRPG7::on_a_hud_attach()
     UpdateMissileVisibility();
 }
 
-#include "inventory.h"
-#include "inventoryOwner.h"
+#include "Inventory.h"
+#include "InventoryOwner.h"
 void CWeaponRPG7::switch2_Fire()
 {
     m_iShotNum = 0;
@@ -108,17 +108,6 @@ void CWeaponRPG7::switch2_Fire()
         CEntity* E = smart_cast<CEntity*>(H_Parent());
         if (E)
         {
-#ifdef DEBUG
-            CInventoryOwner* io = smart_cast<CInventoryOwner*>(H_Parent());
-            if (NULL == io->inventory().ActiveItem())
-            {
-                Log("current_state", GetState());
-                Log("next_state", GetNextState());
-                Log("state_time", m_dwStateTime);
-                Log("item_sect", cNameSect().c_str());
-                Log("H_Parent", H_Parent()->cNameSect().c_str());
-            }
-#endif
             E->g_fireParams(this, p1, d);
         }
 

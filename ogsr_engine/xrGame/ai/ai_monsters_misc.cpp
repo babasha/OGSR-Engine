@@ -6,10 +6,10 @@
 //	Description : Miscellanious routines for monsters
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "ai_monsters_misc.h"
 #include "../ai_space.h"
-#include "../custommonster.h"
+#include "../CustomMonster.h"
 #include "../ef_storage.h"
 #include "../seniority_hierarchy_holder.h"
 #include "../team_hierarchy_holder.h"
@@ -20,7 +20,7 @@
 #include "../ef_pattern.h"
 #include "../memory_manager.h"
 #include "../enemy_manager.h"
-#include "../level.h"
+#include "../Level.h"
 #include "../agent_manager.h"
 #include "../agent_member_manager.h"
 #include "stalker/ai_stalker.h"
@@ -156,40 +156,34 @@ u32 dwfChooseAction(u32 dwActionRefreshRate, float fMinProbability0, float fMinP
     ai().ef_storage().non_alife().member_item() = 0;
     ai().ef_storage().non_alife().enemy_item() = 0;
 
-    WRITE_QUERY_TO_LOG("\nNew query");
     if (bfGetActionSuccessProbability(Members, VisibleEnemies, fMinProbability0, *ai().ef_storage().m_pfVictoryProbability))
     {
         Group.m_dwLastActionTime = Device.dwTimeGlobal;
         Group.m_dwLastAction = 0;
-        WRITE_QUERY_TO_LOG("Attack");
         return (a0);
     }
     else if (bfGetActionSuccessProbability(Members, VisibleEnemies, fMinProbability1, *ai().ef_storage().m_pfVictoryProbability))
     {
         Group.m_dwLastActionTime = Device.dwTimeGlobal;
         Group.m_dwLastAction = 1;
-        WRITE_QUERY_TO_LOG("Attack 1");
         return (a1);
     }
     else if (bfGetActionSuccessProbability(Members, VisibleEnemies, fMinProbability2, *ai().ef_storage().m_pfVictoryProbability))
     {
         Group.m_dwLastActionTime = Device.dwTimeGlobal;
         Group.m_dwLastAction = 2;
-        WRITE_QUERY_TO_LOG("Defend");
         return (a2);
     }
     else if (bfGetActionSuccessProbability(Members, VisibleEnemies, fMinProbability3, *ai().ef_storage().m_pfVictoryProbability))
     {
         Group.m_dwLastActionTime = Device.dwTimeGlobal;
         Group.m_dwLastAction = 3;
-        WRITE_QUERY_TO_LOG("Defend 1");
         return (a3);
     }
     else
     {
         Group.m_dwLastActionTime = Device.dwTimeGlobal;
         Group.m_dwLastAction = 4;
-        WRITE_QUERY_TO_LOG("Retreat");
         return (a4);
     }
 }
@@ -203,18 +197,10 @@ void CAniVector::Load(IKinematicsAnimated* tpKinematics, LPCSTR caBaseName)
         if (!!(tpMotionDef = tpKinematics->ID_Cycle_Safe(xr_strconcat(S1, caBaseName, _itoa(i, S2, 10)))))
         {
             A.push_back(tpMotionDef);
-#ifdef DEBUG
-            if (psAI_Flags.test(aiAnimation))
-                Msg("* Loaded animation %s", S1);
-#endif
         }
         else if (!!(tpMotionDef = tpKinematics->ID_FX_Safe(xr_strconcat(S1, caBaseName, _itoa(i, S2, 10)))))
         {
             A.push_back(tpMotionDef);
-#ifdef DEBUG
-            if (psAI_Flags.test(aiAnimation))
-                Msg("* Loaded animation fx %s", S1);
-#endif
         }
         else if (i < 10)
             continue;

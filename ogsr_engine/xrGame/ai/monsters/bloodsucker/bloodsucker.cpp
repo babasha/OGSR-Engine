@@ -1,16 +1,15 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "bloodsucker.h"
 #include "bloodsucker_state_manager.h"
-#include "../../../actor.h"
+#include "../../../Actor.h"
 #include "../../../ActorEffector.h"
 #include "../../../../Include/xrRender/KinematicsAnimated.h"
-#include "../../../level.h"
+#include "../../../Level.h"
 #include "../../../material_manager.h"
 #include "bloodsucker_vampire_effector.h"
 #include "../../../detail_path_manager.h"
-#include "../../../level_debug.h"
 #include "../monster_velocity_space.h"
-#include "../../../gamepersistent.h"
+#include "../../../GamePersistent.h"
 #include "../../../game_object_space.h"
 
 #include "../control_animation_base.h"
@@ -18,16 +17,12 @@
 #include "../control_rotation_jump.h"
 
 #include "../../../sound_player.h"
-#include "../../../../xr_3da/camerabase.h"
+#include "../../../../xr_3da/CameraBase.h"
 #include "../../../xr_level_controller.h"
 #include "../../../ActorCondition.h"
 
 #include "../../../PHDestroyable.h"
 #include "../../../CharacterPhysicsSupport.h"
-
-#ifdef DEBUG
-#include <dinput.h>
-#endif // DEBUG
 
 #define VAMPIRE_TIME_HOLD 4000
 
@@ -158,10 +153,6 @@ void CAI_Bloodsucker::Load(LPCSTR section)
     anim().LinkAction(ACT_LOOK_AROUND, eAnimLookAround);
 
     m_hits_before_vampire = 0;
-
-#ifdef DEBUG
-    anim().accel_chain_test();
-#endif
 
     // load other misc stuff
     invisible_vel.set(pSettings->r_float(section, "Velocity_Invisible_Linear"), pSettings->r_float(section, "Velocity_Invisible_Angular"));
@@ -300,40 +291,6 @@ void CAI_Bloodsucker::vfAssignBones()
 
 //#define MAX_BONE_ANGLE PI_DIV_4
 
-void CAI_Bloodsucker::LookDirection(Fvector to_dir, float bone_turn_speed)
-{
-    //// получаем вектор направления к источнику звука и его мировые углы
-    // float		yaw,pitch;
-    // to_dir.getHP(yaw,pitch);
-
-    //// установить параметры вращения по yaw
-    // float cur_yaw = -movement().m_body.current.yaw;						// текущий мировой угол монстра
-    // float bone_angle;											// угол для боны
-
-    // float dy = _abs(angle_normalize_signed(yaw - cur_yaw));		// дельта, на которую нужно поворачиваться
-
-    // if (angle_difference(cur_yaw,yaw) <= MAX_BONE_ANGLE) {		// bone turn only
-    //	bone_angle = dy;
-    // } else {													// torso & bone turn
-    //	if (movement().IsMoveAlongPathFinished() || !movement().enabled()) movement().m_body.target.yaw = angle_normalize(-yaw);
-    //	if (dy / 2 < MAX_BONE_ANGLE) bone_angle = dy / 2;
-    //	else bone_angle = MAX_BONE_ANGLE;
-    // }
-
-    // bone_angle /= 2;
-    // if (from_right(yaw,cur_yaw)) bone_angle *= -1.f;
-
-    // Bones.SetMotion(bone_spine, AXIS_X, bone_angle, bone_turn_speed, 100);
-    // Bones.SetMotion(bone_head,	AXIS_X, bone_angle, bone_turn_speed, 100);
-
-    //// установить параметры вращения по pitch
-    // clamp(pitch, -MAX_BONE_ANGLE, MAX_BONE_ANGLE);
-    // pitch /= 2;
-
-    // Bones.SetMotion(bone_spine, AXIS_Y, pitch, bone_turn_speed, 100);
-    // Bones.SetMotion(bone_head,	AXIS_Y, pitch, bone_turn_speed, 100);
-}
-
 void CAI_Bloodsucker::ActivateVampireEffector()
 {
     Actor()->Cameras().AddCamEffector(xr_new<CVampireCameraEffector>(6.0f, get_head_position(this), get_head_position(Actor())));
@@ -400,8 +357,6 @@ TTime CAI_Bloodsucker::get_visibility_state_change_min_delay()
     using namespace detail::bloodsucker;
     return m_visibility_state_change_min_delay;
 }
-
-CAI_Bloodsucker::visibility_t CAI_Bloodsucker::get_visibility_state() const { return m_force_visibility_state != unset ? m_force_visibility_state : m_visibility_state; }
 
 void CAI_Bloodsucker::set_visibility_state(visibility_t new_state)
 {
@@ -536,13 +491,6 @@ void CAI_Bloodsucker::Die(CObject* who)
 void CAI_Bloodsucker::post_fsm_update()
 {
     inherited::post_fsm_update();
-
-    // EMonsterState state = StateMan->get_state_type();
-    //
-    //  установить агрессивность
-    // bool aggressive =	(is_state(state, eStateAttack)) ||
-    //					(is_state(state, eStatePanic))	||
-    //					(is_state(state, eStateHitted));
 }
 
 bool CAI_Bloodsucker::check_start_conditions(ControlCom::EControlType type)
@@ -613,15 +561,6 @@ void CAI_Bloodsucker::predator_freeze() { control().animation().freeze(); }
 
 void CAI_Bloodsucker::predator_unfreeze() { control().animation().unfreeze(); }
 
-void CAI_Bloodsucker::move_actor_cam(float angle)
-{
-    if (Actor()->cam_Active())
-    {
-        Actor()->cam_Active()->Move(Random.randI(2) ? kRIGHT : kLEFT, angle);
-        Actor()->cam_Active()->Move(Random.randI(2) ? kUP : kDOWN, angle);
-    }
-}
-
 void CAI_Bloodsucker::HitEntity(const CEntity* pEntity, float fDamage, float impulse, Fvector& dir, ALife::EHitType hit_type, bool draw_hit_marks)
 {
 #pragma todo("KRodin: тут недоперенесено из ЗП, очевидно.")
@@ -634,8 +573,6 @@ void CAI_Bloodsucker::HitEntity(const CEntity* pEntity, float fDamage, float imp
 
     inherited::HitEntity(pEntity, fDamage, impulse, dir);
 }
-
-bool CAI_Bloodsucker::in_solid_state() { return true; }
 
 void CAI_Bloodsucker::Hit(SHit* pHDS)
 {
@@ -696,36 +633,3 @@ float CAI_Bloodsucker::GetTransparency()
     }
 }
 
-#ifdef DEBUG
-CBaseMonster::SDebugInfo CAI_Bloodsucker::show_debug_info()
-{
-    CBaseMonster::SDebugInfo info = inherited::show_debug_info();
-    if (!info.active)
-        return CBaseMonster::SDebugInfo();
-
-    string128 text;
-    xr_sprintf(text, "Vampire Want Value = [%f] Speed = [%f]", m_vampire_want_value, m_vampire_want_speed);
-    DBG().text(this).add_item(text, info.x, info.y += info.delta_y, info.color);
-    DBG().text(this).add_item("---------------------------------------", info.x, info.y += info.delta_y, info.delimiter_color);
-
-    return CBaseMonster::SDebugInfo();
-}
-
-#ifdef DEBUG
-void CAI_Bloodsucker::debug_on_key(int key)
-{
-    switch (key)
-    {
-    case DIK_MINUS:
-        Actor()->cam_Active()->Move(Random.randI(2) ? kRIGHT : kLEFT, PI_DIV_2);
-        // set_alien_control(true);
-        break;
-    case DIK_EQUALS:
-        Actor()->cam_Active()->Move(Random.randI(2) ? kUP : kDOWN, PI_DIV_2);
-        // set_alien_control(false);
-        break;
-    }
-}
-#endif //_DEBUG
-
-#endif // DEBUG

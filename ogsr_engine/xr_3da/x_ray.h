@@ -40,6 +40,8 @@ public:
     void LoadTitleInt(); // 100 советов по выживанию в Зоне
     void LoadStage();
     void LoadDraw() const;
+    void LoadScreenEarly();
+    bool HasLoadingScreen() const { return loadingScreen != nullptr; }
     void LoadForceFinish();
 
     void SetLoadStageTitle(pcstr ls_title);

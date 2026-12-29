@@ -1,8 +1,8 @@
 #pragma once
 
-#include "phobject.h"
-#include "gameobject.h"
-#include "physicsshellholder.h"
+#include "PHObject.h"
+#include "GameObject.h"
+#include "PhysicsShellHolder.h"
 
 enum EPHCaptureState
 {

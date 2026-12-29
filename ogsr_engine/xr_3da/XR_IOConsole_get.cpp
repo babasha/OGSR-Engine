@@ -139,20 +139,6 @@ Fvector CConsole::GetFVector3(LPCSTR cmd) const
 	return Fvector().set(0.0f, 0.0f, 0.0f);
 }
 
-void CConsole::GetFVector3Bounds(LPCSTR cmd, Fvector& imin, Fvector& imax) const
-{
-    CCC_Vector3* cf = smart_cast<CCC_Vector3*>(GetCommand(cmd));
-    if (cf)
-    {
-        cf->GetBounds(imin, imax);
-    }
-    CCC_Vector3NonStrict* cfns = smart_cast<CCC_Vector3NonStrict*>(GetCommand(cmd));
-    if (cfns)
-    {
-        cfns->GetBounds(imin, imax);
-    }
-}
-
 Fvector4* CConsole::GetFVector4Ptr(LPCSTR cmd) const
 {
     CCC_Vector4* cf = smart_cast<CCC_Vector4*>(GetCommand(cmd));
@@ -176,20 +162,6 @@ Fvector4 CConsole::GetFVector4(LPCSTR cmd) const
         return *pV;
     }
     return Fvector4().set(0.0f, 0.0f, 0.0f, 0.0f);
-}
-
-void CConsole::GetFVector4Bounds(LPCSTR cmd, Fvector4& imin, Fvector4& imax) const
-{
-    CCC_Vector4* cf = smart_cast<CCC_Vector4*>(GetCommand(cmd));
-    if (cf)
-    {
-        cf->GetBounds(imin, imax);
-    }
-    CCC_Vector4NonStrict* cfns = smart_cast<CCC_Vector4NonStrict*>(GetCommand(cmd));
-    if (cfns)
-    {
-        cfns->GetBounds(imin, imax);
-    }
 }
 
 IConsole_Command* CConsole::GetCommand(LPCSTR cmd) const

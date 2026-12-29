@@ -6,17 +6,17 @@
 //	Description : Torso animations for monster "Stalker"
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "stalker_animation_manager.h"
 #include "ai/stalker/ai_stalker.h"
-#include "inventory.h"
-#include "weapon.h"
-#include "missile.h"
+#include "Inventory.h"
+#include "Weapon.h"
+#include "Missile.h"
 #include "clsid_game.h"
 #include "object_handler_space.h"
 #include "object_handler_planner.h"
 #include "stalker_movement_manager.h"
-#include "entitycondition.h"
+#include "EntityCondition.h"
 #include "stalker_animation_data.h"
 #include "stalker_animation_manager_impl.h"
 
@@ -146,9 +146,6 @@ MotionID CStalkerAnimationManager::weapon_animation(u32 slot, const EBodyState& 
 
         default: NODEFAULT;
         }
-#ifdef DEBUG
-        return (animation[4].A[0]);
-#endif
     }
     case CWeapon::eShowing: return (torso().select(animation[0].A));
     case CWeapon::eHiding: return (torso().select(animation[3].A));

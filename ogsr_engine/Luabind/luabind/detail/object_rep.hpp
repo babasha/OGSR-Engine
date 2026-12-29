@@ -29,6 +29,14 @@ namespace luabind { namespace detail
 {
 	void finalize(lua_State* L, class_rep* crep);
 
+	// OGSR: the classes finalized since the last call, most first, into buf
+	// ("N finalized | name n (owned m) | ..."), then reset. See object_rep.cpp.
+	void gc_census_take(char* buf, unsigned size, unsigned top);
+
+	// OGSR: what is on LuaJIT's finalizer-candidate userdata list now, by class,
+	// into buf. Walks the whole list -- an instrument. See object_rep.cpp.
+	void gc_udlist_census(lua_State* L, char* buf, unsigned size, unsigned top);
+
 	// this class is allocated inside lua for each pointer.
 	// it contains the actual c++ object-pointer.
 	// it also tells if it is const or not.
@@ -62,7 +70,9 @@ namespace luabind { namespace detail
 
 		void set_object(void* p) { m_object = p; }
 
-		void add_dependency(lua_State* L, int index);
+		// Keeps the value at `index` alive as long as the userdata at `self`
+		// (its own environment table -- no finalizer needed; object_rep.cpp).
+		void add_dependency(lua_State* L, int self, int index);
 
 		static int garbage_collector(lua_State* L);
 

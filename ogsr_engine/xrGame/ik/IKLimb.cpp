@@ -9,9 +9,6 @@
 #include "matrix_utils.h"
 #include "pose_extrapolation.h"
 #include "buffer_vector.h"
-#ifdef DEBUG
-#include "PHDebug.h"
-#endif
 
 extern int ik_allign_free_foot;
 
@@ -42,7 +39,6 @@ constexpr IVektor gpos_vector = {1, 0, 0};
 // const float		ik_timedelta_eps = EPS;
 
 IC bool null_frame() { return !!Device.Paused(); }
-IC const Fmatrix& cvm(const Matrix& IM) { return *((Fmatrix*)(&IM)); }
 constexpr string256 ik_bones[4] = {"bip01_l_thigh,bip01_l_calf,bip01_l_foot,bip01_l_toe0", "bip01_r_thigh,bip01_r_calf,bip01_r_foot,bip01_r_toe0",
                                    "bip01_l_upperarm,bip01_l_forearm,bip01_l_hand,bip01_l_finger0", "bip01_r_upperarm,bip01_r_forearm,bip01_r_hand,bip01_r_finger0"};
 
@@ -64,13 +60,6 @@ CIKLimb::CIKLimb(const CIKLimb& l)
     m_bones[2] = l.m_bones[2];
     m_bones[3] = l.m_bones[3];
     sv_state = ik_limb_state(this, l.sv_state);
-
-#ifdef IK_DBG_STATE_SEQUENCE
-    m_dbg_matrises = l.m_dbg_matrises;
-#endif
-#ifdef DEBUG
-    dbg_disabled = l.dbg_disabled;
-#endif
 }
 
 CIKLimb& CIKLimb::operator=(const CIKLimb& l)
@@ -91,9 +80,6 @@ void CIKLimb::Invalidate()
     m_bones[3] = BI_NONE;
     m_K = 0;
     m_collide = false;
-#ifdef DEBUG
-    dbg_disabled = false;
-#endif
 }
 void XM_IM(const Fmatrix& XM, Fmatrix& IM) { IM.mul_43(xm2im, XM); }
 void XM_IM(const Fmatrix& XM, Matrix& IM)
@@ -101,7 +87,6 @@ void XM_IM(const Fmatrix& XM, Matrix& IM)
     //((Fmatrix*)(&IM))->mul_43(xm2im,XM);
     XM_IM(XM, *((Fmatrix*)(&IM)));
 }
-void IM_XM(const Matrix& IM, Fmatrix& XM) { XM.mul_43(xm2im, *((Fmatrix*)(&IM))); }
 void XM2IM(const Fmatrix& XM, Fmatrix& IM)
 {
     // IM=xm2im*XM*xm2im^-1
@@ -110,9 +95,6 @@ void XM2IM(const Fmatrix& XM, Fmatrix& IM)
     IM.mul_43(tmp, xm2im);
 }
 void XM2IM(const Fmatrix& XM, Matrix& IM) { XM2IM(XM, *((Fmatrix*)(&IM))); }
-void IM2XM(const Matrix& IM, Fmatrix& XM) { XM2IM(*((Fmatrix*)(&IM)), XM); }
-void XV2IV(const Fvector& XV, IVektor& IV) { xm2im.transform_dir(cast_fv(IV), XV); }
-void IV2XV(const IVektor& IV, Fvector& XV) { xm2im.transform_dir(XV), cast_fv(IV); }
 IC Fmatrix& CIKLimb::ref_bone_to_foot(Fmatrix& ref_bone) const { return m_foot.ref_bone_to_foot(ref_bone); }
 void CIKLimb::ApplyState(SCalculateData& cd)
 {
@@ -131,12 +113,6 @@ void CIKLimb::SetGoal(SCalculateData& cd)
         cld = collide_data;
     }
     transform(cd.state.b2tob3, 2, 3);
-#if 0
-	if(!state_valide(sv_state))
-	{
-		Msg( "st ! valide:-: time: %d ;time delta: %d ; sv_state.calc_time: %d", Device.dwTimeGlobal, Device.dwTimeDelta,  sv_state.calc_time );
-	}
-#endif
     SetNewGoal(cld, cd);
 }
 void CIKLimb::SolveBones(SCalculateData& cd)
@@ -151,27 +127,6 @@ Fmatrix& CIKLimb::transform(Fmatrix& m, u16 bone0, u16 bone1) const
     VERIFY(bone1 < 4);
     m.mul_43(Fmatrix().invert(Kinematics()->LL_GetTransform(m_bones[bone0])), Kinematics()->LL_GetTransform(m_bones[bone1]));
     return m;
-}
-
-float CIKLimb::SwivelAngle(const Fmatrix& ihip, const SCalculateData& cd)
-{
-    Fvector foot;
-    foot.set(Kinematics()->LL_GetTransform(m_bones[2]).c); // use "0" channal only?
-    ihip.transform_tiny(foot);
-    xm2im.transform_tiny(foot);
-
-    Fvector knee;
-    knee.set(Kinematics()->LL_GetTransform(m_bones[1]).c);
-
-    Fmatrix ih;
-    CBoneData& BD = Kinematics()->LL_GetData(m_bones[0]);
-    ih.mul_43(Kinematics()->LL_GetTransform(BD.GetParentID()), BD.bind_transform);
-    ih.invert();
-
-    ih.transform_tiny(knee);
-    xm2im.transform_tiny(knee);
-
-    return m_limb.KneeAngle(cast_fp(foot), cast_fp(knee));
 }
 
 void CIKLimb::GetKnee(Fvector& knee, const SCalculateData& cd) const
@@ -202,17 +157,9 @@ void CIKLimb::GetKnee(Fvector& knee, const SCalculateData& cd) const
 
 bool CIKLimb::SetGoalToLimb(const SCalculateData& cd)
 {
-#ifdef IK_DBG_STATE_SEQUENCE
-    m_dbg_matrises.next_goal(cd);
-#endif
-
     Matrix gl;
     Fmatrix goal;
-#ifdef DEBUG
-    return !!m_limb.SetGoal(Goal(gl, cd.goal(goal), cd), ph_dbg_draw_mask.test(phDbgIKLimits));
-#else
     return !!m_limb.SetGoal(Goal(gl, cd.goal(goal), cd), FALSE);
-#endif
 }
 
 void CIKLimb::Solve(SCalculateData& cd)
@@ -225,14 +172,6 @@ void CIKLimb::Solve(SCalculateData& cd)
     Fvector pos;
     GetKnee(pos, cd);
 
-#ifdef DEBUG
-    if (ph_dbg_draw_mask.test(phDbgDrawIKGoal))
-    {
-        Fvector dbg_pos;
-        cd.m_obj->transform_tiny(dbg_pos, pos);
-        DBG_DrawPoint(dbg_pos, 0.02f, color_xrgb(255, 255, 255));
-    }
-#endif
     Fmatrix ihip;
     GetHipInvert(ihip, cd);
     ihip.transform_tiny(pos);
@@ -243,16 +182,6 @@ void CIKLimb::Solve(SCalculateData& cd)
         cd.m_angles = x;
         CalculateBones(cd);
     }
-#ifdef DEBUG
-    if (ph_dbg_draw_mask.test(phDbgDrawIKGoal))
-    {
-        Fvector dbg_pos;
-        m_foot.ToePosition(dbg_pos);
-        Kinematics()->LL_GetBoneInstance(m_bones[m_foot.ref_bone()]).mTransform.transform_tiny(dbg_pos);
-        cd.m_obj->transform_tiny(dbg_pos);
-        DBG_DrawPoint(dbg_pos, 0.02f, color_xrgb(255, 255, 0));
-    }
-#endif
 }
 
 IC void set_limits(float& min, float& max, SJointLimit& l)
@@ -366,70 +295,7 @@ void CIKLimb::Create(u16 id, IKinematicsAnimated* K, bool collide_)
 }
 
 void CIKLimb::Destroy() {}
-#ifdef DEBUG
-bool dbg_always_valide = false;
-#endif
 
-/*
-
-IC float clamp_rotation( Fquaternion &q, float v )
-{
-    float angl;Fvector ax;
-    q.get_axis_angle( ax, angl );
-    float abs_angl = _abs( angl );
-    if( abs_angl > v )
-    {
-        if( angl <  0.f ) v = -v;
-        q.rotation( ax, v );
-        q.normalize( );
-    }
-    return abs_angl;
-}
-
-IC float  clamp_rotation( Fmatrix &m, float v )
-{
-    Fquaternion q;
-    q.set(m);
-    float r = clamp_rotation( q, v );
-    Fvector c = m.c;
-    m.rotation( q );
-    m.c = c;
-    return r;
-}
-
-IC bool get_axis_angle( const Fmatrix &m, Fvector &ax, float &angl )
-{
-    Fquaternion q;
-    q.set( m );
-    return !!q.get_axis_angle( ax, angl );
-}
-
-IC bool clamp_change( Fmatrix& m, const Fmatrix &start, float ml, float ma, float tl, float ta )
-{
-    Fmatrix diff; diff.mul_43( Fmatrix( ).invert( start ), m );
-    float linear_ch	 = diff.c.magnitude( );
-    bool ret = linear_ch < tl;
-
-    if( linear_ch > ml )
-        diff.c.mul( ml/linear_ch );
-
-    if( clamp_rotation( diff, ma ) > ta )
-        ret = false;
-
-    if(!ret)
-        m.mul_43( start, diff );
-    return ret;
-}
-
-void get_diff_value( const Fmatrix & m0, const Fmatrix &m1, float &l, float &a )
-{
-    Fmatrix diff; diff.mul_43( Fmatrix( ).invert( m1 ), m0 );
-    l = diff.c.magnitude( );
-    Fvector ax;
-    get_axis_angle( diff, ax, a );
-    a = _abs( a );
-}
-*/
 IC void get_blend_speed_limits(float& l, float& a, const SCalculateData& cd, const ik_limb_state& sv_state)
 {
     Fmatrix m;
@@ -440,16 +306,6 @@ IC void get_blend_speed_limits(float& l, float& a, const SCalculateData& cd, con
     // clamp(a,0.f,0.03f);
     // l = 0.01f; a = 0.01f;
 }
-
-#ifdef DEBUG
-static Fmatrix* dm = 0;
-void print_det()
-{
-    if (dm)
-        Msg("det : %f", DET(*dm));
-}
-float det_tolerance = 0.2f;
-#endif
 
 IC void reset_blend_speed(SCalculateData& cd)
 {
@@ -500,16 +356,8 @@ void CIKLimb::SetNewGoal(const SIKCollideData& cld, SCalculateData& cd)
     }
     cd.cl_shift.sub(cd.state.goal.get().c, cd.state.anim_pos.c);
 
-#ifdef DEBUG
-    DBGDrawSetNewGoal(cd, cld);
-#endif
-
     if (cd.state.blending)
         Blending(cd);
-
-#ifdef IK_DBG_STATE_SEQUENCE
-    m_dbg_matrises.next_state(cd);
-#endif
 
     sv_state.save_new_state(cd.state);
 }
@@ -527,123 +375,8 @@ bool CIKLimb::blend_collide(ik_goal_matrix& m, const SCalculateData& cd, const i
     m.set(fm, m0.collide_state());
     // if( collide_data.m_collide_point == ik_foot_geom::toe )
     m_foot.GetFootStepMatrix(m, fm, collide_data, true, true, true);
-#ifdef DEBUG
-    if (ph_dbg_draw_mask1.test(phDbgDrawIKBlending))
-    {
-        Fvector l_toe;
-        m_foot.ToePosition(l_toe);
-        Fvector v;
-        fm.transform_tiny(v, l_toe);
-        DBG_DrawPoint(v, 0.1, color_xrgb(0, (ik_goal_matrix::cl_free == m0.collide_state()) * 255, (ik_goal_matrix::cl_aligned == m0.collide_state()) * 255));
-    }
-#endif
     return ret;
 }
-/*
-bool	CIKLimb::blend_collide( ik_goal_matrix &m, const SCalculateData& cd,  const ik_goal_matrix &m0, const
-ik_goal_matrix &m1 )
-{
-    bool ret = false;
-    VERIFY( m0.collide_state() != ik_goal_matrix::cl_undefined );
-    VERIFY( m1.collide_state() != ik_goal_matrix::cl_undefined );
-
-#ifdef DEBUG
-    Fvector l_toe; m_foot.ToePosition( l_toe );
-#endif
-
-    if(	m0.collide_state() == m1.collide_state() &&
-        (ik_goal_matrix::cl_free == m0.collide_state() ||
-         ik_goal_matrix::cl_aligned == m0.collide_state()
-        )
-    )
-    {
-        Fmatrix fm =  m1.get() ;
-        ret = clamp_change( fm, m0.get(), cd.l, cd.a );
-        m.set( fm, m0.collide_state() );
-        m_foot.GetFootStepMatrix( m, fm, collide_data, true, true );
-#ifdef IK_DBG_DRAW_BLEND_COLLIDE
-        Fvector	v; fm.transform_tiny( v, l_toe );
-        DBG_DrawPoint( v, 0.1, color_xrgb( 0, (ik_goal_matrix::cl_free == m0.collide_state()) * 255
-,(ik_goal_matrix::cl_aligned == m0.collide_state()) * 255 ) );
-#endif
-        return ret;
-    }
-
-    if( ik_goal_matrix::cl_free == m0.collide_state() )
-    {
-        Fmatrix fm =  m1.get() ;
-        ret = clamp_change( fm, m0.get(), cd.l, cd.a );
-        ik_goal_matrix r;
-        //r.set( fm, m0.collide_state( ) );
-        bool collided = m_foot.GetFootStepMatrix( r, fm, collide_data, true, true );
-        if( r.collide_state() ==  ik_goal_matrix::cl_free )
-        {
-            m = r;
-#ifdef IK_DBG_DRAW_BLEND_COLLIDE
-            Fvector	v; r.get().transform_tiny( v, l_toe );
-            DBG_DrawPoint( v, 0.1, color_xrgb( (!collided) * 255, 255 , 255 ) );
-#endif
-            return ret;
-        }
-        else
-        {
-            //NR
-#ifdef IK_DBG_DRAW_BLEND_COLLIDE
-        Fvector	v; r.get().transform_tiny( v, l_toe );
-        DBG_DrawPoint( v, 0.1, color_xrgb( 255, 0 , 0 ) );
-#endif
-            m = r;
-            return false;
-            //bool bl = true, ba = true;
-            //cmp_matrix( bl, ba, m0.get(), m1.get(), linear_tolerance, angular_tolerance );
-
-        }
-    } else if( ik_goal_matrix::cl_free == m1.collide_state() )
-    {
-        Fmatrix fm =  m1.get() ;//m0
-        ret = clamp_change( fm, m0.get(), cd.l, cd.a );//m1
-        ik_goal_matrix r;
-        //r.set( fm, m0.collide_state( ) );
-        m_foot.GetFootStepMatrix( r, fm, collide_data, true, true );
-        if( r.collide_state() == ik_goal_matrix::cl_free )
-        {
-#ifdef DEBUG
-        Fvector	v; r.get().transform_tiny( v, l_toe );
-        DBG_DrawPoint( v, 0.1, color_xrgb( 255, 255 , 0 ) );
-#endif
-            m = r;
-            return ret;
-        }
-        else
-        {
-#ifdef DEBUG
-        Fvector	v; r.get().transform_tiny( v, l_toe );
-        DBG_DrawPoint( v, 0.1, color_xrgb( 255, 0 , 0 ) );
-#endif
-            //NR
-            m = r;
-            return false;
-        }
-
-    } else
-    {
-        Fmatrix fm =  m1.get() ;
-        ret = clamp_change( fm, m0.get(), cd.l, cd.a );
-
-        ik_goal_matrix r;
-        r.set( fm, m0.collide_state( ) );
-        m_foot.GetFootStepMatrix( r, fm, collide_data, true, true );
-
-#ifdef IK_DBG_DRAW_BLEND_COLLIDE
-        Fvector	v; r.get().transform_tiny( v, l_toe );
-        DBG_DrawPoint( v, 0.1, color_xrgb( 255, 0 , 255 ) );
-#endif
-
-        m = r;
-        return ret;
-    }
-}
-*/
 
 void CIKLimb::Blending(SCalculateData& cd)
 {
@@ -757,130 +490,12 @@ void CIKLimb::SetNewStepGoal(const SIKCollideData& cld, SCalculateData& cd)
         cd.state.goal = cd.state.collide_pos;
 }
 
-#ifdef DEBUG
-void CIKLimb::DBGDrawSetNewGoal(SCalculateData& cd, const SIKCollideData& cld)
-{
-    if (ph_dbg_draw_mask.test(phDbgDrawIKGoal))
-    {
-        if (cd.state.foot_step && state_valide(sv_state))
-        {
-            DBG_DrawMatrix(cd.state.collide_pos.get(), 1.0f, 100);
-            DBG_DrawPoint(cd.state.collide_pos.get().c, 0.1, color_xrgb(0, 255, 255));
-        }
-
-        if (ph_dbg_draw_mask1.test(phDbgDrawIKBlending) && cd.state.blending)
-        {
-            if (cd.state.foot_step != sv_state.foot_step())
-                cd.state.count = 50;
-            int c = 55 + 200 / 50 * cd.state.count;
-            if (cd.state.count > 0)
-                DBG_OpenCashedDraw();
-            Fvector l_toe;
-            m_foot.ToePosition(l_toe);
-            Fvector a0;
-            ik_goal_matrix m;
-            sv_state.goal(m).get().transform_tiny(a0, l_toe);
-            Fvector a1;
-            sv_state.goal(m).get().transform_tiny(a1, l_toe);
-            DBG_DrawLine(a0, a1, color_xrgb(c, 0, c));
-            Fvector a2;
-            cd.state.goal.get().transform_tiny(a2, l_toe);
-            DBG_DrawLine(a1, a2, color_xrgb(0, c, 0));
-            /*
-                        Fvector a3; sv_state_DBR.goal.transform_tiny( a3, l_toe );
-                        DBG_DrawLine( a3, a0, color_xrgb( c, c , 0 ) );
-                        if( Fvector( ).sub( a3, a0 ).magnitude() > 0.1f )
-                                DBG_DrawLine( a3, a0, color_xrgb( c, 0 , 0 ) );
-            */
-            if (cd.state.count > -1)
-            {
-                DBG_ClosedCashedDraw(3000);
-                --cd.state.count;
-            }
-        }
-    }
-    //	sv_state.get_state( sv_state_DBR );
-}
-#endif
-
-void CIKLimb::ToeTimeDiff(Fvector& v, const SCalculateData& cd) const
-{
-    if (null_frame())
-    {
-        v.set(0, 0, 0);
-        return;
-    }
-    VERIFY(Device.fTimeDelta > 0.f);
-    VERIFY(state_valide(sv_state));
-    Fvector p0, p1, l_toe;
-    m_foot.ToePosition(l_toe);
-    Fmatrix mtr;
-    sv_state.anim_pos(mtr).transform_tiny(p0, l_toe);
-    cd.state.anim_pos.transform_tiny(p1, l_toe);
-    Fvector dir;
-    dir.sub(p1, p0);
-    dir.mul(dir, 1.f / Device.fTimeDelta);
-    v = dir;
-}
-
-void CIKLimb::ToeTimeDiffPredict(Fvector& v) const { v.set(0, -1, 0); }
 static const float pick_dir_mix_in_factor = 0.01f;
 static const float pick_dir_mix_in_doun_factor = 0.01f;
-void pick_dir_update(Fvector& v, const Fvector& previous_dir, const Fvector& new_dir)
-{
-    Fvector dir = new_dir;
-    dir.mul(pick_dir_mix_in_factor);
-
-    if (dir.y > 0)
-        dir.y = -dir.y;
-
-    dir.add(previous_dir);
-
-    dir.add(Fvector().set(0, -0.05f, 0));
-
-    float m = dir.magnitude();
-
-    if (m < EPS)
-        v.set(previous_dir);
-    else
-        v.set(dir.mul(1.f / m));
-
-    VERIFY(_valid(v));
-}
 
 IC void CIKLimb::GetPickDir(Fvector& v, SCalculateData& cd) const
 {
     v.set(0, -1, 0);
-    /*
-        if( !state_valide( sv_state ) )
-        {
-            cd.state.pick = v;
-            VERIFY( _valid( v ) );
-    #ifdef	DEBUG
-            if( ph_dbg_draw_mask.test( phDbgIK ) )
-                Msg( "prev state not valide" );
-    #endif
-            return;
-        }
-    //
-        Fvector dir;
-        ToeTimeDiff( dir, cd );
-
-        Fvector lpick; sv_state.pick( lpick );
-
-        pick_dir_update( v, lpick, dir );
-
-        cd.state.pick =v;
-
-    #ifdef DEBUG
-        if( ph_dbg_draw_mask.test( phDbgDrawIKGoal )  )
-        {
-            Fvector p ; m_foot.ToePosition( p );
-            cd.state.anim_pos.transform_tiny( p );
-            DBG_DrawLine( p, Fvector().add( p, Fvector( ).mul( cd.state.pick, 1 ) ), color_xrgb( 255, 0, 255 ) );
-        }
-    #endif
-    */
 }
 
 void CIKLimb::AnimGoal(Fmatrix& gl) { Kinematics()->Bone_GetAnimPos(gl, m_bones[m_foot.ref_bone()], 1 << 0, false); }
@@ -1032,19 +647,6 @@ void CIKLimb::step_predict(CGameObject* O, const CBlend* b, ik_limb_state_predic
     m_foot.GetFootStepMatrix(gl_cl_goal, gl_goal, cld, false, true);
 
 // m_foot.ref_bone_to_foot
-#ifdef DEBUG
-    if (ph_dbg_draw_mask1.test(phDbgDrawIKPredict))
-    {
-        DBG_DrawPoint(gl_cl_goal.get().c, 0.03f, color_xrgb(255, 0, 0));
-        DBG_DrawPoint(gl_goal.c, 0.03f, color_xrgb(0, 0, 255));
-        DBG_DrawLine(gl_cl_goal.get().c, gl_goal.c, color_xrgb(0, 255, 0));
-        DBG_DrawMatrix(gl_cl_goal.get(), 0.3f);
-        DBG_DrawMatrix(gl_goal, 0.5f, 155);
-
-        DBG_DrawMatrix(O->XFORM(), 1.f);
-        DBG_DrawMatrix(footstep_object, 1.f);
-    }
-#endif
     state.footstep_shift = gl_cl_goal.get().c.y - gl_goal.c.y;
 
     m_foot.set_ref_bone(ref_b_save);
@@ -1063,35 +665,6 @@ Fmatrix& CIKLimb::GetHipInvert(Fmatrix& ihip, const SCalculateData& cd)
 
 Matrix& CIKLimb::Goal(Matrix& gl, const Fmatrix& xm, const SCalculateData& cd)
 {
-#ifdef DEBUG
-    const Fmatrix& obj = *cd.m_obj;
-    if (ph_dbg_draw_mask.test(phDbgDrawIKGoal))
-    {
-        Fmatrix DBGG;
-        DBGG.mul_43(obj, xm);
-        DBG_DrawMatrix(DBGG, 0.2f);
-        if (cd.do_collide)
-        {
-            ik_goal_matrix m;
-            DBG_DrawLine(sv_state.goal(m).get().c, DBGG.c, color_xrgb(255, 0, 255));
-
-            DBG_DrawPoint(sv_state.goal(m).get().c, 0.05, color_xrgb(255, 255, 255));
-            DBG_DrawPoint(DBGG.c, 0.04, color_xrgb(0, 255, 0));
-            Fvector ch;
-            ch.sub(DBGG.c, sv_state.goal(m).get().c);
-            if (ch.magnitude() > 0.5f)
-            {
-                DBG_DrawMatrix(sv_state.goal(m).get(), 3.5f);
-            }
-        }
-        Fmatrix DBH;
-        GetHipInvert(DBH, cd);
-        DBH.invert();
-        DBGG.mul_43(obj, DBH);
-        DBG_DrawMatrix(DBGG, 0.2f);
-    }
-#endif
-
     Fmatrix H;
     GetHipInvert(H, cd);
     Fmatrix G;
@@ -1108,6 +681,13 @@ void CIKLimb::CalculateBones(SCalculateData& cd)
     ssaved_callback sv1(K->LL_GetBoneInstance(m_bones[1]));
     ssaved_callback sv2(K->LL_GetBoneInstance(m_bones[2]));
 
+    // ⭐Внесение в белый список (bone.h) стоит ЗДЕСЬ, а не статическим
+    // инициализатором в начале файла: три функции private, снаружи класса их
+    // адрес не взять. Идемпотентно (MarkMtSafe дедуплицирует) и рядом с той
+    // самой регистрацией, которую вносим — обоснование в комментарии к телам ниже.
+    BoneCallbackMarkMtSafe(BonesCallback0);
+    BoneCallbackMarkMtSafe(BonesCallback1);
+    BoneCallbackMarkMtSafe(BonesCallback2);
     K->LL_GetBoneInstance(m_bones[0]).set_callback(bctCustom, BonesCallback0, &cd, TRUE);
     K->LL_GetBoneInstance(m_bones[1]).set_callback(bctCustom, BonesCallback1, &cd, TRUE);
     K->LL_GetBoneInstance(m_bones[2]).set_callback(bctCustom, BonesCallback2, &cd, TRUE);
@@ -1118,40 +698,6 @@ void CIKLimb::CalculateBones(SCalculateData& cd)
     sv0.restore();
     sv1.restore();
     sv2.restore();
-}
-
-void DBG_DrawRotationLimitsY(const Fmatrix& start, float ang, float l, float h)
-{
-#ifdef DEBUG
-    DBG_DrawRotationY(start, ang - EPS, ang + EPS, 0.15f, color_xrgb(0, 255, 0), false, 1);
-    DBG_DrawRotationY(start, l, h, 0.15f, color_argb(50, 0, 250, 0), true);
-#endif // DEBUG
-}
-
-void DBG_DrawRotationLimitsZ(const Fmatrix& start, float ang, float l, float h)
-{
-#ifdef DEBUG
-    DBG_DrawRotationZ(start, ang - EPS, ang + EPS, 0.15f, color_xrgb(0, 0, 255), false, 1);
-    DBG_DrawRotationZ(start, l, h, 0.15f, color_argb(50, 0, 0, 250), true);
-#endif // DEBUG
-}
-
-void DBG_DrawRotationLimitsX(const Fmatrix& start, float ang, float l, float h)
-{
-#ifdef DEBUG
-    DBG_DrawRotationX(start, ang + EPS, ang - EPS, 0.15f, color_xrgb(255, 0, 0), false, 1);
-    DBG_DrawRotationX(start, l, h, 0.15f, color_argb(50, 255, 0, 0), true);
-#endif // DEBUG
-}
-
-void DBG_DrawRotation3(const Fmatrix& start, const float angs[7], const AngleInt limits[7], u16 y, u16 z, u16 x)
-{
-    Fmatrix DBGG = start;
-    DBG_DrawRotationLimitsY(DBGG, -angs[y], -limits[y].Low(), -limits[y].High());
-    DBGG.mulB_43(Fmatrix().rotateY(-angs[y]));
-    DBG_DrawRotationLimitsZ(DBGG, -angs[z], -limits[z].Low(), -limits[z].High());
-    DBGG.mulB_43(Fmatrix().rotateZ(-angs[z]));
-    DBG_DrawRotationLimitsX(DBGG, -angs[x], -limits[x].Low(), -limits[x].High());
 }
 
 IC void ang_evaluate(Fmatrix& M, const float ang[3])
@@ -1176,6 +722,15 @@ IC void CIKLimb::get_start(Fmatrix& start, SCalculateData& D, u16 bone)
     start.mul_43(L.Kinematics()->LL_GetTransform(BD.GetParentID()), BD.bind_transform);
 }
 
+// ⭐ПРИГОДНЫ К ЧУЖОМУ ПОТОКУ (белый список в bone.h). Прочитано 19-09: все три
+// читают `D->m_angles` (углы, решённые ранее в кадре) и родительскую матрицу
+// СВОЕГО скелета, пишут только `B->mTransform`. Ни контейнеров, ни аллокаций.
+// 📏Перепись: 34.8 + 34.8 + 34.8 = 104 срабатывания в кадр — САМАЯ КРУПНАЯ
+// группа, 41% всех костных колбэков сцены.
+// ⚠`get_matrix` (там же, 23/кадр) в список НЕ внесён: он пишет в
+// `callback_param`, то есть в поле лимба, а не в кость. Цена его мала, и
+// пусть лучше такой скелет останется главному потоку.
+
 void CIKLimb::BonesCallback0(CBoneInstance* B)
 {
     SCalculateData* D = (SCalculateData*)B->callback_param();
@@ -1187,16 +742,6 @@ void CIKLimb::BonesCallback0(CBoneInstance* B)
     get_start(start, *D, 0);
     B->mTransform.mul_43(start, bm);
 
-#ifdef DEBUG
-    CIKLimb& L = *D->m_limb;
-    if (ph_dbg_draw_mask1.test(phDbgDrawIKLimits))
-        DBG_DrawRotation3(Fmatrix().mul_43(*D->m_obj, start), x, L.m_limb.jt_limits, 0, 1, 2);
-    if (ph_dbg_draw_mask.test(phDbgDrawIKGoal))
-    {
-        DBG_DrawMatrix(Fmatrix().mul_43(*D->m_obj, start), 1.f);
-        DBG_DrawMatrix(Fmatrix().mul_43(*D->m_obj, Fmatrix().mul_43(start, bm)), 0.75f);
-    }
-#endif
     VERIFY2(_valid(B->mTransform), "CIKLimb::BonesCallback0");
 }
 void CIKLimb::BonesCallback1(CBoneInstance* B)
@@ -1228,17 +773,5 @@ void CIKLimb::BonesCallback2(CBoneInstance* B)
 
     B->mTransform.mul_43(start, bm);
 
-#ifdef DEBUG
-    CIKLimb& L = *D->m_limb;
-    if (ph_dbg_draw_mask1.test(phDbgDrawIKLimits))
-    {
-        DBG_DrawRotation3(Fmatrix().mul_43(*D->m_obj, start), x, L.m_limb.jt_limits, 4, 5, 6);
-    }
-    if (ph_dbg_draw_mask.test(phDbgDrawIKGoal))
-    {
-        DBG_DrawMatrix(Fmatrix().mul_43(*D->m_obj, Fmatrix().mul_43(start, bm)), 0.3f);
-        DBG_DrawMatrix(Fmatrix().mul_43(*D->m_obj, start), 0.3f);
-    }
-#endif
     VERIFY2(_valid(B->mTransform), "CIKLimb::BonesCallback2");
 }

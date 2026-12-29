@@ -28,6 +28,8 @@
 #include "lj_dispatch.h"
 #include "lj_vm.h"
 
+#include <time.h>
+
 #define GCSTEPSIZE	1024u
 #define GCSWEEPMAX	10
 #define GCSWEEPCOST	10
@@ -95,6 +97,8 @@ static void gc_mark_gcroot(global_State *g)
       gc_markobj(g, gcref(g->gcroot[i]));
 }
 
+static void gc_ud_prewalk_start(global_State *g);  /* OGSR: see gc_udsettle. */
+
 /* Start a GC cycle and mark the root set. */
 static void gc_mark_start(global_State *g)
 {
@@ -105,6 +109,7 @@ static void gc_mark_start(global_State *g)
   gc_markobj(g, tabref(mainthread(g)->env));
   gc_marktv(g, &g->registrytv);
   gc_mark_gcroot(g);
+  gc_ud_prewalk_start(g);  /* OGSR: see gc_udsettle. */
   g->gc.state = GCSpropagate;
 }
 
@@ -134,14 +139,119 @@ static void gc_mark_mmudata(global_State *g)
   }
 }
 
+/* OGSR: the userdata list after the main thread is walked IN FULL by every
+** atomic phase -- live userdata included -- and on the Switch that walk
+** (cache misses, one per node) was most of the 4-7 ms "udata" part.
+** gc_udmove (luaJIT_gc_udmove) takes off it, onto the ordinary root list,
+** every userdata that can never need a finalizer: already finalized, or
+** with a metatable that has no __gc. luaJIT_newuserdata_nofinalizer puts
+** userdata there from birth; this does the same for the rest at their first
+** atomic phase. NOT markfinalized for the live ones: gc_mayclear drops
+** finalized userdata from weak-table VALUES even when alive (luabind's weak
+** refs broke on that, 05-10). A userdata with no metatable yet stays: its
+** metatable may still be set. Counters for the [lua gc] cycle line. */
+static int gc_udmove = 1;
+static uint32_t gcprof_ud_visited, gcprof_ud_moved;
+static double gcprof_ud_walk_us;
+
+LUA_API void luaJIT_gc_udmove(int on) { gc_udmove = on; }
+
+/* OGSR 08-10-2026: SETTLE LIVE USERDATA DURING MARKING, not in the atomic phase.
+** 📏Switch v228 census: the list is ~27k LIVE userdata that do have __gc --
+** ALife server objects (se_stalker 2.6k, se_restrictor 2.5k, se_physic...,
+** Lua classes owned by C++), CTime 2.5k -- and walking it is 4-5 ms of the
+** indivisible atomic phase, one cache miss per node, every cycle (~8 s).
+** A userdata once marked cannot turn white again before the atomic phase
+** (no barrier whitens; only atomic flips the colours). So during the second
+** half of the incremental mark phase one node per propagate step is looked
+** at, and a marked one is unlinked onto a side list ("settled"): the atomic
+** walk then covers only what was still white at its last look -- garbage and
+** the late-marked -- and the side list is spliced back in O(1) right after,
+** before any sweep. Settled userdata without __gc (or already finalized) go
+** to the root list instead (as gc_udmove). Statics, like the gcprof ones:
+** ud_g names the VM whose cycle owns them. Every path that walks or sweeps
+** the list without an atomic phase first splices back: lua_close
+** (separateudata all), lj_gc_freeall, the fast-forward in lj_gc_fullgc. */
+static int gc_udsettle = 1;
+static global_State *ud_g;
+static GCRef *ud_cur;  /* Next to look at: a nextgc field in the list. */
+static GCobj *ud_set_head, *ud_set_tail;
+static uint32_t ud_set_n, ud_prewalk_visits, ud_mark_steps_prev;
+static uint32_t gcprof_ud_settled, gcprof_ud_prewalk_visits;
+
+LUA_API void luaJIT_gc_udsettle(int on) { gc_udsettle = on; }
+
+static void gc_ud_unsettle(global_State *g)
+{
+  if (ud_g != g)
+    return;
+  if (ud_set_head) {
+    setgcrefr(ud_set_tail->gch.nextgc, mainthread(g)->nextgc);
+    setgcref(mainthread(g)->nextgc, ud_set_head);
+  }
+  ud_set_head = ud_set_tail = NULL;
+  ud_cur = NULL;
+}
+
+static void gc_ud_prewalk_start(global_State *g)
+{
+  gc_ud_unsettle(g);
+  if (ud_g && ud_g != g && ud_set_head)
+    return;  /* Another VM is mid-cycle with its side list. */
+  ud_g = g;
+  ud_cur = &mainthread(g)->nextgc;
+  ud_set_n = ud_prewalk_visits = 0;
+}
+
+static void gc_ud_prewalk(global_State *g)
+{
+  GCobj *o = gcref(*ud_cur);
+  if (!o) {  /* End of the list: next pass from the head. */
+    ud_cur = &mainthread(g)->nextgc;
+    return;
+  }
+  ud_prewalk_visits++;
+  if (iswhite(o)) {
+    ud_cur = &o->gch.nextgc;
+    return;
+  }
+  setgcrefr(*ud_cur, o->gch.nextgc);  /* Unlink; the cursor stays put. */
+  {
+    GCtab *mt = tabref(gco2ud(o)->metatable);
+    if (gc_udmove && (isfinalized(gco2ud(o)) || (mt && !lj_meta_fastg(g, mt, MM_gc)))) {
+      setgcrefr(o->gch.nextgc, g->gc.root);
+      setgcref(g->gc.root, o);
+      return;
+    }
+  }
+  setgcrefp(o->gch.nextgc, ud_set_head);
+  ud_set_head = o;
+  if (!ud_set_tail)
+    ud_set_tail = o;
+  ud_set_n++;
+}
+
 /* Separate userdata objects to be finalized to mmudata list. */
 size_t lj_gc_separateudata(global_State *g, int all)
 {
   size_t m = 0;
+  if (all) gc_ud_unsettle(g);  /* OGSR: lua_close walks it all. */
   GCRef *p = &mainthread(g)->nextgc;
   GCobj *o;
+  uint32_t visited = 0, moved = 0;
   while ((o = gcref(*p)) != NULL) {
+    visited++;
     if (!(iswhite(o) || all) || isfinalized(gco2ud(o))) {
+      if (gc_udmove && !all) {
+	GCtab *mt = tabref(gco2ud(o)->metatable);
+	if (isfinalized(gco2ud(o)) || (mt && !lj_meta_fastg(g, mt, MM_gc))) {
+	  *p = o->gch.nextgc;  /* Off the list, onto the root list. */
+	  setgcrefr(o->gch.nextgc, g->gc.root);
+	  setgcref(g->gc.root, o);
+	  moved++;
+	  continue;
+	}
+      }
       p = &o->gch.nextgc;  /* Nothing to do. */
     } else if (!lj_meta_fastg(g, tabref(gco2ud(o)->metatable), MM_gc)) {
       markfinalized(o);  /* Done, as there's no __gc metamethod. */
@@ -161,7 +271,35 @@ size_t lj_gc_separateudata(global_State *g, int all)
       }
     }
   }
+  gcprof_ud_visited = visited;
+  gcprof_ud_moved = moved;
   return m;
+}
+
+/* OGSR: the last atomic phase's walk of that list (nodes visited, moved off). */
+LUA_API void luaJIT_gc_udlist_stats(unsigned *visited, unsigned *moved, double *walk_us,
+				    unsigned *settled, unsigned *prewalk_visits)
+{
+  if (settled) *settled = gcprof_ud_settled;
+  if (prewalk_visits) *prewalk_visits = gcprof_ud_prewalk_visits;
+  if (visited) *visited = gcprof_ud_visited;
+  if (moved) *moved = gcprof_ud_moved;
+  if (walk_us) *walk_us = gcprof_ud_walk_us;
+}
+
+/* OGSR: what is on that list now: cb per userdata with its payload, its
+** metatable (or NULL) and whether it still waits for a finalizer check (not
+** yet finalized). A census for the [lua gc] line; walks the whole list. */
+LUA_API unsigned luaJIT_gc_udlist_walk(lua_State *L,
+				       void (*cb)(void *ctx, void *payload, const void *mt, int pending),
+				       void *ctx)
+{
+  global_State *g = G(L);
+  GCobj *o = gcref(mainthread(g)->nextgc);
+  unsigned n = 0;
+  for (; o; o = gcref(o->gch.nextgc), n++)
+    cb(ctx, uddata(gco2ud(o)), tabref(gco2ud(o)->metatable), !isfinalized(gco2ud(o)));
+  return n;
 }
 
 /* -- Propagation phase --------------------------------------------------- */
@@ -575,6 +713,7 @@ void lj_gc_finalize_cdata(lua_State *L)
 void lj_gc_freeall(global_State *g)
 {
   MSize i, strmask;
+  gc_ud_unsettle(g);  /* OGSR: see gc_udsettle. */
   /* Free everything, except super-fixed objects (the main thread). */
   g->gc.currentwhite = LJ_GC_WHITES | LJ_GC_SFIXED;
   gc_fullsweep(g, &g->gc.root);
@@ -585,13 +724,58 @@ void lj_gc_freeall(global_State *g)
 
 /* -- Collector ----------------------------------------------------------- */
 
+/* OGSR: the atomic phase is the one piece of a cycle that cannot be split,
+** and on the PC it is 9-13 ms (Switch ~2.5x). Timed by part, last cycle only:
+** 0 remark upvalues + left-overs, 1 running thread + roots, 2 the grayagain
+** list (tables written since they were marked), 3 userdata to finalize,
+** 4 weak tables. Sizes are what gc_propagate_gray reported, in bytes. */
+/* Plus the cycle around it: how long marking took (wall time and onesteps)
+** from gc_mark_start to atomic -- the window in which scripts can write to
+** already-marked tables and put them back on grayagain -- and the heap at
+** atomic. The string-table shrink at the end of sweep is timed apart: it
+** rehashes every string at once. All of it is cheap enough to keep on. */
+static double gcprof_atomic_us[5];
+static size_t gcprof_atomic_sz[5];
+static uint32_t gcprof_grayagain_n, gcprof_cycles, gcprof_mark_steps;
+static double gcprof_mark_t0, gcprof_mark_us, gcprof_strresize_us;
+static size_t gcprof_heap_at_atomic;
+
+LUA_API unsigned luaJIT_gcprof_cycle(double *atomic_us, size_t *atomic_sz,
+				     unsigned *grayagain_n, double *mark_us,
+				     unsigned *mark_steps, size_t *heap,
+				     double *strresize_us)
+{
+  int i;
+  for (i = 0; i < 5; i++) {
+    if (atomic_us) atomic_us[i] = gcprof_atomic_us[i];
+    if (atomic_sz) atomic_sz[i] = gcprof_atomic_sz[i];
+  }
+  if (grayagain_n) *grayagain_n = gcprof_grayagain_n;
+  if (mark_us) *mark_us = gcprof_mark_us;
+  if (mark_steps) *mark_steps = gcprof_mark_steps;
+  if (heap) *heap = gcprof_heap_at_atomic;
+  if (strresize_us) *strresize_us = gcprof_strresize_us;
+  return gcprof_cycles;  /* Bumped by every atomic phase. */
+}
+
+static double gcprof_now(void);
+
 /* Atomic part of the GC cycle, transitioning from mark to sweep phase. */
 static void atomic(global_State *g, lua_State *L)
 {
   size_t udsize;
+  double t0 = gcprof_now(), t1;
+  GCobj *o;
+  uint32_t n = 0;
+
+  gcprof_mark_us = t0 - gcprof_mark_t0;
+  gcprof_heap_at_atomic = (size_t)g->gc.total;
+  gcprof_strresize_us = 0.0;
+  gcprof_cycles++;
 
   gc_mark_uv(g);  /* Need to remark open upvalues (the thread may be dead). */
-  gc_propagate_gray(g);  /* Propagate any left-overs. */
+  gcprof_atomic_sz[0] = gc_propagate_gray(g);  /* Propagate any left-overs. */
+  t1 = gcprof_now(); gcprof_atomic_us[0] = t1 - t0; t0 = t1;
 
   setgcrefr(g->gc.gray, g->gc.weak);  /* Empty the list of weak tables. */
   setgcrefnull(g->gc.weak);
@@ -599,18 +783,31 @@ static void atomic(global_State *g, lua_State *L)
   gc_markobj(g, L);  /* Mark running thread. */
   gc_traverse_curtrace(g);  /* Traverse current trace. */
   gc_mark_gcroot(g);  /* Mark GC roots (again). */
-  gc_propagate_gray(g);  /* Propagate all of the above. */
+  gcprof_atomic_sz[1] = gc_propagate_gray(g);  /* Propagate all of the above. */
+  t1 = gcprof_now(); gcprof_atomic_us[1] = t1 - t0; t0 = t1;
 
+  for (o = gcref(g->gc.grayagain); o; o = gcref(o->gch.gclist)) n++;
+  gcprof_grayagain_n = n;
   setgcrefr(g->gc.gray, g->gc.grayagain);  /* Empty the 2nd chance list. */
   setgcrefnull(g->gc.grayagain);
-  gc_propagate_gray(g);  /* Propagate it. */
+  gcprof_atomic_sz[2] = gc_propagate_gray(g);  /* Propagate it. */
+  t1 = gcprof_now(); gcprof_atomic_us[2] = t1 - t0; t0 = t1;
 
   udsize = lj_gc_separateudata(g, 0);  /* Separate userdata to be finalized. */
+  gcprof_ud_walk_us = gcprof_now() - t0;  /* OGSR: the list walk alone. */
+  gcprof_ud_settled = (ud_g == g) ? ud_set_n : 0;  /* OGSR: see gc_udsettle. */
+  gcprof_ud_prewalk_visits = (ud_g == g) ? ud_prewalk_visits : 0;
+  ud_mark_steps_prev = gcprof_mark_steps;
+  gc_ud_unsettle(g);  /* Splice the settled back, before any sweep. */
   gc_mark_mmudata(g);  /* Mark them. */
   udsize += gc_propagate_gray(g);  /* And propagate the marks. */
+  gcprof_atomic_sz[3] = udsize;
+  t1 = gcprof_now(); gcprof_atomic_us[3] = t1 - t0; t0 = t1;
 
   /* All marking done, clear weak tables. */
   gc_clearweak(g, gcref(g->gc.weak));
+  t1 = gcprof_now(); gcprof_atomic_us[4] = t1 - t0;
+  gcprof_atomic_sz[4] = 0;
 
   lj_buf_shrink(L, &g->tmpbuf);  /* Shrink temp buffer. */
 
@@ -627,11 +824,17 @@ static size_t gc_onestep(lua_State *L)
   global_State *g = G(L);
   switch (g->gc.state) {
   case GCSpause:
+    gcprof_mark_t0 = gcprof_now();  /* OGSR: see luaJIT_gcprof_cycle. */
+    gcprof_mark_steps = 0;
     gc_mark_start(g);  /* Start a new GC cycle by marking all GC roots. */
     return 0;
   case GCSpropagate:
-    if (gcref(g->gc.gray) != NULL)
+    if (gcref(g->gc.gray) != NULL) {
+      gcprof_mark_steps++;
+      if (gc_udsettle && ud_g == g && ud_cur && gcprof_mark_steps * 2 >= ud_mark_steps_prev)
+	gc_ud_prewalk(g);  /* OGSR: second half of marking, see gc_udsettle. */
       return propagatemark(g);  /* Propagate one gray object. */
+    }
     g->gc.state = GCSatomic;  /* End of mark phase. */
     return 0;
   case GCSatomic:
@@ -656,8 +859,11 @@ static size_t gc_onestep(lua_State *L)
     lj_assertG(old >= g->gc.total, "sweep increased memory");
     g->gc.estimate -= old - g->gc.total;
     if (gcref(*mref(g->gc.sweep, GCRef)) == NULL) {
-      if (g->strnum <= (g->strmask >> 2) && g->strmask > LJ_MIN_STRTAB*2-1)
+      if (g->strnum <= (g->strmask >> 2) && g->strmask > LJ_MIN_STRTAB*2-1) {
+	double t = gcprof_now();  /* OGSR: see luaJIT_gcprof_cycle. */
 	lj_str_resize(L, g->strmask >> 1);  /* Shrink string table. */
+	gcprof_strresize_us = gcprof_now() - t;
+      }
       if (gcref(g->gc.mmudata)) {  /* Need any finalizations? */
 	g->gc.state = GCSfinalize;
 #if LJ_HASFFI
@@ -691,6 +897,61 @@ static size_t gc_onestep(lua_State *L)
   }
 }
 
+/* OGSR: wall time per GC state, for the engine's "[lua gc] slow step" line.
+** 📏04-10-2026, Switch: an 8 KB lua_gc(LUA_GCSTEP) sometimes takes 14-29 ms,
+** once every few seconds -- an indivisible piece of the cycle, and which one
+** (atomic phase, one huge table in propagate, a finalizer) decides the fix.
+** Off unless luaJIT_gcprof() enabled it; one VM per process, hence statics.
+*/
+#define GCPROF_STATES	(GCSfinalize+1)
+static int gcprof_on;
+static double gcprof_sum[GCPROF_STATES], gcprof_max[GCPROF_STATES];
+static uint32_t gcprof_n[GCPROF_STATES];
+static size_t gcprof_maxcost;  /* Biggest single propagatemark() cost. */
+
+static double gcprof_now(void)
+{
+  struct timespec ts;
+  timespec_get(&ts, TIME_UTC);
+  return (double)ts.tv_sec * 1e6 + (double)ts.tv_nsec * 1e-3;
+}
+
+static size_t gc_onestep_prof(lua_State *L)
+{
+  int st = G(L)->gc.state;
+  double t0 = gcprof_now();
+  size_t cost = gc_onestep(L);
+  double dt = gcprof_now() - t0;
+  if (st >= 0 && st < GCPROF_STATES) {
+    gcprof_sum[st] += dt;
+    if (dt > gcprof_max[st]) gcprof_max[st] = dt;
+    gcprof_n[st]++;
+  }
+  if (st == GCSpropagate && cost > gcprof_maxcost && cost < LJ_MAX_MEM)
+    gcprof_maxcost = cost;
+  return cost;
+}
+
+/* Copy out and reset the per-state times (us) since the last call; arrays
+** have GCSfinalize+1 entries (pause, propagate, atomic, sweepstring, sweep,
+** finalize). Returns the current GC state. */
+LUA_API int luaJIT_gcprof(lua_State *L, int enable, double *sum_us,
+			  double *max_us, unsigned *n, size_t *maxcost)
+{
+  int i;
+  for (i = 0; i < GCPROF_STATES; i++) {
+    if (sum_us) sum_us[i] = gcprof_sum[i];
+    if (max_us) max_us[i] = gcprof_max[i];
+    if (n) n[i] = gcprof_n[i];
+    gcprof_sum[i] = gcprof_max[i] = 0.0;
+    gcprof_n[i] = 0;
+  }
+  if (maxcost) *maxcost = gcprof_maxcost;
+  gcprof_maxcost = 0;
+  gcprof_on = enable;
+  return G(L)->gc.state;
+}
+
 /* Perform a limited amount of incremental GC steps. */
 int LJ_FASTCALL lj_gc_step(lua_State *L)
 {
@@ -704,7 +965,7 @@ int LJ_FASTCALL lj_gc_step(lua_State *L)
   if (g->gc.total > g->gc.threshold)
     g->gc.debt += g->gc.total - g->gc.threshold;
   do {
-    lim -= (GCSize)gc_onestep(L);
+    lim -= (GCSize)(gcprof_on ? gc_onestep_prof(L) : gc_onestep(L));
     if (g->gc.state == GCSpause) {
       g->gc.threshold = (g->gc.estimate/100) * g->gc.pause;
       g->vmstate = ostate;
@@ -751,6 +1012,7 @@ void lj_gc_fullgc(lua_State *L)
   int32_t ostate = g->vmstate;
   setvmstate(g, GC);
   if (g->gc.state <= GCSatomic) {  /* Caught somewhere in the middle. */
+    gc_ud_unsettle(g);  /* OGSR: the side list back before the sweep. */
     setmref(g->gc.sweep, &g->gc.root);  /* Sweep everything (preserving it). */
     setgcrefnull(g->gc.gray);  /* Reset lists from partial propagation. */
     setgcrefnull(g->gc.grayagain);

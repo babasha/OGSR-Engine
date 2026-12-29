@@ -35,8 +35,6 @@ private:
     void Enumerate();
     void IterateDevicesList(const char* devices, bool enumerateAllPresent);
 
-    void GetDeviceVersion(u32 index, int* major, int* minor) const;
-
 public:
     ALDeviceList();
     ~ALDeviceList();

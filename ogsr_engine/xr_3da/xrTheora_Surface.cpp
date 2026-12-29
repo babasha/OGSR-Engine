@@ -1,6 +1,6 @@
 #include "stdafx.h"
-#include "xrtheora_surface.h"
-#include "xrtheora_stream.h"
+#include "xrTheora_Surface.h"
+#include "xrTheora_Stream.h"
 
 CTheoraSurface::CTheoraSurface()
 {
@@ -94,15 +94,6 @@ BOOL CTheoraSurface::Load(const char* fname)
     }
     if (res)
     {
-#ifdef DEBUG
-        if (m_alpha)
-        {
-            VERIFY(m_rgb->tm_total == m_alpha->tm_total);
-            VERIFY(m_rgb->t_info.frame_width == m_alpha->t_info.frame_width);
-            VERIFY(m_rgb->t_info.frame_height == m_alpha->t_info.frame_height);
-            VERIFY(m_rgb->t_info.pixelformat == m_alpha->t_info.pixelformat);
-        }
-#endif
         //.		VERIFY3			(btwIsPow2(m_rgb->t_info.frame_width)&&btwIsPow2(m_rgb->t_info.frame_height),"Invalid size.",fname);
         tm_total = m_rgb->tm_total;
         VERIFY(0 != tm_total);

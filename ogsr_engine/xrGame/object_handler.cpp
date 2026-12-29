@@ -6,18 +6,19 @@
 //	Description : Object handler
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
+#include "../xrCore/load_prof.h"   // per-spawn breakdown
 #include "object_handler.h"
 #include "object_handler_space.h"
 #include "object_handler_planner.h"
 #include "ai_monster_space.h"
 #include "xrServer_Objects_ALife_Monsters.h"
-#include "weaponmagazined.h"
+#include "WeaponMagazined.h"
 #include "ef_storage.h"
 #include "ef_pattern.h"
 #include "ai/stalker/ai_stalker.h"
-#include "inventory.h"
-#include "torch.h"
+#include "Inventory.h"
+#include "Torch.h"
 #include "../Include/xrRender/Kinematics.h"
 #include "memory_manager.h"
 #include "enemy_manager.h"
@@ -25,12 +26,18 @@
 
 #include "stalker_animation_manager.h"
 #include "object_handler_planner_impl.h"
-#include "effectorshot.h"
+#include "EffectorShot.h"
+#include "Level.h"
 
 CObjectHandler::CObjectHandler()
 {
     m_planner = xr_new<CObjectHandlerPlanner>();
     m_inventory_actual = false;
+    m_net_strapped = false;
+    m_net_transition = false;
+    m_net_transition_to_back = false;
+    m_net_transition_ms = 0;
+    m_strap_shown = -1;
     //	m_last_enemy_for_best_weapon= 0;
 }
 
@@ -60,12 +67,20 @@ void CObjectHandler::reinit(CAI_Stalker* object)
     m_strap_bone0 = -1;
     m_strap_bone1 = -1;
     m_clutched_hammer_enabled = false;
+    // A creature coming back online has whatever the host says next, not what
+    // the last one at this address was doing.
+    m_net_strapped = false;
+    m_net_transition = false;
+    m_net_transition_to_back = false;
+    m_net_transition_ms = 0;
+    m_strap_shown = -1;
 }
 
 void CObjectHandler::reload(LPCSTR section) { inherited::reload(section); }
 
 BOOL CObjectHandler::net_Spawn(CSE_Abstract* DC)
 {
+    LoadProf::Scope _lpNetSpawn("objhandler.net_Spawn");
     if (!inherited::net_Spawn(DC))
         return (FALSE);
 
@@ -152,11 +167,54 @@ void CObjectHandler::set_goal(MonsterSpace::EObjectAction object_action, CInvent
 
 bool CObjectHandler::goal_reached() { return (planner().solution().size() < 2); }
 
+// Two authorities, one answer. See the comment on m_net_strapped for why a
+// driven copy cannot compute this and must be told.
+bool CObjectHandler::strapped_state() const
+{
+    if (!Level().Server)
+    {
+        // The same two clauses weapon_strapped() applies on the host, in the
+        // same order: mid-motion means in the hands, otherwise the AI's intent.
+        // The copy gets both as facts because it can compute neither.
+        if (m_net_transition)
+        {
+            // ...but "mid-motion" is a claim about a MOTION, and the motion
+            // runs here. While it plays, the weapon is in the hands, carried
+            // between the shoulder and the grip. Once it is over, the weapon is
+            // WHERE THE MOTION WAS TAKING IT -- which was announced at the
+            // start and needs no confirmation from a host whose own transition
+            // timer is twice as long. See m_net_transition_to_back.
+            if ((Device.dwTimeGlobal - m_net_transition_ms) < net_transition_ms)
+                return false;
+
+            return m_net_transition_to_back;
+        }
+
+        return m_net_strapped;
+    }
+
+    return !!planner().m_storage.property(ObjectHandlerSpace::eWorldPropertyStrapped);
+}
+
 void CObjectHandler::weapon_bones(int& b0, int& b1, int& b2) const
 {
     CWeapon* weapon = smart_cast<CWeapon*>(inventory().ActiveItem());
-    if (!weapon || !weapon->can_be_strapped() || !planner().m_storage.property(ObjectHandlerSpace::eWorldPropertyStrapped))
+
+    // ⭐The decision that actually moves the model, reported when it CHANGES.
+    // The animation and the weapon's transform are driven by two different
+    // readers of the same state, and they have already been seen to disagree
+    // (the intent channel erased the bit for one of them) -- so the one that
+    // hangs the rifle says out loud what it decided and on which facts.
+    const s8 branch = (weapon && weapon->can_be_strapped() && strapped_state()) ? 1 : 0;
+    const bool say = (branch != m_strap_shown);
+    m_strap_shown = branch;
+
+    if (!weapon || !weapon->can_be_strapped() || !strapped_state())
     {
+        if (say)
+            Msg("~ [strap] bones: %u '%s' -> hands | wire/goap=%d can_be_strapped=%d weapon='%s'", planner().m_object ? planner().m_object->ID() : 0xffff,
+                planner().m_object ? planner().m_object->cName().c_str() : "?", strapped_state() ? 1 : 0, (weapon && weapon->can_be_strapped()) ? 1 : 0,
+                weapon ? weapon->cNameSect().c_str() : "<none>");
         if (weapon)
             weapon->strapped_mode(false);
         b0 = m_r_hand;
@@ -179,6 +237,16 @@ void CObjectHandler::weapon_bones(int& b0, int& b1, int& b2) const
         m_strap_object_id = weapon->ID();
     }
 
+    // ⭐Where it actually went. USER-REPORTED the same evening: "оружие
+    // исчезает" -- so "the strap branch was taken" is not enough, the bones it
+    // was hung on have to be named. A BI_NONE here puts the weapon at a
+    // transform built from garbage, which reads exactly like a model that
+    // vanished.
+    if (say)
+        Msg("~ [strap] bones: %u '%s' -> STRAP BONES %d/%d ('%s'/'%s') | weapon='%s' offset_is_strap=%d", planner().m_object ? planner().m_object->ID() : 0xffff,
+            planner().m_object ? planner().m_object->cName().c_str() : "?", m_strap_bone0, m_strap_bone1, weapon->strap_bone0() ? weapon->strap_bone0() : "-",
+            weapon->strap_bone1() ? weapon->strap_bone1() : "-", weapon->cNameSect().c_str(), weapon->strapped_mode() ? 1 : 0);
+
     weapon->strapped_mode(true);
     b0 = m_strap_bone0;
     b1 = m_strap_bone1;
@@ -198,7 +266,7 @@ void CObjectHandler::actualize_strap_mode(CWeapon* weapon) const
 {
     VERIFY(weapon);
 
-    if (!planner().m_storage.property(ObjectHandlerSpace::eWorldPropertyStrapped))
+    if (!strapped_state())
     {
         weapon->strapped_mode(false);
         return;
@@ -215,12 +283,20 @@ bool CObjectHandler::weapon_strapped(CWeapon* weapon) const
     if (!weapon->can_be_strapped())
         return (false);
 
-    if ((planner().current_action_state_id() == ObjectHandlerSpace::eWorldOperatorStrapping2Idle) ||
-        (planner().current_action_state_id() == ObjectHandlerSpace::eWorldOperatorStrapping) ||
-        (planner().current_action_state_id() == ObjectHandlerSpace::eWorldOperatorUnstrapping2Idle) ||
-        (planner().current_action_state_id() == ObjectHandlerSpace::eWorldOperatorUnstrapping))
+    // ⚠The four mid-animation states are asked of the PLANNER, and a driven
+    // copy has none -- current_action_state_id() would be read off a planner
+    // that was never set up. It does not need them: the host already excluded
+    // them before it sent its answer, so what arrives over the wire is the
+    // value this whole function computes, not an input to it.
+    if (Level().Server)
     {
-        return (false);
+        if ((planner().current_action_state_id() == ObjectHandlerSpace::eWorldOperatorStrapping2Idle) ||
+            (planner().current_action_state_id() == ObjectHandlerSpace::eWorldOperatorStrapping) ||
+            (planner().current_action_state_id() == ObjectHandlerSpace::eWorldOperatorUnstrapping2Idle) ||
+            (planner().current_action_state_id() == ObjectHandlerSpace::eWorldOperatorUnstrapping))
+        {
+            return (false);
+        }
     }
 
     actualize_strap_mode(weapon);
@@ -244,17 +320,21 @@ bool CObjectHandler::weapon_unstrapped(CWeapon* weapon) const
     if (!weapon->can_be_strapped())
         return (true);
 
-    switch (planner().current_action_state_id())
+    // Same reason as weapon_strapped: no planner on a driven copy.
+    if (Level().Server)
     {
-    case ObjectHandlerSpace::eWorldOperatorStrapping2Idle:
-    case ObjectHandlerSpace::eWorldOperatorStrapping:
-    case ObjectHandlerSpace::eWorldOperatorUnstrapping2Idle:
-    case ObjectHandlerSpace::eWorldOperatorUnstrapping: return (false);
+        switch (planner().current_action_state_id())
+        {
+        case ObjectHandlerSpace::eWorldOperatorStrapping2Idle:
+        case ObjectHandlerSpace::eWorldOperatorStrapping:
+        case ObjectHandlerSpace::eWorldOperatorUnstrapping2Idle:
+        case ObjectHandlerSpace::eWorldOperatorUnstrapping: return (false);
+        }
     }
 
     actualize_strap_mode(weapon);
 
-    VERIFY((planner().current_action_state_id() != ObjectHandlerSpace::eWorldOperatorStrapped) || weapon->strapped_mode());
+    VERIFY(!Level().Server || (planner().current_action_state_id() != ObjectHandlerSpace::eWorldOperatorStrapped) || weapon->strapped_mode());
 
     return (!weapon->strapped_mode());
 }

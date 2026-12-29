@@ -1,7 +1,7 @@
 #pragma once
 
 #include "script_export_space.h"
-#include "ui\xrUIXmlParser.h"
+#include "ui/xrUIXmlParser.h"
 
 class CUIWindow;
 class CUIFrameWindow;
@@ -25,7 +25,6 @@ class CUIMultiTextStatic;
 class CUIAnimatedStatic;
 class CUIArtefactPanel;
 class CUITrackBar;
-class CUIMMShniaga;
 class CUIScrollView;
 class CUIProgressBar;
 
@@ -61,7 +60,6 @@ public:
     CUI3tButton* Init3tButton(LPCSTR path, CUIWindow* parent);
     CUITabControl* InitTab(LPCSTR path, CUIWindow* parent);
     CUITrackBar* InitTrackBar(LPCSTR path, CUIWindow* parent);
-    CUIMMShniaga* InitMMShniaga(LPCSTR path, CUIWindow* parent);
     CUIWindow* InitKeyBinding(LPCSTR path, CUIWindow* parent);
     CUIScrollView* InitScrollView(LPCSTR path, CUIWindow* parent);
     CUIProgressBar* InitProgressBar(LPCSTR path, CUIWindow* parent);

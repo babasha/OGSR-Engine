@@ -1,13 +1,14 @@
 //----------------------------------------------------
 // file: PSObject.cpp
 //----------------------------------------------------
-#include "stdafx.h"
+#include "StdAfx.h"
 
 #include "ParticlesObject.h"
+#include "../xrCore/load_prof.h"   // [oh prof]: ps.create
 #include "../Include/xrRender/RenderVisual.h"
 #include "../Include/xrRender/ParticleCustom.h"
-#include "..\xr_3da\render.h"
-#include "..\xr_3da\IGame_Persistent.h"
+#include "../xr_3da/Render.h"
+#include "../xr_3da/IGame_Persistent.h"
 
 CParticlesObject::CParticlesObject(LPCSTR p_name, BOOL bAutoRemove, bool destroy_on_game_load) : inherited(destroy_on_game_load)
 {
@@ -20,7 +21,10 @@ void CParticlesObject::Init(LPCSTR p_name, IRender_Sector::sector_id_t sector_id
     m_bAutoRemove = bAutoRemove;
 
     // create visual
-    renderable.visual = Render->model_CreateParticles(p_name);
+    {
+        LoadProf::Scope _lp("ps.create");
+        renderable.visual = Render->model_CreateParticles(p_name);
+    }
     VERIFY(renderable.visual);
     IParticleCustom* V = smart_cast<IParticleCustom*>(renderable.visual);
     VERIFY(V);

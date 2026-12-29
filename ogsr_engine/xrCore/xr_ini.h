@@ -147,7 +147,6 @@ public:
     BOOL r_line(LPCSTR, int, LPCSTR*, LPCSTR*);
     BOOL r_line(const shared_str&, int, LPCSTR*, LPCSTR*);
 
-    void w_clsid(LPCSTR, LPCSTR, CLASS_ID);
     void w_string(LPCSTR, LPCSTR, LPCSTR);
 
     void w_u8(LPCSTR, LPCSTR, u8);
@@ -163,7 +162,6 @@ public:
 
     void w_float(LPCSTR, LPCSTR, float);
     void w_fcolor(LPCSTR, LPCSTR, const Fcolor&);
-    void w_color(LPCSTR, LPCSTR, u32);
 
     void w_ivector2(LPCSTR, LPCSTR, const Ivector2&);
     void w_ivector3(LPCSTR, LPCSTR, const Ivector3&);

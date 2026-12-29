@@ -1,12 +1,9 @@
 #pragma once
 
+#include "alife_space.h"
+
 #include "PHCharacter.h"
 #include "MathUtils.h"
-
-namespace ALife
-{
-enum EHitType;
-};
 
 namespace DetailPathManager
 {
@@ -73,7 +70,6 @@ public:
     bool JumpState() { return (m_character && m_character->b_exist && m_character->IsEnabled() && m_character->JumpState()); };
     ///
     bool PhysicsOnlyMode();
-    bool PhyssicsOnlyMode() { return PhysicsOnlyMode(); }
     void GetJumpMinVelParam(Fvector& min_vel, float& time, JumpType& type, const Fvector& end_point); // returns vector of velocity of jump with minimal start speed
                                                                                                       // in min_vel and correspondent jump time in time
     float JumpMinVelTime(const Fvector& end_point); // return time of jump with min start speed
@@ -104,6 +100,7 @@ private:
     CharacterType eCharacterType;
     CPHCharacter* m_character;
     CPHCapture* m_capture;
+    bool m_destroy_pending{}; // DestroyCharacter deferred past a physics step
 
     float m_fGroundDelayFactor;
     BOOL bIsAffectedByGravity;
@@ -155,14 +152,10 @@ public:
     void DeleteCharacterObject();
     void CreateCharacter();
     void DestroyCharacter();
+    // A DestroyCharacter that arrived while physics was busy and still owes its
+    // work. See the definition; CCharacterPhysicsSupport::in_UpdateCL retries.
+    bool destroy_pending() const { return m_destroy_pending; }
     void Load(LPCSTR section);
-#ifdef DEBUG
-    void dbg_Draw()
-    {
-        if (m_character)
-            m_character->OnRender();
-    };
-#endif
 
     void SetPLastMaterialIDX(u16* p) { m_character->SetPLastMaterialIDX(p); }
     dBodyID GetBody()
@@ -183,7 +176,6 @@ public:
         else
             velocity.set(0.f, 0.f, 0.f);
     }
-    float GetVelocityMagnitude() { return vVelocity.magnitude(); }
     float GetVelocityActual() { return fActualVelocity; }
     float GetXZVelocityActual() { return dXZMag(vVelocity); }
     float GetActVelProj(const Fvector& dir) { return vVelocity.dotproduct(dir); }

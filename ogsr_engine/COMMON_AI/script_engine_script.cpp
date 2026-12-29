@@ -6,7 +6,7 @@
 //	Description : ALife Simulator script engine export
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "script_engine.h"
 #include "ai_space.h"
 #include "../../xr_3da/xr_input.h"
@@ -108,7 +108,6 @@ void CScriptEngine::script_register(lua_State* L)
            def("bit_xor", [](const int i, const int j) { return i ^ j; }), def("bit_not", [](const int i) { return ~i; }),
 
            def("user_name", [] { return Core.UserName; }), def("time_global", [] { return Device.dwTimeGlobal; }),
-
            def("GetShift", &GetShift), def("GetLAlt", &GetLAlt), def("GetRAlt", &GetRAlt), def("GetAlt", &GetAlt),
 
            def("device", [] { return &Device; }), def("__debugbreak", [] { __debugbreak(); })];

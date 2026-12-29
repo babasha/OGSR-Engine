@@ -6,21 +6,13 @@
 //	Description : Server objects items for ALife simulator
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "xrMessages.h"
-#include "../xr_3da/NET_Server_Trash/net_utils.h"
+#include "../xr_3da/NET_Server_Trash/NET_utils.h"
 #include "clsid_game.h"
 #include "xrServer_Objects_ALife_Items.h"
 #include "clsid_game.h"
 
-#ifdef XRGAME_EXPORTS
-#ifdef DEBUG
-#define PHPH_DEBUG
-#endif
-#endif
-#ifdef PHPH_DEBUG
-#include "PHDebug.h"
-#endif
 ////////////////////////////////////////////////////////////////////////////
 // CSE_ALifeInventoryItem
 ////////////////////////////////////////////////////////////////////////////
@@ -207,9 +199,7 @@ void CSE_ALifeItem::UPDATE_Write(NET_Packet& tNetPacket)
     inherited1::UPDATE_Write(tNetPacket);
     inherited2::UPDATE_Write(tNetPacket);
 
-#ifdef XRGAME_EXPORTS
     m_last_update_time = Device.dwTimeGlobal;
-#endif // XRGAME_EXPORTS
 };
 
 void CSE_ALifeItem::UPDATE_Read(NET_Packet& tNetPacket)
@@ -228,10 +218,8 @@ BOOL CSE_ALifeItem::Net_Relevant()
     if (!m_physics_disabled && !fis_zero(State.linear_vel.square_magnitude(), EPS_L))
         return (true);
 
-#ifdef XRGAME_EXPORTS
     if (Device.dwTimeGlobal < (m_last_update_time + update_rate()))
         return (false);
-#endif // XRGAME_EXPORTS
 
     return (true);
 }
@@ -679,16 +667,8 @@ void CSE_ALifeItemPDA::STATE_Write(NET_Packet& tNetPacket)
 {
     inherited::STATE_Write(tNetPacket);
     tNetPacket.w(&m_original_owner, sizeof(m_original_owner));
-#ifdef XRGAME_EXPORTS
     tNetPacket.w_stringZ(m_specific_character);
     tNetPacket.w_stringZ(m_info_portion);
-#else
-    shared_str tmp_1 = NULL;
-    shared_str tmp_2 = NULL;
-
-    tNetPacket.w_stringZ(tmp_1);
-    tNetPacket.w_stringZ(tmp_2);
-#endif
 }
 
 void CSE_ALifeItemPDA::UPDATE_Read(NET_Packet& tNetPacket) { inherited::UPDATE_Read(tNetPacket); }

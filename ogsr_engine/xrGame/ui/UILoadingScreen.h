@@ -31,8 +31,14 @@ class UILoadingScreen : public ILoadingScreen, public CUIWindow
 
     u32 maxTip;
 
+    // loading.rml is up (UIRml::LoadScreenOpen): the captions and the bar above are hidden, the picture stays.
+    bool rmlOverlay{};
+    bool rmlTried{};
+    bool UseRml();
+
 public:
     UILoadingScreen();
+    ~UILoadingScreen() override;
 
     void Initialize() override;
 

@@ -112,9 +112,6 @@ protected:
     void Update(const Fvector& P, const Fvector& D, const Fvector& N, float fFOV_Dest, float fASPECT_Dest, float fFAR_Dest, u32 flags);
 
 public:
-#ifdef DEBUG
-    u32 dbg_upd_frame;
-#endif
 
     void Dump(void);
 
@@ -122,13 +119,11 @@ public:
     CEffectorCam* AddCamEffector(CEffectorCam* ef);
     CEffectorCam* GetCamEffector(ECamEffectorType type);
     void RemoveCamEffector(ECamEffectorType type);
-    void RemoveAllCamEffector();
 
     EEffectorPPType RequestPPEffectorId();
     CEffectorPP* GetPPEffector(EEffectorPPType type);
     CEffectorPP* AddPPEffector(CEffectorPP* ef);
     void RemovePPEffector(EEffectorPPType type);
-    void RemoveAllPPEffector();
 
     // demonized: removecameffector by pointer
     void RemoveCamEffector(CEffectorCam* ef);

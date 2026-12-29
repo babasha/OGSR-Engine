@@ -3,9 +3,9 @@
 //
 //////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "Tracer.h"
-#include "..\xr_3da\render.h"
+#include "../xr_3da/Render.h"
 
 constexpr u32 MAX_TRACERS = (1024 * 5);
 constexpr float TRACER_SIZE = 0.13f;

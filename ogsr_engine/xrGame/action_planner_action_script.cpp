@@ -6,13 +6,14 @@
 //	Description : Action planner action script export
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "script_action_planner_action_wrapper.h"
 #include "script_game_object.h"
 
 using namespace luabind;
 
 
+template <>
 void CActionPlannerAction<CScriptGameObject>::script_register(lua_State* L)
 {
     module(L)[class_<CScriptActionPlannerAction, CScriptActionPlannerActionWrapper, bases<CScriptActionPlanner, CScriptActionBase>>("planner_action")
@@ -23,8 +24,5 @@ void CActionPlannerAction<CScriptGameObject>::script_register(lua_State* L)
                   .def("initialize", &CScriptActionPlannerAction::initialize, &CScriptActionPlannerActionWrapper::initialize_static)
                   .def("execute", &CScriptActionPlannerAction::execute, &CScriptActionPlannerActionWrapper::execute_static)
                   .def("finalize", &CScriptActionPlannerAction::finalize, &CScriptActionPlannerActionWrapper::finalize_static)
-#ifdef LOG_ACTION
-                  .def("show", &CScriptActionPlannerAction::show)
-#endif
                   .def("weight", &CScriptActionPlannerAction::weight, &CScriptActionPlannerActionWrapper::weight_static)];
 }

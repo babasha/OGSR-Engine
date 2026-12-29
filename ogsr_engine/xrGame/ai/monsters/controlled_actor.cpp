@@ -1,11 +1,11 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "controlled_actor.h"
-#include "../../actor.h"
+#include "../../Actor.h"
 #include "../../../xr_3da/CameraBase.h"
 #include "../../xr_level_controller.h"
-#include "../../level.h"
+#include "../../Level.h"
 #include "ai_monster_utils.h"
-#include "../../inventory.h"
+#include "../../Inventory.h"
 
 #define SPEED_MIN 0.5f
 #define SPEED_MAX 4.f
@@ -108,8 +108,6 @@ void CControlledActor::reset()
 }
 
 bool CControlledActor::is_turning() { return (!m_turned_yaw || !m_turned_pitch); }
-
-bool CControlledActor::is_installed() { return !!m_actor; }
 
 bool CControlledActor::authorized(int cmd)
 {

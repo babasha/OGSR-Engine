@@ -98,6 +98,12 @@ public:
     // task in flight) + evict LRU tiles outside it while over budget.
     void update_streaming(const Fvector& focus, size_t budget_bytes, float bubble_radius, BOOL verbose);
 
+    // The whole tree on a background thread, if it fits in g_cdb_tile_preload_mb
+    // (a small level read at once, during the load, instead of tile by tile on
+    // the first query in each). Holds prefetch_inflight while it runs.
+    // focus: the player's position, if known -- the tiles nearest to it first (the stalkers coming online are there).
+    void preload_all(const Fvector* focus);
+
 private:
     bool load_tile(TILE& t); // caller holds exclusive lock
     bool rebuild_tile(TILE& t); // caller holds exclusive lock

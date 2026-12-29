@@ -1,8 +1,8 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 
 #include "CameraFirstEye.h"
 #include "xr_level_controller.h"
-#include "..\xr_3da\xr_object.h"
+#include "../xr_3da/xr_object.h"
 
 //////////////////////////////////////////////////////////////////////
 // Construction/Destruction

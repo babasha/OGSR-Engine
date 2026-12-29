@@ -1,11 +1,5 @@
 #pragma once
 
-#ifdef DEBUG
-ENGINE_API extern BOOL bDebug;
-#else
-#define bDebug 0
-#endif
-
 #define _RELEASE(x) \
     { \
         if (x) \
@@ -52,7 +46,6 @@ enum
     //rsR3 = (1ul << 17ul),
     //rsR4 = (1ul << 18ul),
     rsExclusiveMode = 1ul << 19ul,
-    rsOcclusionDraw = 1ul << 20ul,
 };
 
 //. ENGINE_API extern	u32			psCurrentMode		;

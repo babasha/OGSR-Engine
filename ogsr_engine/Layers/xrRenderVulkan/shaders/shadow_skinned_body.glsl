@@ -46,7 +46,7 @@ layout(push_constant) uniform PC {
     float hudMode;   // unused here
 } pc;
 
-layout(std430, set = 0, binding = 0) readonly buffer Bones { mat4 bones[]; };
+#include "skin_bones.glsl"     // bones[]: SSBO, or the dynamic-UBO window under SKIN_BONES_UBO
 
 #include "skin_matrix.glsl"   // dN/dF/clampB + skinMatrix() — shared by all skinned passes
 

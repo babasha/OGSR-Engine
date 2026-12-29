@@ -8,13 +8,10 @@
 
 #pragma once
 
+#include "sight_manager_space.h"
+
 #include "script_abstract_action.h"
 #include "script_export_space.h"
-
-namespace SightManager
-{
-enum ESightType;
-};
 
 class CScriptGameObject;
 

@@ -61,6 +61,9 @@
     <Filter Include="Profiler">
       <UniqueIdentifier>{03acac38-71f4-48a3-833f-d74066591de7}</UniqueIdentifier>
     </Filter>
+    <Filter Include="Platform">
+      <UniqueIdentifier>{6a2b2a3e-1c4a-4d7d-8b7a-9e2f2f7c9c1a}</UniqueIdentifier>
+    </Filter>
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="FTimer.cpp">
@@ -78,11 +81,14 @@
     <ClCompile Include="_math.cpp">
       <Filter>Math</Filter>
     </ClCompile>
-    <ClCompile Include="_sphere.cpp">
-      <Filter>Math</Filter>
-    </ClCompile>
     <ClCompile Include="cpuid.cpp">
       <Filter>Math\CPU</Filter>
+    </ClCompile>
+    <ClCompile Include="xr_platform_time.cpp">
+      <Filter>Platform</Filter>
+    </ClCompile>
+    <ClCompile Include="xr_platform_module.cpp">
+      <Filter>Platform</Filter>
     </ClCompile>
     <ClCompile Include="_std_extensions.cpp">
       <Filter>Math\Extensions</Filter>
@@ -97,6 +103,9 @@
       <Filter>FS</Filter>
     </ClCompile>
     <ClCompile Include="LocatorAPI.cpp">
+      <Filter>FS</Filter>
+    </ClCompile>
+    <ClCompile Include="fs_load_prefetch.cpp">
       <Filter>FS</Filter>
     </ClCompile>
     <ClCompile Include="LocatorAPI_defs.cpp">
@@ -137,9 +146,6 @@
     </ClCompile>
     <ClCompile Include="stacktrace_collector.cpp">
       <Filter>Debug core</Filter>
-    </ClCompile>
-    <ClCompile Include="xrMemoryDebug.cpp">
-      <Filter>Memory manager</Filter>
     </ClCompile>
     <ClCompile Include="XML_Parser\tinyxml.cpp">
       <Filter>XML_Parser</Filter>
@@ -249,8 +255,17 @@
     <ClInclude Include="cpuid.h">
       <Filter>Math\CPU</Filter>
     </ClInclude>
-    <ClInclude Include="xr_fixed_map.h">
-      <Filter>Math\STLext</Filter>
+    <ClInclude Include="xr_platform_time.h">
+      <Filter>Platform</Filter>
+    </ClInclude>
+    <ClInclude Include="xr_platform_module.h">
+      <Filter>Platform</Filter>
+    </ClInclude>
+    <ClInclude Include="xr_platform_seh.h">
+      <Filter>Platform</Filter>
+    </ClInclude>
+    <ClInclude Include="xr_platform_keys.h">
+      <Filter>Platform</Filter>
     </ClInclude>
     <ClInclude Include="FixedVector.h">
       <Filter>Math\STLext</Filter>
@@ -277,6 +292,9 @@
       <Filter>FS</Filter>
     </ClInclude>
     <ClInclude Include="LocatorAPI.h">
+      <Filter>FS</Filter>
+    </ClInclude>
+    <ClInclude Include="fs_load_prefetch.h">
       <Filter>FS</Filter>
     </ClInclude>
     <ClInclude Include="LocatorAPI_defs.h">
@@ -327,9 +345,6 @@
     <ClInclude Include="stacktrace_collector.h">
       <Filter>Debug core</Filter>
     </ClInclude>
-    <ClInclude Include="xrMemoryDebug.h">
-      <Filter>Memory manager</Filter>
-    </ClInclude>
     <ClInclude Include="XML_Parser\tinyxml.h">
       <Filter>XML_Parser</Filter>
     </ClInclude>
@@ -359,9 +374,6 @@
       <Filter>Utils\imdexlib</Filter>
     </ClInclude>
     <ClInclude Include="Utils\imdexlib\mpl.hpp">
-      <Filter>Utils\imdexlib</Filter>
-    </ClInclude>
-    <ClInclude Include="Utils\imdexlib\traits.hpp">
       <Filter>Utils\imdexlib</Filter>
     </ClInclude>
     <ClInclude Include="Utils\imdexlib\typelist.hpp">

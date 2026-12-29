@@ -29,16 +29,9 @@ protected:
     GameGraph::_GRAPH_ID m_game_vertex_id;
 
 protected:
-#ifdef DEBUG
-    bool m_initialized;
-    const CPatrolPath* m_path;
-#endif
 
 private:
     IC void correct_position(const CLevelGraph* level_graph, const CGameLevelCrossTable* cross, const CGameGraph* game_graph);
-#ifdef DEBUG
-    void verify_vertex_id(const CLevelGraph* level_graph, const CGameLevelCrossTable* cross, const CGameGraph* game_graph) const;
-#endif
 
 public:
     CPatrolPoint(const CPatrolPath* path, const Fvector& position, u32 level_vertex_id, u32 flags, shared_str name);
@@ -55,15 +48,8 @@ public:
     CPatrolPoint& position(Fvector position);
 
 public:
-#ifdef XRGAME_EXPORTS
     const u32& level_vertex_id() const;
     const GameGraph::_GRAPH_ID& game_vertex_id() const;
-#endif
-
-#ifdef DEBUG
-public:
-    IC void path(const CPatrolPath* path);
-#endif
 };
 
 #include "patrol_point_inline.h"

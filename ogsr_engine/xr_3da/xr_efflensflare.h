@@ -1,7 +1,7 @@
 #pragma once
 
 
-#include "../xrcdb/xr_collide_defs.h"
+#include "../xrCDB/xr_collide_defs.h"
 
 #include "../Include/xrRender/FactoryPtr.h"
 #include "../Include/xrRender/LensFlareRender.h"
@@ -69,7 +69,6 @@ DEFINE_VECTOR(CLensFlareDescriptor*, LensFlareDescVec, LensFlareDescIt);
 
 class ENGINE_API CLensFlare
 {
-    friend class dxLensFlareRender;
 
 public:
     enum
@@ -80,6 +79,12 @@ public:
 private:
     collide::rq_results r_dest;
     collide::ray_cache m_ray_cache[MAX_RAYS];
+    // one ray a frame, round robin (11-10): the sun's visibility per ray and the next ray; all of them on the first
+    // frame and after the camera jumped
+    float m_ray_vis[MAX_RAYS]{};
+    u32 m_ray_next{};
+    bool m_ray_full{true};
+    Fvector m_ray_cam{};
 
 protected:
     float fBlend;

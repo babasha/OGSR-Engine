@@ -1,7 +1,7 @@
 #pragma once
 #include "control_com_defs.h"
 
-#include "../../../Include\xrRender\animation_motion.h"
+#include "../../../Include/xrRender/animation_motion.h"
 
 class CControl_Manager;
 class CBaseMonster;
@@ -43,7 +43,6 @@ public:
         val ? activate() : deactivate();
     }
     bool is_active() { return m_active; }
-    bool is_inited() { return m_inited; }
 
     virtual bool check_start_conditions() { return true; }
 

@@ -21,10 +21,20 @@
 #include "vk_pass_sky.h"
 #include "vk_scene_color.h"    // VK::SceneColor — HDR scene target
 #include "vk_pass_tonemap.h"   // VK::TonemapPass — HDR → swapchain composite
+#include "vk_hzb_readback.h"   // VK::HzbReadback::Destroy
+#include "vk_bad_value.h"      // VK::BadValue — GPU NaN / Inf / firefly detector
 #include "vk_pass_bloom.h"     // VK::BloomPass — bright-pass + blur for the composite
 #include "vk_pass_ssao.h"      // VK::SSAOPass — GTAO + folded-in SSIL (one-bounce SSGI in the horizon march)
+#include "vk_pass_rtgi.h"      // VK::RTGIPass — RT preview / future DDGI probe update
+#include "vk_ddgi.h"           // VK::DDGI — probe volume
+#include "vk_gi_probe.h"       // VK::GIProbe — the GI pixel debugger (r_gi_probe)
+#include "vk_gi_froxel.h"      // VK::GiFroxel — the probe field resampled into the view frustum
+#include "vk_pass_gather.h"    // VK::GatherPass — the final gather (step 4)
+#include "vk_wrc.h"            // VK::WRC — the world radiance cache (step 5)
 #include "vk_motionvec.h"      // VK::MotionVec — screen-space motion vectors (DLSS/FSR/PT foundation)
 #include "vk_dlss.h"           // VK::Dlss — NVIDIA DLSS 4.5 (NGX) init + capability probe
+#include "vk_fsr.h"
+#include "vk_rr_guides.h"    // VK::RRGuide — Ray Reconstruction guide G-buffer teardown
 #include "vk_sl.h"             // VK::SL — Streamline (DLSS/Reflex/FG) shutdown
 #include "vk_pass_registry.h"  // VK::PassTimingDestroy() — GPU timing query pool teardown
 #include "vk_framegraph.h"     // VK::g_FrameGraph.Reset() — resource-state registry teardown
@@ -33,9 +43,13 @@
 #include "vk_vsm.h"            // VK::VSM::Destroy() — virtual shadow maps teardown
 #include "vk_instance_gpu.h"   // VK::InstanceGPU::Destroy() — instanced rigid casters teardown
 #include "vk_clustered.h"      // VK::Clustered::Destroy() — clustered forward teardown
+#include "vk_lamp_rays.h"
+#include "vk_surface_rays.h"
 #include "vk_async.h"          // VK::Async::Destroy() — async compute teardown
 #include "vk_volumetrics.h"    // VK::Vol::Init/Destroy() — froxel volumetrics
 #include "vk_pass_lightcones.h" // VK::LightCones_Destroy()
+#include "vk_pass_capsule_shadow.h" // VK::CapsuleShadows_Destroy()
+#include "vk_nx_bench.h"        // VK::NxBench::Run() (-nx_bench)
 #include "vk_pass_water.h"      // VK::Water_Destroy()
 #include "vk_water_ripple.h"    // VK::WaterRipple::Destroy()
 #include "vk_pass_shadow.h"    // VK::SunShadow_Destroy() — grass-spot caster pipeline
@@ -51,7 +65,12 @@
 #include "vk_shaders.h"  // g_ShaderManager (SPIRV module loader/cache)
 #include "vk_ModelPool.h"
 #include "CRender_Vulkan.h"
+#include "vk_TreeManager.h"
 #include "vk_stub.h"
+#if !defined(_WIN32) && !defined(__SWITCH__)
+#  include <SDL2/SDL.h>
+#  include <SDL2/SDL_vulkan.h>
+#endif
 
 bool g_bDeviceLost = false;
 
@@ -81,6 +100,63 @@ void vkRenderDeviceRender::OnDeviceCreate()                      { VK_STUB_ONCE(
 //   rs_fullscreen off → a bordered window whose CLIENT area is vid_mode
 //
 // Returns the client size the swapchain should be built at.
+#if !defined(_WIN32) && !defined(__SWITCH__)
+// Off Windows the engine's HWND is the SDL_Window*. Same contract as the Win32
+// body below: borderless fullscreen over the window's display, or a fixed-size
+// window of the chosen CLIENT size clamped to the usable area, then report the
+// size the surface will actually have.
+static void vk_apply_window_mode_sdl(SDL_Window* wnd, u32& dwWidth, u32& dwHeight, const char* whence,
+                                     bool wantFullscreen)
+{
+    extern u32 psCurrentVidMode[2];
+
+    if (!wnd) {
+        if (dwWidth == 0 || dwHeight == 0) {
+            dwWidth  = psCurrentVidMode[0];
+            dwHeight = psCurrentVidMode[1];
+        }
+        return;
+    }
+
+    const int disp = SDL_GetWindowDisplayIndex(wnd);
+    SDL_Rect work{};
+    const bool haveMon = disp >= 0 && SDL_GetDisplayUsableBounds(disp, &work) == 0;
+
+    if (wantFullscreen) {
+        SDL_SetWindowFullscreen(wnd, SDL_WINDOW_FULLSCREEN_DESKTOP);
+    } else {
+        SDL_SetWindowFullscreen(wnd, 0);
+        SDL_SetWindowBordered(wnd, SDL_TRUE);
+        SDL_SetWindowResizable(wnd, SDL_FALSE); // fixed size: the swapchain follows the client rect
+
+        int w = psCurrentVidMode[0] ? int(psCurrentVidMode[0]) : 1024;
+        int h = psCurrentVidMode[1] ? int(psCurrentVidMode[1]) : 768;
+        if (haveMon) {
+            int top = 0, left = 0, bottom = 0, right = 0; // frame overhead, if the WM tells
+            SDL_GetWindowBordersSize(wnd, &top, &left, &bottom, &right);
+            if (w + left + right > work.w || h + top + bottom > work.h) {
+                w = _max(320, work.w - left - right);
+                h = _max(240, work.h - top - bottom);
+                Msg("[VK] DevRender::%s — vid_mode does not fit the work area, clamped to %dx%d", whence, w, h);
+            }
+        }
+        SDL_SetWindowSize(wnd, w, h);
+        if (disp >= 0)
+            SDL_SetWindowPosition(wnd, SDL_WINDOWPOS_CENTERED_DISPLAY(disp), SDL_WINDOWPOS_CENTERED_DISPLAY(disp));
+    }
+    SDL_ShowWindow(wnd);
+
+    // Trust the drawable size, not the request (HiDPI, tiling WMs).
+    int cw = 0, ch = 0;
+    SDL_Vulkan_GetDrawableSize(wnd, &cw, &ch);
+    dwWidth  = u32(cw);
+    dwHeight = u32(ch);
+    psCurrentVidMode[0] = dwWidth;
+    psCurrentVidMode[1] = dwHeight;
+    Msg("[VK] DevRender::%s — %s %ux%u", whence, wantFullscreen ? "borderless fullscreen" : "windowed", dwWidth, dwHeight);
+}
+#endif
+
 static void vk_apply_window_mode(HWND hWnd, u32& dwWidth, u32& dwHeight, const char* whence)
 {
     extern u32 psCurrentVidMode[2];
@@ -89,6 +165,19 @@ static void vk_apply_window_mode(HWND hWnd, u32& dwWidth, u32& dwHeight, const c
     // override of the flag (a launch param outranks a saved config), and it is
     // the same param R4 honours.
     const bool bDrawBorders = Core.Params && strstr(Core.Params, "-draw_borders");
+
+#if defined(__SWITCH__)
+    // Horizon: the layer's size is fixed by the console (handheld 720p / docked 1080p) and the swapchain
+    // follows the surface, so there is no window to restyle. Keep the requested mode as the current one.
+    (void)hWnd; (void)bDrawBorders;
+    psCurrentVidMode[0] = dwWidth;
+    psCurrentVidMode[1] = dwHeight;
+    Msg("[VK] DevRender::%s — Horizon layer %ux%u", whence, dwWidth, dwHeight);
+#elif !defined(_WIN32)
+    // The spike window and the embedded editor viewport are Windows-only.
+    vk_apply_window_mode_sdl(static_cast<SDL_Window*>(hWnd), dwWidth, dwHeight, whence,
+                             psDeviceFlags.test(rsFullscreen) && !bDrawBorders);
+#else
 
     // SPIKE 1 (editor-on-Vulkan): render into a normal, resizable, bordered
     // window instead of taking over the whole monitor — the embeddable-viewport
@@ -145,6 +234,14 @@ static void vk_apply_window_mode(HWND hWnd, u32& dwWidth, u32& dwHeight, const c
 
     const bool wantFullscreen = psDeviceFlags.test(rsFullscreen) && !bDrawBorders;
 
+    // XROS_BACKGROUND (device.cpp): the same size, right of every monitor, behind
+    // everything and without the focus. The size still comes from the primary one.
+    extern bool BackgroundRun();
+    const bool background = BackgroundRun();
+    const HWND order = background ? HWND_BOTTOM : HWND_TOP;
+    const UINT show = SWP_FRAMECHANGED | SWP_SHOWWINDOW | (background ? SWP_NOACTIVATE : 0);
+    const LONG outside = GetSystemMetrics(SM_XVIRTUALSCREEN) + GetSystemMetrics(SM_CXVIRTUALSCREEN) + 64;
+
     if (wantFullscreen && haveMon) {
         const LONG mw = mi.rcMonitor.right  - mi.rcMonitor.left;
         const LONG mh = mi.rcMonitor.bottom - mi.rcMonitor.top;
@@ -169,8 +266,8 @@ static void vk_apply_window_mode(HWND hWnd, u32& dwWidth, u32& dwHeight, const c
         // нужен WS_CAPTION) — они лишь возвращают окну системное меню и
         // нормальное сворачивание с кнопки в панели задач.
         SetWindowLongPtr(hWnd, GWL_STYLE, WS_POPUP | WS_SYSMENU | WS_MINIMIZEBOX);
-        SetWindowPos(hWnd, HWND_TOP, mi.rcMonitor.left, mi.rcMonitor.top,
-                     mw, mh, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+        SetWindowPos(hWnd, order, background ? outside : mi.rcMonitor.left, mi.rcMonitor.top,
+                     mw, mh, show);
         Msg("[VK] DevRender::%s — borderless fullscreen %ux%u", whence, dwWidth, dwHeight);
         return;
     }
@@ -209,7 +306,7 @@ static void vk_apply_window_mode(HWND hWnd, u32& dwWidth, u32& dwHeight, const c
     }
 
     SetWindowLongPtr(hWnd, GWL_STYLE, style);
-    SetWindowPos(hWnd, HWND_TOP, x, y, fw, fh, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+    SetWindowPos(hWnd, order, background ? outside : x, y, fw, fh, show);
 
     // Trust the client rect, not the arithmetic: DPI scaling and the shell can
     // both disagree with AdjustWindowRect, and the swapchain will take the
@@ -221,7 +318,12 @@ static void vk_apply_window_mode(HWND hWnd, u32& dwWidth, u32& dwHeight, const c
     psCurrentVidMode[0] = dwWidth;
     psCurrentVidMode[1] = dwHeight;
     Msg("[VK] DevRender::%s — windowed %ux%u", whence, dwWidth, dwHeight);
+#endif
 }
+
+#ifdef __SWITCH__
+extern "C" void xr_nx_display_size(unsigned* w, unsigned* h);
+#endif
 
 void vkRenderDeviceRender::Create(HWND hWnd, u32& dwWidth, u32& dwHeight,
                                   float& fWidth_2, float& fHeight_2)
@@ -233,6 +335,19 @@ void vkRenderDeviceRender::Create(HWND hWnd, u32& dwWidth, u32& dwHeight,
     // from its DXGI swapchain. Mirror that: take the configured video-mode
     // (i.e. the resolution the user sees) regardless of the tiny default window.
     extern u32 psCurrentVidMode[2];
+#ifdef __SWITCH__
+    // No window and no saved video mode: size the swapchain to the console's layer (handheld 720p / docked 1080p).
+    // Without this everything is 0x0 and the swapchain is skipped as "minimized" -> a black screen.
+    if (dwWidth == 0 || dwHeight == 0) {
+        unsigned w = 0, h = 0;
+        xr_nx_display_size(&w, &h);
+        dwWidth = w;
+        dwHeight = h;
+        psCurrentVidMode[0] = w;
+        psCurrentVidMode[1] = h;
+        Msg("[VK] DevRender::Create -- Horizon layer %ux%u", w, h);
+    }
+#endif
     vk_apply_window_mode(hWnd, dwWidth, dwHeight, "Create");
 
     if (dwWidth == 0 || dwHeight == 0) {
@@ -270,9 +385,11 @@ void vkRenderDeviceRender::Create(HWND hWnd, u32& dwWidth, u32& dwHeight,
     VK::SnowMesh_Init();           // dense snow surface mesh (after EnvLight — shares its set layout)
     VK::TonemapPass::Init();       // HDR → swapchain composite (after SkyPass — shares the SPIRV loader)
     VK::BloomPass::Init();         // bright-pass + blur feeding the tonemap composite
+    VK::BadValue::Init();          // GPU NaN / Inf / firefly scanner (off unless r_bad_value > 0)
     VK::SSAOPass::Init();          // GTAO from the depth prepass (EnvLight binding 8) + folded-in SSIL (tonemap binding 5)
     VK::MotionVec::Init();         // screen-space motion vectors from the prepass depth (DLSS/FSR/PT foundation; needs Swapchain.m_Format)
     VK::Dlss::Init();              // NVIDIA DLSS (NGX) init + capability probe — logs SuperRes/FrameGen availability
+    VK::Fsr::Init();               // AMD FidelityFX Super Resolution 3.1.4 - the upscaler for everything NGX cannot serve
     VK::GPUParticles::Init();      // GPU-driven particles Phase 1 — pool + free-list + compute emit/sim/draw
     VK::Vol::Init();               // froxel volumetrics (3D volume eager so the tonemap binding 4 is valid)
     VK::ParticlePass_Init();
@@ -297,17 +414,21 @@ void vkRenderDeviceRender::Create(HWND hWnd, u32& dwWidth, u32& dwHeight,
     m_bInitialized = true;
     Msg("[VK] DevRender::Create OK — swapchain %ux%u, %u images",
         Swapchain.GetWidth(), Swapchain.GetHeight(), Swapchain.m_ImageCount);
+    if (Core.Params && strstr(Core.Params, "-nx_bench"))
+        VK::NxBench::Run();   // synthetic device benchmark, once, before any level or menu work
 }
 
 void vkRenderDeviceRender::Destroy()
 {
     Msg("[VK] DevRender::Destroy");
+    if (RImplementation.Trees) RImplementation.Trees->FinishPermBuild();
     if (!m_bInitialized) return;
 
     // Teardown is logged step-by-step: log.cpp flushes every line, so if a future
     // change ever hangs/crashes here the last line pinpoints the failing step.
     // Low-noise (one block per exit); kept as a permanent guard.
     if (VulkanHW.m_Device != VK_NULL_HANDLE) {
+        VK::ParticlePass::FinishTextureUploads();
         Msg("[VK] DevRender::Destroy: vkDeviceWaitIdle ...");
         VkResult wi = vkDeviceWaitIdle(VulkanHW.m_Device);
         Msg("[VK] DevRender::Destroy: vkDeviceWaitIdle done (res=%d)", wi);
@@ -336,14 +457,29 @@ void vkRenderDeviceRender::Destroy()
     VK::ParticlePass_Destroy();         Msg("[VK] DevRender::Destroy: ParticlePass done");
     VK::GPUParticles::Destroy();        Msg("[VK] DevRender::Destroy: GPUParticles done");
     VK::SkyPass::Destroy();             Msg("[VK] DevRender::Destroy: SkyPass done");
+    // Before SSAOPass: that one owns RTScene::Destroy, which frees the buffers the
+    // RTGI descriptor sets point at.
+    VK::RTGIPass::Destroy();            Msg("[VK] DevRender::Destroy: RTGIPass done");
+    VK::GatherPass::Destroy();          Msg("[VK] DevRender::Destroy: GatherPass done");
+    VK::LampRays::Destroy();
+    VK::SurfaceRays::Destroy();
+    // Before DDGI: the cache's shade set points at DDGI's atlases and its light SSBO.
+    VK::WRC::Destroy();                 Msg("[VK] DevRender::Destroy: WRC done");
+    VK::DDGI::Destroy();                Msg("[VK] DevRender::Destroy: DDGI done");
     VK::SSAOPass::Destroy();            Msg("[VK] DevRender::Destroy: SSAOPass done");
     VK::MotionVec::Destroy();           Msg("[VK] DevRender::Destroy: MotionVec done");
+    VK::RRGuide::Shutdown();            Msg("[VK] DevRender::Destroy: RR guides done");
     VK::Dlss::Shutdown();               Msg("[VK] DevRender::Destroy: DLSS done");
+    VK::Fsr::Shutdown();                Msg("[VK] DevRender::Destroy: FSR done");
     VK::SL::Shutdown();                 Msg("[VK] DevRender::Destroy: Streamline done");
     VK::BloomPass::Destroy();           Msg("[VK] DevRender::Destroy: BloomPass done");
+    VK::GIProbe::Destroy();             Msg("[VK] DevRender::Destroy: GIProbe done");
     VK::TonemapPass::Destroy();         Msg("[VK] DevRender::Destroy: TonemapPass done");
+    VK::HzbReadback::Destroy();         Msg("[VK] DevRender::Destroy: HzbReadback done");
+    VK::BadValue::Destroy();            Msg("[VK] DevRender::Destroy: BadValue done");
     VK::SceneColor::Destroy();          Msg("[VK] DevRender::Destroy: SceneColor done");
     VK::LightCones_Destroy();           Msg("[VK] DevRender::Destroy: LightCones done");
+    VK::CapsuleShadows_Destroy();
     VK::Water_Destroy();                Msg("[VK] DevRender::Destroy: Water done");
     VK::Skinned_Destroy();              Msg("[VK] DevRender::Destroy: SkinnedPass done");
     VK::EnvLight::Destroy();            Msg("[VK] DevRender::Destroy: EnvLight done");
@@ -354,7 +490,13 @@ void vkRenderDeviceRender::Destroy()
     VK::InstanceGPU::Destroy();         Msg("[VK] DevRender::Destroy: InstanceGPU done");
     VK::Clustered::Destroy();           Msg("[VK] DevRender::Destroy: Clustered done");
     VK::Async::Destroy();               Msg("[VK] DevRender::Destroy: Async done");
+    // Before Vol: the fog inject set points at the GI field's two volumes.
+    VK::GiFroxel::Destroy();            Msg("[VK] DevRender::Destroy: GiFroxel done");
     VK::Vol::Destroy();                 Msg("[VK] DevRender::Destroy: Vol done");
+#ifdef _WIN32
+    extern void VK_FlushUserShot();
+    VK_FlushUserShot();
+#endif
     VK::ImGuiVK::Shutdown();            Msg("[VK] DevRender::Destroy: ImGui overlay done");
     VK::PassTimingDestroy();            Msg("[VK] DevRender::Destroy: PassTiming done");
     // Resource-state registry: drop every tracked handle. The subsystems above

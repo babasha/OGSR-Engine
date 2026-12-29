@@ -1,5 +1,5 @@
-#include "stdafx.h"
-#include "dCylinder/dCylinder.h"
+#include "StdAfx.h"
+#include "dcylinder/dCylinder.h"
 int dCollideCylRay(dxGeom* o1, dxGeom* o2, int flags, dContactGeom* contact, int skip);
 
 #pragma warning(disable : 4995)

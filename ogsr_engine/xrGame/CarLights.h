@@ -1,6 +1,6 @@
 #pragma once
 
-#include "..\xr_3da\render.h"
+#include "../xr_3da/Render.h"
 
 class CCarLights;
 class CCar;
@@ -50,13 +50,5 @@ protected:
     LIGHTS_STORAGE m_lights;
     CCar* m_pcar;
     bool m_is_on;
-    /*
-        Ivector2		m_head_near_lights						;
-        Ivector2		m_head_far_lights						;
-        Ivector2		m_left_turns							;
-        Ivector2		m_stops									;
-        Ivector2		m_gabarites								;
-        Ivector2		m_door_gabarites						;
-    */
 private:
 };

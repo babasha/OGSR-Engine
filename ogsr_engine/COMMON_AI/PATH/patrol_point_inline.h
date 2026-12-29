@@ -29,26 +29,12 @@ IC const shared_str& CPatrolPoint::name() const
 IC const u32& CPatrolPoint::level_vertex_id(const CLevelGraph* level_graph, const CGameLevelCrossTable* cross, const CGameGraph* game_graph) const
 {
     VERIFY(m_initialized);
-#ifdef DEBUG
-    verify_vertex_id(level_graph, cross, game_graph);
-#endif
     return (m_level_vertex_id);
 }
 
 IC const GameGraph::_GRAPH_ID& CPatrolPoint::game_vertex_id(const CLevelGraph* level_graph, const CGameLevelCrossTable* cross, const CGameGraph* game_graph) const
 {
     VERIFY(m_initialized);
-#ifdef DEBUG
-    verify_vertex_id(level_graph, cross, game_graph);
-#endif
     return (m_game_vertex_id);
 }
 
-#ifdef DEBUG
-IC void CPatrolPoint::path(const CPatrolPath* path)
-{
-    VERIFY(path);
-    VERIFY(!m_path);
-    m_path = path;
-}
-#endif

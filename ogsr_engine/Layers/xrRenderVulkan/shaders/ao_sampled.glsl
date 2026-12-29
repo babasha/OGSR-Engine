@@ -35,7 +35,23 @@ float gtaoVisK(float expScale) { return gtaoVisExp(L.ao_params.z * expScale); }
 vec3 ssilBoost()
 {
     vec3 il = textureLod(uIL, gl_FragCoord.xy * L.ao_params.xy, 0.0).rgb;
+    // NaN FIREWALL on a FEEDBACK LOOP: the SSIL history is a snapshot blitted
+    // off the scene image, and this boost multiplies back into that same scene
+    // — one non-finite pixel re-seeds itself every frame and never heals (on
+    // screen: persistent flickering black patches, worst right after a level
+    // load seeds garbage). clamp bounds Inf and the negative half (il = -1
+    // would divide by zero right here); the select is what actually kills NaN
+    // — min/max against NaN is undefined in SPIR-V, clamp alone can pass it.
+    il = mix(clamp(il, vec3(0.0), vec3(64.0)), vec3(0.0), isnan(il));
     return vec3(1.0) + il / (1.0 + il);
+}
+
+// Visibility past moving objects alone (RTAO, r_rt_dyn), linear. The final
+// full-size AO bounds it, so the half-size tap cannot bleed over an outline.
+// 1 when RTAO is off: the black fallback is opaque.
+float movingVisibility(float visibility)
+{
+    return max(textureLod(uIL, gl_FragCoord.xy * L.ao_params.xy, 0.0).a, visibility);
 }
 
 #endif // AO_SAMPLED_GLSL

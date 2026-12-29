@@ -2,7 +2,7 @@
 
 #include "__aabb_tri.h"
 #include "../ode_include.h"
-#include "../mathutils.h"
+#include "../MathUtils.h"
 #include "dcTriangle.h"
 
 inline bool TriContainPoint(const dReal* v0, const dReal* v1, const dReal* v2, const dReal* triSideAx0, const dReal* triSideAx1, const dReal* triSideAx2, const dReal* triAx,

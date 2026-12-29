@@ -1,10 +1,6 @@
 #pragma once
 
-#include "../../xrcore/xr_resource.h"
-
-#if defined(USE_DX10) || defined(USE_DX11)
-#include "../xrRenderDX10/dx10ConstantBuffer.h"
-#endif
+#include "../../xrCore/xr_resource.h"
 
 class CBackend;
 class ECORE_API R_constant_setup;
@@ -14,9 +10,7 @@ enum
     RC_float = 0,
     RC_int = 1,
     RC_bool = 2,
-    RC_sampler = 99, //	DX9 shares index for sampler and texture
-    RC_dx10texture = 100, //	For DX10 sampler and texture are different resources
-    RC_dx11UAV = 101
+    RC_sampler = 99,
 };
 enum
 {
@@ -31,41 +25,16 @@ enum
     RC_3x4a, // array: 4x3 matrix, transpose
     RC_4x4a // array: 4x4 matrix, transpose
 };
-enum
+enum //	Shader stage a constant is bound to
 {
     //	Don't change this since some code relies on magic numbers
     RC_dest_pixel = (1 << 0),
     RC_dest_vertex = (1 << 1),
-    RC_dest_sampler = (1 << 2), //	For DX10 it's either sampler or texture
-    RC_dest_geometry = (1 << 3), //	DX10 only
-    RC_dest_hull = (1 << 4), //	DX11 only
-    RC_dest_domain = (1 << 5), //	DX11 only
-    RC_dest_compute = (1 << 6), //	DX11 only
-    RC_dest_compute_cb_index_mask = 0xF0000000, //	Buffer index == 0..14
-    RC_dest_compute_cb_index_shift = 28,
-    RC_dest_domain_cb_index_mask = 0x0F000000, //	Buffer index == 0..14
-    RC_dest_domain_cb_index_shift = 24,
-    RC_dest_hull_cb_index_mask = 0x00F00000, //	Buffer index == 0..14
-    RC_dest_hull_cb_index_shift = 20,
-    RC_dest_pixel_cb_index_mask = 0x000F0000, //	Buffer index == 0..14
-    RC_dest_pixel_cb_index_shift = 16,
-    RC_dest_vertex_cb_index_mask = 0x0000F000, //	Buffer index == 0..14
-    RC_dest_vertex_cb_index_shift = 12,
-    RC_dest_geometry_cb_index_mask = 0x00000F00, //	Buffer index == 0..14
-    RC_dest_geometry_cb_index_shift = 8,
-};
-
-enum //	Constant buffer index masks
-{
-    CB_BufferIndexMask = 0xF, //	Buffer index == 0..14
-
-    CB_BufferTypeMask = 0x70,
-    CB_BufferPixelShader = 0x10,
-    CB_BufferVertexShader = 0x20,
-    CB_BufferGeometryShader = 0x30,
-    CB_BufferHullShader = 0x40,
-    CB_BufferDomainShader = 0x50,
-    CB_BufferComputeShader = 0x60,
+    RC_dest_sampler = (1 << 2),
+    RC_dest_geometry = (1 << 3),
+    RC_dest_hull = (1 << 4),
+    RC_dest_domain = (1 << 5),
+    RC_dest_compute = (1 << 6),
 };
 
 struct ECORE_API R_constant_load
@@ -152,20 +121,8 @@ public:
     typedef xr_vector<ref_constant> c_table;
     c_table table;
 
-#if defined(USE_DX10) || defined(USE_DX11)
-    typedef std::pair<u32, ref_cbuffer> cb_table_record;
-    typedef xr_vector<cb_table_record> cb_table;
-
-    cb_table m_CBTable[R__NUM_CONTEXTS];
-#endif
-
 private:
     static void fatal(LPCSTR s);
-
-#if defined(USE_DX10) || defined(USE_DX11)
-    BOOL parseConstants(ID3DShaderReflectionConstantBuffer* pTable, u32 destination);
-    BOOL parseResources(ID3DShaderReflection* pReflection, int ResNum, u32 destination);
-#endif
 
 public:
     R_constant_table() = default;
@@ -185,7 +142,3 @@ public:
 private:
 };
 typedef resptr_core<R_constant_table, resptr_base<R_constant_table>> ref_ctable;
-
-#if defined(USE_DX10) || defined(USE_DX11)
-#include "../xrRenderDX10/dx10ConstantBuffer_impl.h"
-#endif

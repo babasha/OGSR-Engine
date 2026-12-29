@@ -56,9 +56,6 @@ public:
     virtual void modify_holder_params(float& range, float& fov) const;
 
 protected:
-#ifdef DEBUG
-    virtual void OnRender();
-#endif
 
 public:
     virtual bool Useful() const;

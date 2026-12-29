@@ -1,4 +1,4 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "WeaponLR300.h"
 
 CWeaponLR300::CWeaponLR300() : CWeaponMagazined("LR300", SOUND_TYPE_WEAPON_SUBMACHINEGUN) {}

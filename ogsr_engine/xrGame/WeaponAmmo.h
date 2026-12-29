@@ -1,6 +1,12 @@
 #pragma once
 #include "inventory_item_object.h"
 
+// A round's parameter as the game actually runs it: content first, then the
+// optional $game_config$\ammo_overrides.ltx balance overlay on top. Anything
+// that reports on ammunition has to go through here -- reading pSettings by
+// itself describes the packed content, not the install.
+float ammo_tuned(LPCSTR section, LPCSTR key, float from_content);
+
 class CCartridge
 {
 public:

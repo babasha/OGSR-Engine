@@ -30,7 +30,7 @@ constexpr u32 kMaxGpuLights = Lights::kMaxLights;   // nearest active dynamic li
 // Must match the `Lighting` UBO block in the world / skinned fragment shaders.
 struct LightUBO {
     float sun_dir[4];     // xyz = travel dir (downward, .y<0); direction-to-sun = -sun_dir
-    float sun_color[4];   // rgb
+    float sun_color[4];   // rgb = final sun, w = balanced transport
     float hemi_color[4];  // rgb (w = R2 correction)
     float ambient[4];     // rgb
     float sun_vp[16];     // sun light view·proj (row-major) for shadow lookup (STEP 2)
@@ -81,13 +81,13 @@ struct LightUBO {
     // set bindings 17 (lights) / 18 (grid) / 19 (indices). Appended last (prefix-safe).
     float cluster_params[4];  // x = sliceScale, y = sliceBias, z = near (m), w = enable (r_clustered)
     float cluster_params2[4]; // x = grid X, y = grid Y, z = grid Z, w = max lights / cluster (debug scale)
-    // Dynamic-light terrain/static occlusion (r_light_occ): the forward shaders
-    // march the ground-height map (binding 13, via rain_vp) between fragment and
-    // light, so a buried lamp can't light through the ground. Appended (prefix-safe).
-    float light_occ[4];       // x = enable, y = bury bias, z = march bias, w = strength
+    // Lamps that never reach the terrain: x = bitmask over lights[0..15], set for a
+    // lamp standing in another sector than the ground above it (a basement / bunker
+    // lamp under the village). Decided once per lamp on the CPU (vk_light.cpp).
+    float lamp_terrain[4];    // x = 16-bit mask, y = torch in mask, z = reserved (0), w = packed habitat bounds
     // Surface Field ("smart heightmap"): metre-scale ground height/slope/curvature/
     // exposure derived from the rain+ground maps (shaders/surface_field.glsl).
-    float sf_params[4];       // x = enable (r_sf), y = debug view (r_sf_debug 0..5), z = derive eps (m, r_sf_eps), w = snow amount (r_snow)
+    float sf_params[4];       // x = reserved (r_sf), y = debug view, z = derivative step (m), w = snow coverage
     // Snow footprint deformation: ring of recent foot contacts (filled from
     // Skinned_CollectFeet). Read by snow_displace.glsl (VS) to carve footprints.
     float deform_count[4];     // x = active count, y = press depth (m), z = ridge height (m), w = enable
@@ -172,8 +172,34 @@ struct LightUBO {
     // (= r_wtr_wet_dry / foam life — see shoreFoam in shore_wet.glsl), z = time in
     // seconds for the drift, w reserved. Appended last (prefix-safe).
     float shorefoam[4];
+    // DDGI PROBE VOLUME IN THE LIGHTING (vk_ddgi; atlases at bindings 34/35/36).
+    // x = how much of the sky-hemisphere fill the probe field replaces
+    //     (r_ddgi_light × "the volume is live"; 0 = the analytic path untouched —
+    //     a REPLACEMENT and not an addition, because a probe's irradiance already
+    //     contains the sky the analytic term estimates; see ddgi_receiver.glsl).
+    // y = how strongly the BAKED sky access still multiplies the probe answer
+    //     (r_ddgi_light_bake). The lightmap is the only thing in this renderer
+    //     that knows about tree crowns, and crowns carry no collision, so they are
+    //     absent from the BVH the probes trace.
+    // z/w reserved. Appended last (prefix-safe).
+    float ddgi_params[4];
+    // FINAL GATHER upsample. x = r_gather_upsample (1 = bilateral 4-tap, 0 = the old
+    // single bilinear tap); y = 1 when the gather also published its 2-BAND SH this
+    // frame (r_gather_sh, binding 38) so the receiver re-evaluates it for its own
+    // shading normal; z = how strongly that directional term counts (r_gather_sh_k,
+    // 1 = the calibrated value). y and z are 0 whenever the SH image is not bound — the
+    // receivers must never run the bilateral against an alpha nobody wrote.
+    // y/z/w reserved. Appended last (prefix-safe).
+    float gather_params[4];
+    // Sky SH9 irradiance coefficients (9 x vec4, same layout as the binding-31 SSBO), valid when sh_params[3] == 1:
+    // a fragment shader's UBO is a hardware cbuf on GM20B, the SSBO is 9 global loads per pixel. Appended last.
+    float sky_sh[9][4];
+    // 10-10 the fog dissolves into the SKY (r_fog_sky, Switch preset): rgb = the sky draw's tint (sky_color x 1.7,
+    // linear), w = its horizon band (r_sky_fog_horizon, > 0 while on; 0 = the flat fog_color, as before). Appended last.
+    float fog_sky[4];
+    float grass_actors[2][4][4]; // current / previous foot positions + radius
 };
-static_assert(sizeof(LightUBO) == 128 + 16 + 48 * kMaxGpuLights + 80 + 64 + 64 + 48 + 16 + 16 + 80 + 112 + 16 + 16 + 16 + 16 + 16 + 16 + 16 + 16 + 16 + 16 + 16 + 16 + 16 * 256 + 64 + 16 + 16 + 64 + 64 * Lights::kMaxShadowSpots + 64 + 16 + 16 + 16 + 16 + 16 + 16 + 16 + 16 + 16 + 16 + 16 + 16 + 16 + 16 + 16,
+static_assert(sizeof(LightUBO) == 128 + 16 + 48 * kMaxGpuLights + 80 + 64 + 64 + 48 + 16 + 16 + 80 + 112 + 16 + 16 + 16 + 16 + 16 + 16 + 16 + 16 + 16 + 16 + 16 + 16 + 16 * 256 + 64 + 16 + 16 + 64 + 64 * Lights::kMaxShadowSpots + 64 + 16 + 16 + 16 + 16 + 16 + 16 + 16 + 16 + 16 + 16 + 16 + 16 + 16 + 16 + 16 + 16 + 16 + 144 + 16 + 128,
               "LightUBO must match the GLSL Lighting block");
 // Per-field offset guards. The size-only assert above still passes if two equal-
 // sized fields are swapped; these pin the layout at structural anchors and across
@@ -183,8 +209,8 @@ static_assert(offsetof(LightUBO, lights)  == 144, "LightUBO layout drift before 
 static_assert(offsetof(LightUBO, spot_vp) - offsetof(LightUBO, lights) == 48 * kMaxGpuLights, "LightUBO lights[] size drift");
 static_assert(offsetof(LightUBO, pom_params5)    - offsetof(LightUBO, pom_params)     == 64,  "LightUBO POM block drift");
 static_assert(offsetof(LightUBO, cluster_params) - offsetof(LightUBO, pom_params)     == 112, "LightUBO POM->cluster tail drift");
-static_assert(offsetof(LightUBO, light_occ)      - offsetof(LightUBO, cluster_params) == 32,  "LightUBO cluster->light_occ drift");
-static_assert(offsetof(LightUBO, sf_params)      - offsetof(LightUBO, light_occ)      == 16,  "LightUBO light_occ->sf_params drift");
+static_assert(offsetof(LightUBO, lamp_terrain)   - offsetof(LightUBO, cluster_params) == 32,  "LightUBO cluster->light_occ drift");
+static_assert(offsetof(LightUBO, sf_params)      - offsetof(LightUBO, lamp_terrain)   == 16,  "LightUBO light_occ->sf_params drift");
 static_assert(offsetof(LightUBO, deform_count)   - offsetof(LightUBO, sf_params)      == 16,  "LightUBO sf_params->deform_count drift");
 static_assert(offsetof(LightUBO, deform_stamps)  - offsetof(LightUBO, deform_count)   == 16,  "LightUBO deform_count->stamps drift");
 
@@ -197,12 +223,43 @@ VkDescriptorSetLayout GetSetLayout();          // the shared set layout (binding
 // (IBL::Update) into it. Call sites that cannot promise that pass nothing — the probe
 // then keeps last frame's content. See vk_ibl.h for why this is no longer a blocking
 // immediate submit.
+// RENDER_THREAD_PLAN step 12: the ObjectSpace ray of the sun-visibility probe, PREPARE phase (extract side).
+void                  ExtractSunProbe();
 void                  Update(u32 slot, VkCommandBuffer cmd = VK_NULL_HANDLE);
+// nfs18: the sky irradiance arriving from straight up (skyAmbientUp() of the shaders), evaluated on the CPU from
+// the SH9 coefficients this frame's Update() mirrored into the UBO. false = not available yet (no SH projection).
+bool SkyAmbientUpCPU(Fvector& out);
+// Light arriving on open level ground this frame: the sky from straight up plus the sun on the horizontal, luminance,
+// scene units (white ground returns this radiance), and how far the hour is day: 0 at night, 1 between 6:00 and 19:00.
+// light 0 = not known (no SH projection yet, or r_sky_sh 0).
+struct Daylight { float light = 0.f, day = 0.f; };
+Daylight DaylightCPU();
+bool HasWetGround();  // same wetness/simulation gate as the puddle fragment pass
 VkDescriptorSet       GetCurrentSet();         // set chosen by the last Update() this frame
+// The Lighting block alone (binding 0, vertex stage): one set per frame slot, written
+// once, so passes recorded BEFORE this frame's Update() may bind it (the grass shadow
+// casters read the actor positions). Update() runs before the submit, so the GPU
+// sees this frame's values.
+VkDescriptorSetLayout GetBlockSetLayout();
+VkDescriptorSet       GetBlockSet();
+bool                  SkinnedLampShadows();    // a lamp has a map or cookie this frame (skinned keeps WS_LAMPSH)
+// Crown ubershader variant bits for this frame (TreeSpec in vk_TreeManager.h,
+// tree_variants.glsl in the shader). Built inside Update() from the very UBO
+// fields the crown FS branches on, so the mask cannot disagree with the shader —
+// the same contract PipelineCache::SetFrameSpecMask has for the world uber-FS.
+u32                   TreeSpecMask();
 const float*          TerrainChOff();          // per-level SSFX channel depth offsets (terrain_details.ltx), float[4]
 // Sun direction for anything that DRAWS the sun (sky disc, volumetric sun beam).
 // Identical to CurrentEnv->sun_dir except during a thunderbolt, when the engine
 // hijacks that field to point at the strike — see CEnvironment::ThunderboltFlash.
 const Fvector&        SunDirVisual();
+Fvector3              SunRadiance(const Fvector3& toSun, Fvector3 envRGB);
+// Push constants and volumetrics bypass the world light UBO.
+Fvector3 AuxiliarySunRadiance(float r, float g, float b);
+// The sky-ambient strength every forward receiver applies as L.sky_params.y.
+// Exposed because the DDGI probes have to integrate the sky at the SAME scale as
+// the term their field replaces — otherwise r_ddgi_light would be an exposure
+// knob rather than a GI blend (see vk_ddgi.cpp).
+float                 AmbientScale();
 
 }}  // namespace VK::EnvLight

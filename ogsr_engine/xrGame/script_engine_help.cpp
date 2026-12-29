@@ -6,7 +6,7 @@
 //	Description : Script Engine help
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 
 #if !defined(LUABIND_NO_ERROR_CHECKING) && !defined(NDEBUG)
 

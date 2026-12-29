@@ -6,7 +6,7 @@
 //	Description : Pattern based evaluation functions trained by supervised learning
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "ef_pattern.h"
 #include "ef_primary.h"
 #include "ai_space.h"
@@ -127,23 +127,6 @@ float CPatternFunction::ffGetValue()
 {
     for (u32 i = 0; i < m_dwVariableCount; ++i)
         m_dwaVariableValues[i] = ef_storage().m_fpaBaseFunctions[m_dwaVariableTypes[i]]->dwfGetDiscreteValue(m_dwaAtomicFeatureRange[i]);
-
-#ifdef DEBUG
-    if (psAI_Flags.test(aiFuncs))
-    {
-        float value = ffEvaluate();
-        string256 caString;
-
-        int j = sprintf_s(caString, sizeof(caString), "%32s (", m_caName);
-
-        for (i = 0; i < m_dwVariableCount; ++i)
-            j += sprintf_s(caString + j, sizeof(caString) - j, " %3d", m_dwaVariableValues[i] + 1);
-
-        sprintf_s(caString + j, sizeof(caString) - j, ") = %7.2f", value);
-        Msg("- %s", caString);
-        return (value);
-    }
-#endif
 
     return (ffEvaluate());
 }

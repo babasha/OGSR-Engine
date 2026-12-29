@@ -1,7 +1,7 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 
 #include "script_ui_registrator.h"
-#include "UI\UIMultiTextStatic.h"
+#include "ui/UIMultiTextStatic.h"
 #include "MainMenu.h"
 
 using namespace luabind;

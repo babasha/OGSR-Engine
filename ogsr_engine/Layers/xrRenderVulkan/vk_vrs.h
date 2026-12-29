@@ -37,7 +37,6 @@ void        BuildFromDepth(VkCommandBuffer cmd, u32 frameIndex, VkImageView dept
                            VkExtent2D screen, float A, float B);
 VkImageView GetView();                        // current frame's SRI view (null if not built)
 VkExtent2D  TexelSize();                      // SRI tile size (device-queried)
-void        CmdSetRate(VkCommandBuffer cmd);  // vkCmdSetFragmentShadingRateKHR (combiner=REPLACE)
 // Per-draw coarse pipeline rate (combiners KEEP/KEEP = use this rate, ignore SRI/primitive).
 // For pipelines built with a dynamic FRAGMENT_SHADING_RATE state. No-op unless pipeline-rate VRS.
 void        CmdSetPipelineRate(VkCommandBuffer cmd, u32 w, u32 h);
@@ -61,6 +60,21 @@ void        SubStatsBegin(VkCommandBuffer cmd, u32 frameIndex, u32 idx);
 void        SubStatsEnd(VkCommandBuffer cmd, u32 frameIndex, u32 idx);
 void        SubOccBegin(VkCommandBuffer cmd, u32 frameIndex);
 void        SubOccEnd(VkCommandBuffer cmd, u32 frameIndex);
+// ---- r_world_geom_stats: is a world pass geometry-bound or fragment-bound? ---
+// The resolution sweep (26-08) showed 57% of the frame does not move when the
+// render extent quarters, and that the two biggest survivors are World/Depth
+// (85% of its cost survives) and World/Statics (68%). Zone time alone cannot say
+// whether that is triangle setup, vertex fetch, tessellation or per-draw overhead
+// — so ask the hardware. One pipeline-statistics query per zone, seven counters:
+// IA vertices/primitives, VS invocations, clipped primitives, FS invocations and
+// the two TESSELLATION counters (terrain draws through a tessellated pipeline in
+// BOTH the prepass and the colour pass — a fixed cost by construction if it is
+// large). Slots: 0 = World/Depth, 1 = World/Statics. Cost 0 while r_world_geom_stats
+// is 0. Reset runs OUTSIDE any rendering scope and harvests the N-frames-old slot.
+void        GeomStatsReset(VkCommandBuffer cmd, u32 frameIndex);
+void        GeomStatsBegin(VkCommandBuffer cmd, u32 frameIndex, u32 idx);
+void        GeomStatsEnd(VkCommandBuffer cmd, u32 frameIndex, u32 idx);
+
 void        Destroy();
 
 }} // namespace VK::VRS

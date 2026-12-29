@@ -11,6 +11,7 @@
 #include "../../xr_3da/vis_common.h"
 #include "../../Include/xrRender/RenderVisual.h"
 #include "vk_buffer.h"
+#include <atomic>
 
 // Flag: skip vertex loading in base class (skinned meshes create their own VB)
 #ifndef VLOAD_NOVERTICES
@@ -25,6 +26,21 @@ inline u8 vk_q_N(float v)
 {
     int _v = clampr(iFloor((v + 1.f) * 127.5f), 0, 255);
     return u8(_v);
+}
+
+// Packed normal/tangent/binormal (xyz) + one byte (a), laid out in the MEMORY order the
+// skinned shaders read: VK_FORMAT_R8G8B8A8_UNORM takes .r from the first byte. Not
+// color_rgba -- that is D3DCOLOR (B,G,R,A in memory, DX swizzles it back on read), and
+// through it every skinned normal reached the shaders as (z,y,x): the static path decodes
+// the same D3DCOLOR with `.bgr`, the skinned one never did (04-10). The .a byte (weight or
+// bone index) sits at byte 3 in both orders, which is why the geometry was never hurt.
+// XROS_SKIN_NRM_OLD=1 restores the old (z,y,x) order at load -- A/B only.
+bool vk_SkinNrmOldOrder();
+inline u32 vk_pack_q(u8 x, u8 y, u8 z, u8 a)
+{
+    if (vk_SkinNrmOldOrder())
+        std::swap(x, z);
+    return u32(x) | (u32(y) << 8) | (u32(z) << 16) | (u32(a) << 24);
 }
 
 // ============================================================================
@@ -48,9 +64,9 @@ struct vertHW_1W
         T.normalize_safe();
         B.normalize_safe();
         _P[0] = P.x; _P[1] = P.y; _P[2] = P.z; _P[3] = 1.f;
-        _N_I = color_rgba(vk_q_N(N.x), vk_q_N(N.y), vk_q_N(N.z), u8(index));
-        _T   = color_rgba(vk_q_N(T.x), vk_q_N(T.y), vk_q_N(T.z), 0);
-        _B   = color_rgba(vk_q_N(B.x), vk_q_N(B.y), vk_q_N(B.z), 0);
+        _N_I = vk_pack_q(vk_q_N(N.x), vk_q_N(N.y), vk_q_N(N.z), u8(index));
+        _T   = vk_pack_q(vk_q_N(T.x), vk_q_N(T.y), vk_q_N(T.z), 0);
+        _B   = vk_pack_q(vk_q_N(B.x), vk_q_N(B.y), vk_q_N(B.z), 0);
         _tc[0] = tc.x; _tc[1] = tc.y;
     }
 };  // sizeof = 36
@@ -72,9 +88,9 @@ struct vertHW_2W
         T.normalize_safe();
         B.normalize_safe();
         _P[0] = P.x; _P[1] = P.y; _P[2] = P.z; _P[3] = 1.f;
-        _N_w  = color_rgba(vk_q_N(N.x), vk_q_N(N.y), vk_q_N(N.z), u8(clampr(iFloor(w * 255.f + .5f), 0, 255)));
-        _T    = color_rgba(vk_q_N(T.x), vk_q_N(T.y), vk_q_N(T.z), 0);
-        _B    = color_rgba(vk_q_N(B.x), vk_q_N(B.y), vk_q_N(B.z), 0);
+        _N_w  = vk_pack_q(vk_q_N(N.x), vk_q_N(N.y), vk_q_N(N.z), u8(clampr(iFloor(w * 255.f + .5f), 0, 255)));
+        _T    = vk_pack_q(vk_q_N(T.x), vk_q_N(T.y), vk_q_N(T.z), 0);
+        _B    = vk_pack_q(vk_q_N(B.x), vk_q_N(B.y), vk_q_N(B.z), 0);
         _tc_i[0] = tc.x; _tc_i[1] = tc.y;
         // Store bone indices as actual float values for Vulkan
         // (DX11 used D3DDECLTYPE_SHORT2 which auto-converts s16->float,
@@ -101,9 +117,9 @@ struct vertHW_3W
         T.normalize_safe();
         B.normalize_safe();
         _P[0] = P.x; _P[1] = P.y; _P[2] = P.z; _P[3] = 1.f;
-        _N_w  = color_rgba(vk_q_N(N.x), vk_q_N(N.y), vk_q_N(N.z), u8(clampr(iFloor(w0 * 255.f + .5f), 0, 255)));
-        _T_w  = color_rgba(vk_q_N(T.x), vk_q_N(T.y), vk_q_N(T.z), u8(clampr(iFloor(w1 * 255.f + .5f), 0, 255)));
-        _B_i  = color_rgba(vk_q_N(B.x), vk_q_N(B.y), vk_q_N(B.z), u8(index2));
+        _N_w  = vk_pack_q(vk_q_N(N.x), vk_q_N(N.y), vk_q_N(N.z), u8(clampr(iFloor(w0 * 255.f + .5f), 0, 255)));
+        _T_w  = vk_pack_q(vk_q_N(T.x), vk_q_N(T.y), vk_q_N(T.z), u8(clampr(iFloor(w1 * 255.f + .5f), 0, 255)));
+        _B_i  = vk_pack_q(vk_q_N(B.x), vk_q_N(B.y), vk_q_N(B.z), u8(index2));
         _tc_i[0] = tc.x; _tc_i[1] = tc.y;
         // Store bone indices as actual float values for Vulkan
         _tc_i[2] = float(index0);
@@ -130,11 +146,17 @@ struct vertHW_4W
         T.normalize_safe();
         B.normalize_safe();
         _P[0] = P.x; _P[1] = P.y; _P[2] = P.z; _P[3] = 1.f;
-        _N_w = color_rgba(vk_q_N(N.x), vk_q_N(N.y), vk_q_N(N.z), u8(clampr(iFloor(w0 * 255.f + .5f), 0, 255)));
-        _T_w = color_rgba(vk_q_N(T.x), vk_q_N(T.y), vk_q_N(T.z), u8(clampr(iFloor(w1 * 255.f + .5f), 0, 255)));
-        _B_w = color_rgba(vk_q_N(B.x), vk_q_N(B.y), vk_q_N(B.z), u8(clampr(iFloor(w2 * 255.f + .5f), 0, 255)));
+        _N_w = vk_pack_q(vk_q_N(N.x), vk_q_N(N.y), vk_q_N(N.z), u8(clampr(iFloor(w0 * 255.f + .5f), 0, 255)));
+        _T_w = vk_pack_q(vk_q_N(T.x), vk_q_N(T.y), vk_q_N(T.z), u8(clampr(iFloor(w1 * 255.f + .5f), 0, 255)));
+        _B_w = vk_pack_q(vk_q_N(B.x), vk_q_N(B.y), vk_q_N(B.z), u8(clampr(iFloor(w2 * 255.f + .5f), 0, 255)));
         _tc[0] = tc.x; _tc[1] = tc.y;
-        _i = color_rgba(u8(index0), u8(index1), u8(index2), u8(index3));
+        // ⚠Byte ORDER, not color_rgba: that one is D3DCOLOR (0xAARRGGBB, i.e. B,G,R,A in
+        // memory), which DX swizzles back on read, while VK_FORMAT_R8G8B8A8_UNORM takes the
+        // bytes as they lie. color_rgba(i0,i1,i2,i3) therefore reached the shaders as
+        // .r=i2 .b=i0 — every 4-weight vertex blended the wrong bone at weights w0/w2 and
+        // shot off as a spike (the soldier/"Bulat" HUD hands, 04-10). The 1W/3W alpha
+        // indices and the 2W/3W float indices never went through this swap.
+        _i = u32(u8(index0)) | (u32(u8(index1)) << 8) | (u32(u8(index2)) << 16) | (u32(u8(index3)) << 24);
     }
 };  // sizeof = 40
 static_assert(sizeof(vertHW_4W) == 40, "vertHW_4W must be 40 bytes");
@@ -158,13 +180,28 @@ namespace VK {
 // one leaf: a merged PCA pointed SIDEWAYS across the hood) — the vertices are
 // clustered into connected components first and each fan gets its own beam.
 // ============================================================================
+// Weld position duplicates at texture seams like the level's fluorescent tubes.
+inline u64 vkEmitterPositionKey(const Fvector& p)
+{
+    return (u64(u32(iFloor(p.x * 1000.f)) & 0x1fffff) << 42) |
+        (u64(u32(iFloor(p.y * 1000.f)) & 0x1fffff) << 21) | u64(u32(iFloor(p.z * 1000.f)) & 0x1fffff);
+}
+struct SkinEmitter {
+    Fvector center, intensity;
+    float radius;
+    bool flame;
+    Fvector face{0,0,0};
+};
 struct vkSynthBeam
 {
     Fvector apex{};                          // narrow end = the lamp (model space)
     Fvector dir{};                           // unit axis toward the wide end
     float   len   = 0.f;                     // beam length (m)
     float   tanH  = 0.f;                     // tan(half angle) at the wide end
-    float   apexR = 0.08f;                   // lamp-face radius (fan width at the narrow end)
+    Fvector aperture{};
+    float   exitDistance = 0.f; // optical surface along axis, independent of light origin
+    bool    selfLit = false;
+    float   apexR = 0.08f;                   // lamp-face radius; negative = its upper bound, no glass found
 };
 
 struct vkSynthBeams
@@ -180,8 +217,19 @@ struct vkSynthBeams
 // Vulkan Mesh Data - replaces IRender_Mesh from DX11
 // Contains VkBuffer handles instead of D3D buffers
 // ============================================================================
+// Per rigid leaf, never shared by texture name. Matches the sidecar and SkinPush.
+struct SkinSurface
+{
+    u32 kind, profile; // 0 ordinary, 1 prop, 2 weathered, 3 height mapped
+    float u, v;        // texture origin
+    float x, y, z;     // bind position -> material space
+    float scaleU, scaleV, offsetU, offsetV; // optional footprint projection
+};
+static_assert(sizeof(SkinSurface) == 44);
+
 struct VK_Render_Mesh
 {
+    SkinSurface surface{};
     // Vertex buffer
     VK::CVulkanBuffer*  p_rm_Vertices = nullptr;
     u32                 vBase = 0;      // First vertex offset
@@ -203,6 +251,10 @@ struct VK_Render_Mesh
     u32                 iBase = 0;      // First index offset
     u32                 iCount = 0;     // Index count
     VkIndexType         iType = VK_INDEX_TYPE_UINT16;
+    // Device address of p_rm_Indices — same rule as vAddr: set only for the
+    // skinned leaves' own buffers (created with AS_BUILD_INPUT), 0 for pooled
+    // level indices. The dynamic BLAS (vk_rt_dyn) needs both addresses.
+    VkDeviceAddress     iAddr = 0;
 
     // Primitive info
     u32                 dwPrimitives = 0;
@@ -224,9 +276,16 @@ struct VK_Render_Mesh
 // vkRender_Visual - Base visual class for Vulkan renderer
 // Equivalent to dxRender_Visual from DX11 renderer
 // ============================================================================
+class vkRender_Visual;
+void LocateApertures(const xr_vector<vkRender_Visual*>& children);
+
 class vkRender_Visual : public IRenderVisual
 {
 public:
+    // Owned clones only. Shared level links have no instance parent.
+    const vkRender_Visual* lightParent = nullptr;
+    std::atomic<bool> lightsRetired{false};
+
     // Type from OGF header
     u32                 Type = 0;
 
@@ -255,22 +314,31 @@ public:
     // hud\reddotsight*): rendered with (SRC_ALPHA, ONE) blend, no lighting,
     // no depth write, excluded from depth prepass + shadow casting.
     bool                m_bEmissiveAdd = false;
+    bool                m_bSelfLit = false;      // level static with a self-lit shader
 
     // OGF shader "glass" (model/lamp panes): routed to the blended wallmark
     // pipeline variant in LoadTexture (see the GLASS note there).
     bool                m_bModelGlass = false;
 
+    // Scope and sight lenses drawn solid (OGF shader *lens*). Polished whatever the
+    // gloss map says, so the skinned pass does not ask the map.
+    bool                m_bLens = false;
+
     // OGF shader "lightplanes" (fake light-beam planes: headlights, searchlights,
     // weapon torches). R4 (CBlender_deffer_model, oBlend + aref<16 → forward
     // model_def_lq): LIT colour, srcalpha/invsrcalpha blend, alpha = tex.a·fog².
     bool                m_bLitBlend = false;
+    Fvector bulbCenter{};
+    float bulbArea = 0.f;
 
     // Cones synthesized from the lightplanes fan geometry (see vkSynthBeams) —
     // the fans are never drawn; these REAL volumetric beams replace them.
+    std::shared_ptr<const xr_vector<SkinEmitter>> emitters;
     vkSynthBeams        m_SynthBeams;
 
     // Debug name
     shared_str          dbg_name;
+    u8                  m_nameTraits = 0;   // VK::NameTraits::Model bits of dbg_name
 
     // Debug ID (used by FHierrarhyVisual shared code)
     u32                 dbg_id = 0;
@@ -330,7 +398,7 @@ public:
     virtual void Spawn() {}
 
     // Called when instance is returned to pool
-    virtual void Depart() {}
+    virtual void Depart();
 
     // Set debug ID (used by shared FHierrarhyVisual)
     virtual void setID(u32 id) { dbg_id = id; }
@@ -357,6 +425,9 @@ public:
     VK_Render_Mesh      m_mesh;
 
 public:
+    struct EmitterVertex { Fvector P; float u, v; u32 matrix = 0; };
+    void MeasureEmission(const xr_vector<EmitterVertex>& vertices, const xr_vector<u16>& indices);
+
     vkFVisual();
     virtual ~vkFVisual();
 
@@ -368,6 +439,9 @@ public:
     virtual void Copy(vkRender_Visual* from) override;
     virtual void Render(float LOD) override;
     virtual void Submit(VK::RenderQueue& q, const Fmatrix& xform, float LOD) override;
+    // LoadGeometry's own OGF_INDICES: a subclass may append more index ranges (LOD windows) after the OGF's, into the
+    // same buffer, before it is created. m_mesh.iCount stays the OGF's count. (vkSkeletonX_ST, 07-10.)
+    virtual void AppendIndexLods(xr_vector<u16>& /*indices*/) {}
 
 protected:
     // Load geometry from OGF_GCONTAINER chunk
@@ -450,6 +524,7 @@ public:
 class vkFTreeVisual_PM : public vkFTreeVisual
 {
 public:
+    bool hdWindows = false; // HDT1 inline SWI: stock, close, middle, distant
     u32  sw_count   = 0;
     u32* sw_offsets = nullptr;  // index offset into IB span per LOD
     u32* sw_counts  = nullptr;  // index count (num_tris * 3) per LOD
@@ -471,6 +546,8 @@ protected:
 // Shared (shared_ptr) across model-pool copies of the same visual.
 // ============================================================================
 #include <memory>
+#include <mutex>
+#include <atomic>
 
 struct vkSkinCPUData
 {
@@ -478,8 +555,59 @@ struct vkSkinCPUData
     u32                       vertCount = 0;
     xr_vector<u8>             verts;           // raw OGF vertBoned*W array
     xr_vector<u16>            indices;
-    xr_vector<xr_vector<u32>> boneFaces;       // bone id -> face indices (face = 3 consecutive indices)
+
+    // bone id -> face indices (face = 3 consecutive indices). Built on FIRST USE (a
+    // bullet's bone pick or a blood wallmark on this model), not at load: building
+    // it walks the whole index chunk (all LOD windows) and cost 5-13 ms per leaf on
+    // the Switch inside every first spawn of a model (v160 [spawn prof]
+    // skin.bone_faces), for models most of which are never hit.
+    const xr_vector<xr_vector<u32>>& boneFaces() const;
+
+    // ⭐Blood decals must not build it in a frame: 📏07-10-2026 Switch v216 the
+    // first wallmark on a new NPC model was 17-166 ms of the second thread
+    // (CKinematics::AddWallmarkAsync, all leaves), the main thread waiting on it.
+    // Ready = built; RequestFaces queues it for a background thread (core 2).
+    bool facesReady() const { return m_facesReady.load(std::memory_order_acquire); }
+    static void RequestFaces(const std::shared_ptr<vkSkinCPUData>& d);
+
+private:
+    mutable std::once_flag            m_facesOnce;
+    mutable xr_vector<xr_vector<u32>> m_boneFaces;
+    mutable std::atomic<bool>         m_facesReady{false};
+    mutable std::atomic<bool>         m_facesQueued{false};
 };
+
+// ⭐LOD windows of our own for a non-HUD skinned leaf (09-10, the Switch, r_skin_lod_bg). The mod's sliding windows on
+// NPC bodies barely thin anything out (23 NPCs at 60-120 m drew 368k of their 394k triangles), and the ST leaves of the
+// weapons in NPC hands, artefacts and devices have none at all -- most of the skinned triangles of the Cordon's camps
+// (v302). Built on the skin worker (core 2) from the full-detail range (PM: OGF window 0; ST: the whole index chunk) by
+// meshoptimizer, ~50 / 25 / 12 % of its triangles, into an index buffer of their own; shared (shared_ptr) by every
+// model-pool copy of the leaf. Window 0 stays the leaf's own m_mesh range; off/cnt[1..] are in `ib`.
+// liveFrame: the frame (RV().frameIndex) from which the passes may draw them -- set on the extract side once per frame
+// (vkSkinLodWin_Publish), so every pass of one frame, on whichever thread records it, picks the same windows.
+struct vkSkinLodWin
+{
+    VK::CVulkanBuffer*    ib = nullptr;
+    xr_vector<u16>        pending;             // windows 1.. from the worker, until vkSkinLodWin_Publish makes `ib` of them
+    u32                   count = 1;           // windows, window 0 included
+    bool                  weapon = false;      // 10-10: a dynamics/weapons model (NPC hands, the ground): 2 more windows (6%, 3%), r_skin_lod_wpn distances
+    u32                   off[6]{};
+    u32                   cnt[6]{};
+    std::atomic<u32>      liveFrame{~0u};
+    // 11-10: a HUD model's windows wait for its first first-person draw (vkSkinLodWin_Kick from SkinLeafDraw). The
+    // stalkers' weapons load their HUD models too (player_hud prefetch, only for the animation lengths) and their
+    // windows -- 10k-triangle leaves, ~100 ms each on core 2 -- were built for models the player may never hold.
+    std::shared_ptr<vkSkinCPUData> dcpu;   // the held request
+    u32                   doff0 = 0, dn = 0;
+    xr_string             dname;
+    std::atomic<bool>     kicked{true};   // false = held, the first Kick queues it
+    ~vkSkinLodWin();
+    bool live(u32 frame) const { return liveFrame.load(std::memory_order_acquire) <= frame; }
+};
+// Extract side, once per frame (Skinned_UploadBones): the windows the worker finished go live from frame `frame`.
+void vkSkinLodWin_Publish(u32 frame);
+// A held (HUD) request goes to the worker now; once. Any thread.
+void vkSkinLodWin_Kick(const std::shared_ptr<vkSkinLodWin>& w);
 
 // ============================================================================
 // vkSkeletonX_ST / vkSkeletonX_PM — skinned-mesh leaves (children of CKinematics).
@@ -498,6 +626,7 @@ public:
 
     u16          RenderMode = RM_SINGLE;
     u16          BonesUsed  = 0;
+    u64          boneMask[2] = { ~0ull, ~0ull };   // the bones its vertices hang on; all ones = not known
     CKinematics* Parent     = nullptr;
     u16          child_idx  = 0;
     union { u32 RMS_boneid; u32 RMS_bonecount; };   // RM_SINGLE: bone id | skinning: max bone id+1
@@ -505,7 +634,19 @@ public:
     // CPU skinning data for skeleton wallmarks / bone picks.
     std::shared_ptr<vkSkinCPUData> wmCPU;
 
+    // ⭐LOD windows for a leaf that ships with none (07-10, the Switch). An ST leaf -- most of every NPC and corpse --
+    // was drawn at full detail at any range: 200-320k skinned triangles in the Cordon's camps, x3 passes (prepass,
+    // colour, cascade 0), ~5 of the ~11 profiler ms where the frame missed 60. Built at load by meshoptimizer (~50 /
+    // 25 / 12 % of the triangles, borders locked so neighbouring leaves stay sealed) when r_skin_st_lod > 0, appended
+    // to the leaf's own index buffer: window 0 = the OGF's indices at offset 0. Picked by distance in SkinLeafWindow.
+    u32 st_lod_count = 1;
+    u32 st_lod_off[4]{};
+    u32 st_lod_cnt[4]{};
+    // r_skin_lod_bg windows (vkSkinLodWin), for a leaf the r_skin_st_lod ones above skip: weapons, artefacts, devices.
+    std::shared_ptr<vkSkinLodWin> skinLod;
+
     vkSkeletonX_ST() : RMS_bonecount(0) {}
+    virtual void AppendIndexLods(xr_vector<u16>& indices) override;
 
     void AfterLoad(CKinematics* p, u16 idx) { Parent = p; child_idx = idx; }
     void SetParent(CKinematics* p)          { Parent = p; }
@@ -517,6 +658,11 @@ public:
     virtual void Submit(VK::RenderQueue& /*q*/, const Fmatrix& /*xform*/, float /*LOD*/) override {}
 
     void _Load_hw_VK(void* verts, u32 vertType, u32 vertCount);
+
+private:
+    // Load() hands its vertices to AppendIndexLods (called from inside vkFVisual::Load) through these; null outside Load.
+    const void* m_lodVerts = nullptr;
+    u32 m_lodVertType = 0, m_lodVertCount = 0;
 };
 
 class vkSkeletonX_PM : public vkFProgressive
@@ -526,12 +672,15 @@ public:
 
     u16          RenderMode = RM_SINGLE;
     u16          BonesUsed  = 0;
+    u64          boneMask[2] = { ~0ull, ~0ull };   // the bones its vertices hang on; all ones = not known
     CKinematics* Parent     = nullptr;
     u16          child_idx  = 0;
     union { u32 RMS_boneid; u32 RMS_bonecount; };
 
     // CPU skinning data for skeleton wallmarks / bone picks.
     std::shared_ptr<vkSkinCPUData> wmCPU;
+    // Our LOD windows (r_skin_lod_bg > 0 at load); drawn instead of the OGF's sliding windows once live.
+    std::shared_ptr<vkSkinLodWin> skinLod;
 
     vkSkeletonX_PM() : RMS_bonecount(0) {}
 

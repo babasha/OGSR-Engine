@@ -711,13 +711,6 @@ BOOL CInifile::r_line(LPCSTR S, int L, const char** N, const char** V)
 
 BOOL CInifile::r_line(const shared_str& S, int L, const char** N, const char** V) { return r_line(S.c_str(), L, N, V); }
 
-void CInifile::w_clsid(LPCSTR S, LPCSTR L, CLASS_ID V)
-{
-    string16 temp;
-    CLSID2TEXT(V, temp);
-    w_string(S, L, temp);
-}
-
 void CInifile::w_string(LPCSTR S, LPCSTR L, LPCSTR V)
 {
     R_ASSERT(!bReadOnly);
@@ -820,13 +813,6 @@ void CInifile::w_fcolor(LPCSTR S, LPCSTR L, const Fcolor& V)
 {
     string128 temp;
     sprintf_s(temp, "%g,%g,%g,%g", V.r, V.g, V.b, V.a);
-    w_string(S, L, temp);
-}
-
-void CInifile::w_color(LPCSTR S, LPCSTR L, u32 V)
-{
-    string128 temp;
-    sprintf_s(temp, "%d,%d,%d,%d", color_get_R(V), color_get_G(V), color_get_B(V), color_get_A(V));
     w_string(S, L, temp);
 }
 

@@ -101,14 +101,6 @@ bool CUIWpnParams::Check(CPhysicsShellHolder& obj /*const shared_str& wpn_sectio
 
     if (pSettings->line_exist(obj.cNameSect(), "fire_dispersion_base"))
     {
-        /*
-        if (0==xr_strcmp(wpn_section, "wpn_addon_silencer"))
-            return false;
-        if (0==xr_strcmp(wpn_section, "wpn_binoc"))
-            return false;
-        if (0==xr_strcmp(wpn_section, "mp_wpn_binoc"))
-            return false;*/
-
         if (obj.CLS_ID == CLSID_OBJECT_W_BINOCULAR || obj.CLS_ID == CLSID_OBJECT_W_KNIFE || obj.CLS_ID == CLSID_OBJECT_W_SILENCER || obj.CLS_ID == CLSID_OBJECT_W_SCOPE ||
             obj.CLS_ID == CLSID_OBJECT_W_GLAUNCHER)
             return false;

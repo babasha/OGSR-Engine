@@ -1,10 +1,10 @@
-#include "stdafx.h"
-#include "actor.h"
+#include "StdAfx.h"
+#include "Actor.h"
 #include "UIGameSP.h"
 #include "UI.h"
 #include "PDA.h"
 #include "HUDManager.h"
-#include "level.h"
+#include "Level.h"
 #include "string_table.h"
 #include "PhraseDialog.h"
 #include "character_info.h"
@@ -20,18 +20,17 @@
 #include "map_manager.h"
 #include "ui/UIMainIngameWnd.h"
 #include "ui/UIPdaWnd.h"
-#include "ui/UIDiaryWnd.h"
-#include "ui/UITalkWnd.h"
+#include "ui_rml.h"
 #include "game_object_space.h"
 #include "script_callback_ex.h"
 #include "encyclopedia_article.h"
-#include "GameTaskManager.h"
-#include "GameTaskdefs.h"
-#include "infoportion.h"
+#include "GametaskManager.h"
+#include "GameTaskDefs.h"
+#include "InfoPortion.h"
 #include "ai/monsters/basemonster/base_monster.h"
 #include "ai/trader/ai_trader.h"
 #include "CustomDetector.h"
-#include "inventory.h"
+#include "Inventory.h"
 
 void CActor::AddEncyclopediaArticle(const CInfoPortion* info_portion, bool revert) const
 {
@@ -157,10 +156,7 @@ bool CActor::OnReceiveInfo(shared_str info_id) const
     if (!pGameSP)
         return false;
 
-    if (pGameSP->TalkMenu->IsShown())
-    {
-        pGameSP->TalkMenu->NeedUpdateQuestions();
-    }
+    UIRml::TalkNeedUpdateQuestions();
 
     return true;
 }
@@ -168,12 +164,6 @@ bool CActor::OnReceiveInfo(shared_str info_id) const
 void CActor::OnDisableInfo(shared_str info_id) const
 {
     CInventoryOwner::OnDisableInfo(info_id);
-
-#ifdef REMOVE_ARTICLES_ON_DISABLE_INFO
-    CInfoPortion info_portion;
-    info_portion.Load(info_id);
-    AddEncyclopediaArticle(&info_portion, true);
-#endif
 
     if (!HUD().GetUI())
         return;
@@ -183,8 +173,7 @@ void CActor::OnDisableInfo(shared_str info_id) const
     if (!pGameSP)
         return;
 
-    if (pGameSP->TalkMenu->IsShown())
-        pGameSP->TalkMenu->NeedUpdateQuestions();
+    UIRml::TalkNeedUpdateQuestions();
 }
 
 void CActor::ReceivePhrase(DIALOG_SHARED_PTR& phrase_dialog)
@@ -194,8 +183,7 @@ void CActor::ReceivePhrase(DIALOG_SHARED_PTR& phrase_dialog)
     if (!pGameSP)
         return;
 
-    if (pGameSP->TalkMenu->IsShown())
-        pGameSP->TalkMenu->NeedUpdateQuestions();
+    UIRml::TalkNeedUpdateQuestions();
 
     CPhraseDialogManager::ReceivePhrase(phrase_dialog);
 }
@@ -263,26 +251,6 @@ void CActor::StartTalk(CInventoryOwner* talk_partner, bool)
 
     CInventoryOwner::StartTalk(talk_partner);
 }
-/*
-void CActor::UpdateContact		(u16 contact_id)
-{
-    if(ID() == contact_id) return;
-
-    TALK_CONTACT_VECTOR& contacts = contacts_registry->registry().objects();
-    for(TALK_CONTACT_VECTOR_IT it = contacts.begin(); contacts.end() != it; ++it)
-        if((*it).id == contact_id) break;
-
-    if(contacts.end() == it)
-    {
-        TALK_CONTACT_DATA contact_data(contact_id, Level().GetGameTime());
-        contacts.push_back(contact_data);
-    }
-    else
-    {
-        (*it).time = Level().GetGameTime();
-    }
-}
-*/
 void CActor::NewPdaContact(CInventoryOwner* pInvOwner)
 {
     bool b_alive = !!(smart_cast<CEntityAlive*>(pInvOwner))->g_Alive();

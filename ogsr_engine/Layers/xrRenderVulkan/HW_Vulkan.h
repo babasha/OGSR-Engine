@@ -7,6 +7,7 @@
 
 #pragma once
 #include "vk_core.h"
+#include <mutex>
 #include "HWCaps_Vulkan.h"
 
 // Аналог CHW из DirectX, но для Vulkan (переименован чтобы избежать конфликта с R4)
@@ -52,6 +53,10 @@ public:
 
     // tessellationShader device feature (world heightmap tessellation, R4 TESS_HM)
     bool m_bTessellationSupported = false;
+    bool m_bDualSourceBlend = false;   // blood dims each colour of what is under it by its own factor
+    // Exact samples-passed in occlusion queries (VK_QUERY_CONTROL_PRECISE_BIT).
+    // Diagnostics only — the tree ledger's fill counter and r_fsinv_split.
+    bool m_bOcclusionQueryPrecise = false;
 
     // VK_NV_device_diagnostic_checkpoints: named GPU progress markers, readable
     // AFTER a device loss — turns a TDR/DEVICE_LOST into "hung between pass X and Y"
@@ -75,6 +80,10 @@ public:
     // world textures get LOW priority so the driver spills THEM to system RAM under
     // pressure before touching render targets / VSM / geometry (HIGH priority).
     bool       m_bMemoryPrioritySupported = false;
+    // VK_KHR_pipeline_executable_properties — the driver's own register/occupancy
+    // readout for a compiled pipeline. Costs nothing until a pipeline is created
+    // with the capture bit (r_pipe_stats).
+    bool       m_bPipeStatsSupported = false;
 
     // Window handle (аналог m_hWnd из DX11)
     HWND m_hWnd = nullptr;
@@ -109,6 +118,16 @@ public:
     // frame — VMA caches the vkGetPhysicalDeviceMemoryProperties2 query internally.
     void GetVramBudget(VkDeviceSize& outUsage, VkDeviceSize& outBudget) const;
 
+    // ⚠Switch: the driver's live budget is NVK's os_get_available_system_memory = newlib mallinfo(), a walk of
+    // the whole heap under the malloc lock (📏08-10-2026 v242-v244: 19-24 ms, [rt prof] pb.mem / rt.profbegin,
+    // about every 25 s -- VMA refetched it every 30 allocations). There VMA runs WITHOUT the budget extension and
+    // this reads the driver figures by hand, at level load only; GetVramBudget carries them forward with VMA's
+    // own block total in between -- the same extrapolation VMA does between its fetches.
+    void RefreshDriverBudget();
+    bool         m_bManualBudget   = false;
+    bool         m_drvBudgetValid  = false;
+    VkDeviceSize m_drvUsage0 = 0, m_drvBudget0 = 0, m_vmaBlocks0 = 0;
+
 private:
     // Вспомогательные методы
     bool FindQueueFamilies();
@@ -118,3 +137,17 @@ private:
 
 // Глобальный экземпляр Vulkan HW (переименован чтобы избежать конфликта с R4)
 extern ECORE_API CVulkanHW VulkanHW;
+
+// RENDER_THREAD_PLAN step 10: the graphics/present/compute queues are one VkQueue per family and
+// vkQueueSubmit / vkQueuePresentKHR / vkQueueWaitIdle are externally synchronised. Every call site takes this
+// (the immediate path from loader threads, Submit/Present from the render side, async compute, debug waits).
+extern std::mutex g_VkQueueMx;
+
+// vkDeviceWaitIdle needs EVERY queue externally synchronised, and the main thread submits (immediate uploads) while the render
+// thread may resize a target. Two-slot pipeline: always wait through here so the wait and those submits exclude each other.
+// Never call it while holding g_VkQueueMx (non-recursive).
+inline VkResult VK_DeviceWaitIdleLocked()
+{
+    std::lock_guard<std::mutex> lk(g_VkQueueMx);
+    return vkDeviceWaitIdle(VulkanHW.m_Device);
+}

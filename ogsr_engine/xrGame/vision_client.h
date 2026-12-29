@@ -8,7 +8,7 @@
 
 #pragma once
 
-#include "..\xr_3da\feel_vision.h"
+#include "../xr_3da/Feel_Vision.h"
 
 class CObject;
 class CEntity;

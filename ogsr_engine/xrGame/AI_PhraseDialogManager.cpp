@@ -5,12 +5,12 @@
 //
 ///////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "AI_PhraseDialogManager.h"
 #include "PhraseDialog.h"
-#include "inventoryowner.h"
+#include "InventoryOwner.h"
 #include "character_info.h"
-#include "gameobject.h"
+#include "GameObject.h"
 #include "relation_registry.h"
 
 CAI_PhraseDialogManager::CAI_PhraseDialogManager(void) { m_sStartDialog = m_sDefaultStartDialog = NULL; }
@@ -23,10 +23,10 @@ void CAI_PhraseDialogManager::ReceivePhrase(DIALOG_SHARED_PTR& phrase_dialog)
     AnswerPhrase(phrase_dialog);
     CPhraseDialogManager::ReceivePhrase(phrase_dialog);
 }
-#include "uigamesp.h"
-#include "hudmanager.h"
-#include "level.h"
-#include "ui/UItalkWnd.h"
+#include "UIGameSP.h"
+#include "HUDManager.h"
+#include "Level.h"
+#include "ui_rml.h"
 
 void CAI_PhraseDialogManager::AnswerPhrase(DIALOG_SHARED_PTR& phrase_dialog)
 {
@@ -66,8 +66,7 @@ void CAI_PhraseDialogManager::AnswerPhrase(DIALOG_SHARED_PTR& phrase_dialog)
 
         shared_str phrase_id = phrase_dialog->PhraseList()[phrase_num]->GetID();
 
-        CUIGameSP* pGameSP = smart_cast<CUIGameSP*>(HUD().GetUI()->UIGame());
-        pGameSP->TalkMenu->AddAnswer(phrase_dialog->GetPhraseText(phrase_id), pInvOwner->Name());
+        UIRml::TalkPartnerSaid(phrase_dialog->GetPhraseText(phrase_id), pInvOwner->Name());
 
         CPhraseDialogManager::SayPhrase(phrase_dialog, phrase_id);
     }

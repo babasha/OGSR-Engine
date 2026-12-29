@@ -19,6 +19,19 @@
 /3rd_party/Src/NVIDIA_Streamline/
 /3rd_party/Src/meshoptimizer/
 
+# Same treatment, same reason — they unpack flat rather than into a nested clone
+# dir. Unlike everything above, these two are BUILT here, so the folder also
+# holds a CMake tree: ~216 MB, nearly all of it build output.
+#   RmlUi    — HTML/CSS UI layer, tag 6.2       (xrGame/ui_rml.cpp)
+#   freetype — glyph rasteriser, VER-2-13-3, which RmlUi's font engine needs
+# xrGame.vcxproj hardwires both the headers and the built libs:
+#   ...\Src\RmlUi\Include  ...\Src\RmlUi\build\Release\rmlui.lib
+#   ...\Src\freetype\build\Release\freetype.lib
+# so those paths are part of the contract. See Update_Components.cmd to refetch
+# and rebuild.
+/3rd_party/Src/RmlUi/
+/3rd_party/Src/freetype/
+
 # Build intermediaries (MSBuild ObjectFileName="obj\")
 **/obj/
 
@@ -37,8 +50,20 @@
 /gpu_npc_render_milestone1.md
 /gpu_particles_roadmap.md
 
-# Local build helper (machine-specific paths; the canonical build is Engine.sln)
-/_build_vk_dll.bat
+# Local build helpers (machine-specific paths; the canonical build is Engine.sln).
+# Every one of these hardcodes an absolute checkout path and a specific VS /
+# Vulkan-SDK install, so they are useless to anyone else and go stale the moment
+# the repo is cloned elsewhere. Keep your own copies locally.
+/_build_*.bat
+/_parked/
+
+# Build output captured to a file — regenerated on every build, never reviewable
+# in a diff. Applies to the whole tree (msbuild logs, glslc logs, shader
+# compile errors under Layers/xrRenderVulkan/).
+*.log
+build_err.txt
+/_build_*.txt
+
 
 # Content-extraction toolchain for the Anomaly/GAMMA archives. Kept out of the
 # engine repo deliberately: it is an authoring-side utility, not something the
@@ -78,3 +103,11 @@ $RECYCLE.BIN/
 ogsr_build_info.hpp
 # Vendored third-party build tree: kept locally, never committed here.
 /3rd_party/GameNetworkingSockets/
+
+# AMD FidelityFX SDK — fetched manually, see Update_Components.cmd
+/3rd_party/Src/AMD_FidelityFX/
+
+# Ad-hoc backups and committed console binaries never belong in the tree
+*.bak_*
+/_switch_build/
+__pycache__/

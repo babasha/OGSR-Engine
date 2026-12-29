@@ -27,7 +27,6 @@ public:
 
 protected:
     void RegisterItem(CUIOptionsItem* item, const char* group);
-    void UnRegisterGroup(const char* group);
     void UnRegisterItem(CUIOptionsItem* item);
 
     typedef xr_string group_name;

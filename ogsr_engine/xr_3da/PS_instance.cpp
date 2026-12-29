@@ -3,7 +3,7 @@
 //----------------------------------------------------
 #include "stdafx.h"
 
-#include "ps_instance.h"
+#include "PS_instance.h"
 #include "IGame_Persistent.h"
 
 extern ENGINE_API BOOL g_bRendering;
@@ -36,10 +36,6 @@ CPS_Instance::~CPS_Instance()
     it = std::find(g_pGamePersistent->ps_destroy.begin(), g_pGamePersistent->ps_destroy.end(), this);
     if (it != g_pGamePersistent->ps_destroy.end())
         g_pGamePersistent->ps_destroy.erase(it);
-
-    auto it2 = std::find(g_pGamePersistent->ps_needtocreate.begin(), g_pGamePersistent->ps_needtocreate.end(), this);
-    if (it2 != g_pGamePersistent->ps_needtocreate.end())
-        g_pGamePersistent->ps_needtocreate.erase(it2);
 
     spatial_unregister();
     shedule_unregister(true);

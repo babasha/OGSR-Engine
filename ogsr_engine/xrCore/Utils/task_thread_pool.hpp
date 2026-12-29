@@ -99,7 +99,14 @@
 #include <queue>
 #include <thread>
 #include <type_traits>
+// ⚠19-09: COM -- Windows-only концепция, на Linux эквивалента нет и не
+// нужно, CoInitializeEx ниже вызывается ТОЛЬКО чтобы воркер-поток мог
+// безопасно трогать COM-based подсистемы (WIC/Media Foundation и т.п.),
+// которых на другой платформе тоже не будет.
+#ifdef _MSC_VER
 #include <Objbase.h>
+#endif
+#include "../xr_platform_seh.h"
 
 // MSVC does not correctly set the __cplusplus macro by default, so we must read it from _MSVC_LANG
 // See https://devblogs.microsoft.com/cppblog/msvc-now-correctly-reports-__cplusplus/
@@ -116,6 +123,23 @@
 #endif
 
 inline thread_local unsigned int curr_thread_id;
+
+#ifdef __SWITCH__
+extern "C" u32 svcSetThreadPriority(u32 thread, u32 priority); // libnx
+// Priority of the pool's workers (console nx_ttapi_prio; xrCore.cpp), applied by each worker before its next task.
+// libnx gives every pthread 0x3B -- the frame's second-thread task (sound, ALife, Lua GC, physics) then queued for
+// the CPU and for newlib's one malloc lock in 10 ms quanta behind the background loaders (HUD/sound/model prefetch,
+// skin LOD builds), all 0x3B too, while the main thread waited for it (📏11-10 [malloc slow]: groups of 7-10 ms waits
+// on all three cores at once).
+extern XRCORE_API int g_ttapi_prio;
+extern "C" u32 svcSetThreadCoreMask(u32 thread, int core_id, u32 affinity_mask); // libnx
+// Core of the pool's workers (console nx_ttapi_core; xrCore.cpp). libnx starts every pthread with ideal core 0 -- the
+// main thread's -- so the frame's second-thread task may queue behind main on core 0 while core 2 idles, and main then
+// waits for it (wait_2nd_tail 2.6 ms in a big fight, 11-10). -1 = leave as is, 0..2 = ideal core N (mask 0x7, may
+// still migrate), 3 = worker 1 ideal core 2 / worker 2 ideal core 1, 4 = the same pinned (mask = that core only),
+// 5 = both pinned to core 2.
+extern XRCORE_API int g_ttapi_core;
+#endif
 
 namespace task_thread_pool
 {
@@ -283,11 +307,11 @@ public:
         const std::lock_guard<std::mutex> tasks_lock(task_mutex);
         auto bind = std::bind(std::forward<F>(func), std::forward<A>(args)...);
         std::shared_ptr<std::packaged_task<R()>> ptask = std::make_shared<std::packaged_task<R()>>([bind] {
-            __try
+            XR_SEH_TRY
             {
                 return bind();
             }
-            __except (ExceptStackTrace("TTAPI stack trace:\n"))
+            XR_SEH_EXCEPT(ExceptStackTrace("TTAPI stack trace:\n"))
             {
                 Debug.on_exception_in_thread();
             }
@@ -309,11 +333,11 @@ public:
         const std::lock_guard<std::mutex> tasks_lock(task_mutex);
         auto bind = std::bind(std::forward<F>(func), std::forward<A>(args)...);
         tasks.emplace([bind] {
-            __try
+            XR_SEH_TRY
             {
                 bind();
             }
-            __except (ExceptStackTrace("TTAPI stack trace:\n"))
+            XR_SEH_EXCEPT(ExceptStackTrace("TTAPI stack trace:\n"))
             {
                 Debug.on_exception_in_thread();
             }
@@ -345,8 +369,14 @@ protected:
     void worker_main(unsigned int i)
     {
         bool finished_task = false;
+#ifdef __SWITCH__
+        int applied_prio = 0x3B; // libnx's pthread default
+        int applied_core = -1;
+#endif
 
+#ifdef _MSC_VER
         CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+#endif
 
         {
             curr_thread_id = i + 1;
@@ -381,6 +411,22 @@ protected:
             tasks.pop();
             ++num_inflight_tasks;
             tasks_lock.unlock();
+
+#ifdef __SWITCH__
+            if (const int want = g_ttapi_prio; want >= 0x2C && want <= 0x3F && want != applied_prio)
+            {
+                svcSetThreadPriority(0xFFFF8000u, u32(want)); // CUR_THREAD_HANDLE
+                applied_prio = want;
+            }
+            if (const int want = g_ttapi_core; want >= 0 && want <= 5 && want != applied_core)
+            {
+                const int core = want <= 2 ? want : (want == 5 ? 2 : ((i & 1) ? 1 : 2));
+                const u32 mask = (want == 4 || want == 5) ? (1u << core) : 0x7u;
+                const u32 rc = svcSetThreadCoreMask(0xFFFF8000u, core, mask); // CUR_THREAD_HANDLE
+                Msg("[nx thr] TTAPI worker %u -> core %d mask 0x%X rc=0x%X (nx_ttapi_core %d)", i + 1, core, mask, rc, want);
+                applied_core = want;
+            }
+#endif
 
             try
             {

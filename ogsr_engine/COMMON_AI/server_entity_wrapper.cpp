@@ -6,11 +6,11 @@
 //	Description : Server entity wrapper
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "server_entity_wrapper.h"
 #include "xrServer_Objects.h"
-#include "xrmessages.h"
-#include "../../xr_3da/NET_Server_Trash/net_utils.h"
+#include "xrMessages.h"
+#include "../../xr_3da/NET_Server_Trash/NET_utils.h"
 
 struct ISE_Abstract;
 
@@ -69,10 +69,6 @@ void CServerEntityWrapper::load(IReader& stream)
     R_ASSERT3(m_object, "Can't create entity.", s_name);
     m_object->Spawn_Read(net_packet);
 
-#ifdef DEBUG
-    Msg("[SPAWN] %s, (%d)", m_object->name_replace(), m_object->ID);
-#endif
-
     chunk = stream.open_chunk(1);
 
     net_packet.B.count = chunk->r_u16();
@@ -83,26 +79,4 @@ void CServerEntityWrapper::load(IReader& stream)
     net_packet.r_begin(ID);
     R_ASSERT2(M_UPDATE == ID, "Invalid packet ID (!= M_UPDATE)!");
     m_object->UPDATE_Read(net_packet);
-}
-
-void CServerEntityWrapper::save_update(IWriter& stream)
-{
-    //	NET_Packet				net_packet;
-    //	net_packet.w_begin		(M_UPDATE);
-    //	m_object->save_update	(net_packet);
-    //	stream.w_u16			(u16(net_packet.B.count));
-    //	stream.w				(net_packet.B.data,net_packet.B.count);
-}
-
-void CServerEntityWrapper::load_update(IReader& stream)
-{
-    //	NET_Packet				net_packet;
-    //	u16						ID;
-    //
-    //	net_packet.B.count		= stream.r_u16();
-    //	stream.r				(net_packet.B.data,net_packet.B.count);
-    //
-    //	net_packet.r_begin		(ID);
-    //	R_ASSERT2				(M_UPDATE == ID,"Invalid packet ID (!= M_UPDATE)!");
-    //	m_object->load_update	(net_packet);
 }

@@ -3,16 +3,12 @@
 //
 //////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "character_info.h"
 
-#ifdef XRGAME_EXPORTS
 #include "ui/xrUIXmlParser.h"
 #include "PhraseDialog.h"
 #include "xrServer_Objects_ALife_Monsters.h"
-#else // XRGAME_EXPORTS
-#include "../xrGame/ui/xrUIXmlParser.h"
-#endif // XRGAME_EXPORTS
 
 //////////////////////////////////////////////////////////////////////////
 SCharacterProfile::SCharacterProfile()
@@ -31,11 +27,9 @@ CCharacterInfo::CCharacterInfo()
     m_ProfileId = NULL;
     m_SpecificCharacterId = NULL;
 
-#ifdef XRGAME_EXPORTS
     m_CurrentRank.set(NO_RANK);
     m_CurrentReputation.set(NO_REPUTATION);
     m_StartDialog = NULL;
-#endif
 }
 
 CCharacterInfo::~CCharacterInfo() {}
@@ -45,8 +39,6 @@ void CCharacterInfo::Load(shared_str id)
     m_ProfileId = id;
     inherited_shared::load_shared(m_ProfileId, NULL);
 }
-
-#ifdef XRGAME_EXPORTS
 
 void CCharacterInfo::InitSpecificCharacter(shared_str new_id)
 {
@@ -63,8 +55,6 @@ void CCharacterInfo::InitSpecificCharacter(shared_str new_id)
     if (!m_StartDialog || !m_StartDialog.size())
         m_StartDialog = m_SpecificCharacter.data()->m_StartDialog;
 }
-
-#endif
 
 void CCharacterInfo::load_shared(LPCSTR)
 {
@@ -102,7 +92,6 @@ void CCharacterInfo::load_shared(LPCSTR)
         data()->m_CharacterId = spec_char;
 }
 
-#ifdef XRGAME_EXPORTS
 void CCharacterInfo::Init(CSE_ALifeTraderAbstract* trader)
 {
     m_CurrentCommunity.set(trader->m_community_index);
@@ -143,8 +132,6 @@ const DIALOG_ID_VECTOR& CCharacterInfo::ActorDialogs() const
 void CCharacterInfo::load(IReader& stream) { stream.r_stringZ(m_StartDialog); }
 
 void CCharacterInfo::save(NET_Packet& stream) { stream.w_stringZ(m_StartDialog); }
-
-#endif
 
 void CCharacterInfo::InitXmlIdToIndex()
 {

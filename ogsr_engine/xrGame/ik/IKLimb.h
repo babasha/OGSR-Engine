@@ -1,7 +1,7 @@
 #pragma once
 #include "limb.h"
 #include "IKFoot.h"
-#include "..\Include/xrRender/KinematicsAnimated.h"
+#include "../Include/xrRender/KinematicsAnimated.h"
 #include "ik_anim_state.h"
 #include "ik_calculate_data.h"
 #include "ik_limb_state.h"
@@ -56,10 +56,6 @@ public:
                       const extrapolation::points& object_pose_extrapolation); // const;
     bool foot_step() const { return sv_state.foot_step(); }
     u16 foot_matrix_predict(Fmatrix& foot, Fmatrix& toe, float time, IKinematicsAnimated* K) const;
-#ifdef DEBUG
-    u16 dbg_ref_bone_id() const { return m_bones[m_foot.ref_bone()]; }
-    const CIKFoot& dbg_ik_foot() const { return m_foot; }
-#endif
 private:
     float get_time_to_step_begin(const CBlend& B) const;
     void Invalidate();
@@ -77,15 +73,9 @@ private:
     Matrix& Goal(Matrix& gl, const Fmatrix& xm, const SCalculateData& cd);
     Fmatrix& GetHipInvert(Fmatrix& ihip, const SCalculateData& cd);
 
-    float SwivelAngle(const Fmatrix& ihip, const SCalculateData& cd);
     void GetKnee(Fvector& knee, const SCalculateData& cd) const;
     void GetPickDir(Fvector& v, SCalculateData& cd) const;
-    void ToeTimeDiff(Fvector& v, const SCalculateData& cd) const;
-    void ToeTimeDiffPredict(Fvector& v) const;
     IC static void get_start(Fmatrix& start, SCalculateData& D, u16 bone);
-#ifdef DEBUG
-    void DBGDrawSetNewGoal(SCalculateData& cd, const SIKCollideData& cld);
-#endif
 private:
     static void BonesCallback0(CBoneInstance* B);
     static void BonesCallback1(CBoneInstance* B);
@@ -105,11 +95,4 @@ private:
     ik_anim_state anim_state;
     ik_limb_state sv_state;
     ik_limb_state_predict state_predict;
-#ifdef DEBUG
-    bool dbg_disabled;
-#endif
-#ifdef IK_DBG_STATE_SEQUENCE
-    friend struct dbg_matrises;
-    dbg_matrises m_dbg_matrises;
-#endif
 };

@@ -138,6 +138,12 @@ public:
     void SetMaxWeight(float weight) { m_fMaxWeight = weight; }
 
     u32 BeltSlotsCount() const;
+    // A suit went on or off: what no longer fits on the belt goes to the bag
+    // (CUIInventoryWnd::UpdateOutfit until the legacy window was removed).
+    void TrimBeltToOutfit();
+    // One suit swapped for another straight from slot to slot: the old suit's
+    // OnDropOrMoveToRuck must not trim the belt before the new suit is on.
+    void KeepBeltOnce() { m_keep_belt_once = true; }
 
     inline CInventoryOwner* GetOwner() const { return m_pOwner; }
 
@@ -191,4 +197,5 @@ protected:
 
 private:
     u32 UpdatesCount{};
+    bool m_keep_belt_once{};
 };

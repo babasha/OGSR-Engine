@@ -43,23 +43,6 @@ inline int istwopi(float x, const float eps = AINT_EPSILON) { return equal(x, 2.
 inline int iszero(float x, const float eps = AINT_EPSILON) { return _abs(x) < eps; }
 inline int le(float x, float y, const float eps = AINT_EPSILON) { return (x < y) || equal(x, y, eps); }
 inline int ge(float x, float y, const float eps = AINT_EPSILON) { return (x > y) || equal(x, y, eps); }
-//
-// Puts an angle in the range 0..2*PI
-//
-// inline float angle_normalize(float psi)
-//{
-//    if (fabs(psi-2*M_PI) < AINT_EPSILON)
-//	psi = 2*M_PI;
-//    else
-//	while (psi > 2*M_PI)  psi -= 2* M_PI;
-//
-//    if (fabs(psi) < AINT_EPSILON)
-//	psi = 0.0;
-//    else
-//	while (psi < 0) psi += 2* M_PI;
-//
-//    return psi;
-//}
 
 //
 // Returns the closest distance between two angles measured either
@@ -164,7 +147,6 @@ public:
 
     int IsSubsetOf(const AngleInt& a, float eps = AINT_BIG_EPSILON) const;
     int IsSupersetOf(const AngleInt& a, float eps = AINT_BIG_EPSILON) const;
-    int OldIsSupersetOf(const AngleInt& a, float eps = AINT_BIG_EPSILON) const;
 
     // determines if a can be merged with *this. Returns 1 if the nodes
     // can be merged and returns the result in b
@@ -254,8 +236,6 @@ public:
     float Distance(float a) const;
 
     void wrap(float eps = AINT_BIG_EPSILON);
-
-    int NumIntervals() const;
 };
 
 void Union(const AngleIntList& a, const AngleIntList& b, AngleIntList& c);

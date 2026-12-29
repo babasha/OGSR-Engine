@@ -6,12 +6,12 @@
 
 #include "entity_alive.h"
 #include "script_entity.h"
-#include "..\xr_3da\feel_vision.h"
-#include "..\xr_3da\feel_sound.h"
-#include "..\xr_3da\feel_touch.h"
-#include "..\Include/xrRender/KinematicsAnimated.h"
+#include "../xr_3da/Feel_Vision.h"
+#include "../xr_3da/Feel_Sound.h"
+#include "../xr_3da/Feel_Touch.h"
+#include "../Include/xrRender/KinematicsAnimated.h"
 #include "associative_vector.h"
-#include "ai\monsters\anomaly_detector.h"
+#include "ai/monsters/anomaly_detector.h"
 
 namespace MonsterSpace
 {
@@ -85,6 +85,45 @@ public:
 
     u32 m_dwCurrentTime; // time updated in UpdateCL
 
+    // Until when the server owns this creature's position -- see server_driven().
+    u32 m_server_driven_until{0};
+    u32 m_server_driven_at{0}; // when the last assertion arrived
+    float m_server_driven_speed{0.f}; // measured across assertions, m/s
+    float m_server_driven_yaw{0.f}; // the asserted heading, for net_Export
+
+    // ⭐The motion this creature is ACTUALLY performing, differentiated from
+    // the transform the server is about to put on the wire. Not the AI's
+    // declared movement_type: on this build the server drives the bodies it
+    // commands, so the two disagree exactly when it matters. Sampled once per
+    // frame at export time -- see net_Export_authority.
+    u32 m_intent_frame{0}; // last frame sampled (several clients export in one)
+    u32 m_intent_ms{0};
+    Fvector m_intent_pos{};
+    float m_intent_yaw{0.f};
+    float m_intent_vfwd{0.f}, m_intent_vstr{0.f}; // body frame, m/s
+    float m_intent_turn{0.f}; // rad/s
+    // ⚠Displacement and elapsed time are accumulated and divided ONCE, per
+    // window. Averaging per-sample quotients instead reported a measured
+    // 1.10 m/s walk as 0.72 -- see net_Export_intent for why.
+    Fvector m_intent_acc{};
+    float m_intent_acc_yaw{0.f};
+    u32 m_intent_acc_ms{0};
+    // ...and the style bits the picture cannot measure (crouch/wounded/aim/
+    // mental) with the held weapon's animation slot, cached on the same frame
+    // clock: they come from PostureOf, which walks the object handler's
+    // planner, and this runs once per entity PER CONNECTED CLIENT.
+    u8 m_intent_style{0};
+    u8 m_intent_slot{0};
+    // Latched moments. Both are faster than the wire: an automatic weapon
+    // fires between two snapshots, and a flinch that is not held is a flag the
+    // client sees on one frame in four.
+    u32 m_intent_fire_ms{0};
+    u32 m_intent_flinch_ms{0};
+    // ...and the same shape for the sprint tariff. Latched rather than a plain
+    // bool because the drive only writes it while it is driving: a creature
+    // released mid-run would otherwise keep claiming to sprint for ever.
+    u32 m_intent_sprint_ms{0};
+
     struct net_update
     {
         u32 dwTimeStamp; // server(game) timestamp
@@ -124,10 +163,6 @@ public:
     void eye_pp_s1();
     void eye_pp_s2();
 
-#ifdef DEBUG
-    virtual void UpdateCamera();
-#endif
-
 public:
     CCustomMonster();
     virtual ~CCustomMonster();
@@ -147,6 +182,16 @@ public:
     virtual void UpdateCL();
 
     virtual void net_Export(CSE_Abstract*);
+    // The server-authority override applied on top of whatever an export built
+    // out of NET.back(). Shared, because CAI_Stalker::net_Export is a copy of
+    // the base one rather than an extension of it -- see the definition.
+    void net_Export_authority(class CSE_ALifeCreatureAbstract* creature);
+    // ...and the presentation intent that rides along with it: measured
+    // velocity, turn rate, posture, what is in the hands. See the definition.
+    void net_Export_intent(class CSE_ALifeCreatureAbstract* creature);
+    // ...and the clips this process's animator is playing, per bone part. Empty
+    // when there is no animator here. See SNetAnimState.
+    void net_Export_anim(class CSE_ALifeCreatureAbstract* creature);
     virtual void net_Relcase(CObject* O);
 
     virtual void SelectAnimation(const Fvector& _view, const Fvector& _move, float speed) = 0;
@@ -154,9 +199,6 @@ public:
     virtual bool is_base_monster_with_enemy() { return false; }
 
     // debug
-#ifdef DEBUG
-    virtual void OnRender();
-#endif
 
     virtual bool bfExecMovement() { return (false); };
 
@@ -209,6 +251,7 @@ public:
     IC CMemoryManager& memory() const;
     virtual float feel_vision_mtl_transp(CObject* O, u32 element);
     virtual void feel_sound_new(CObject* who, int type, CSound_UserDataPtr user_data, const Fvector& Position, float power);
+    virtual float feel_sound_range(CObject* who, int type);
 
     virtual bool useful(const CItemManager* manager, const CGameObject* object) const;
     virtual float evaluate(const CItemManager* manager, const CGameObject* object) const;
@@ -315,6 +358,42 @@ public:
     bool m_visible_for_zones;
     virtual bool IsVisibleForZones() { return m_visible_for_zones; }
     void ForceTransform(const Fmatrix& m) override;
+    void net_ServerDriveTo(const Fvector& pos, float yaw) override;
+
+    // ⚠While this is true the creature's position belongs to the server and
+    // its own movement pipeline must not write it. Specifically CMovementManager
+    // ::move_along_path, which on the branch a driven creature always takes
+    // reads the position back off the physics capsule and overwrites whatever
+    // the server just asserted -- five millimetres of every eight, so the
+    // puppet still moves, just at a third of the speed it was given, and every
+    // counter on the server still reads the full speed.
+    //
+    // It EXPIRES rather than being cleared. A server that stops driving simply
+    // stops asserting, and a second later the creature is its own again: no
+    // release call to forget, and no way for a crashed or paused host module to
+    // leave a creature frozen out of its own body forever.
+    bool server_driven() const { return Device.dwTimeGlobal < m_server_driven_until; }
+
+    // Thin-client driven puppet is RENDER-ONLY: its local update stack reads
+    // ghost state and fights the interpolator (see the definition for the
+    // full list of offenders found in play).
+    bool net_render_only_puppet() const;
+
+    // How fast the server is actually moving it, measured from the assertions
+    // themselves rather than declared. The animation selector reads this, so a
+    // driven creature walks or runs to match how fast it is being carried
+    // instead of sliding along in an idle pose.
+    float server_driven_speed() const { return m_server_driven_speed; }
+    void net_MoveTo(const Fmatrix& m) override;
+
+    // This creature just fired / just took a hit. Latched into the intent
+    // block for the next few snapshots, because both events are shorter than
+    // the interval between them.
+    void net_note_fired() { m_intent_fire_ms = Device.dwTimeGlobal; }
+    void net_note_flinch() { m_intent_flinch_ms = Device.dwTimeGlobal; }
+    // The drive says which tariff it is carrying this body at, so the client
+    // can pair the run cycle with the same one. See SNetCreatureIntent::sSprint.
+    void net_note_sprint() { m_intent_sprint_ms = Device.dwTimeGlobal; }
 
     // -----------------------------------------------------------------------------
     // Anomaly Detector
@@ -326,4 +405,4 @@ public:
     // -----------------------------------------------------------------------------
 };
 
-#include "custommonster_inline.h"
+#include "CustomMonster_inline.h"

@@ -1,7 +1,7 @@
 #pragma once
 #ifndef CPHOBJECT
 #define CPHOBJECT
-#include "../xrcdb/ispatial.h"
+#include "../xrCDB/ISpatial.h"
 #include "PHItemList.h"
 #include "PHIsland.h"
 typedef u32 CLClassBits;
@@ -15,9 +15,6 @@ typedef void CollideCallback(CPHObject* obj1, CPHObject* obj2, dGeomID o1, dGeom
 
 class CPHObject : public ISpatial
 {
-#ifdef DEBUG
-    friend void DBG_DrawPHObject(CPHObject* obj);
-#endif
     DECLARE_PHLIST_ITEM(CPHObject)
 
     Flags8 m_flags;
@@ -95,8 +92,12 @@ public:
     // virtual void StepFrameUpdate(dReal step)=0;
 
     CPHObject();
-    virtual ~CPHObject(){};
+    virtual ~CPHObject();
 
+    // ph_far_freeze (PHWorld.cpp): the physics step this object last came awake on its own (activate / UnFreeze)
+    u64 m_active_since = 0;
+    // frozen on its own (Freeze: ph_far_freeze / ph_settle), not by a world freeze -- CPHWorld::UnFreeze puts it back
+    bool m_solo_frozen = false;
     void activate();
     IC bool is_active() { return !!m_flags.test(st_activated) /*b_activated*/; }
     void deactivate();
@@ -137,4 +138,4 @@ public:
 
 DEFINE_PHITEM_LIST(CPHObject, PH_OBJECT_STORAGE, PH_OBJECT_I)
 DEFINE_PHITEM_LIST(CPHUpdateObject, PH_UPDATE_OBJECT_STORAGE, PH_UPDATE_OBJECT_I)
-#endif // CPHOBJECT
+#endif // CPHOBJECT

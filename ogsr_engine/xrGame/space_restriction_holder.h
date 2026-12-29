@@ -8,6 +8,8 @@
 
 #pragma once
 
+#include "restriction_space.h"
+
 class CSpaceRestrictionBridge;
 class CSpaceRestrictor;
 
@@ -17,7 +19,6 @@ class intrusive_ptr;
 namespace RestrictionSpace
 {
 struct CTimeIntrusiveBase;
-enum ERestrictorTypes;
 }; // namespace RestrictionSpace
 
 namespace SpaceRestrictionHolder

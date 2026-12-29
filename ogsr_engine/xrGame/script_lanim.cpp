@@ -6,7 +6,7 @@
 //	Description : Script ini file class
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "script_lanim.h"
 #include "../xr_3da/LightAnimLibrary.h"
 

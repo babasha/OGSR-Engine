@@ -21,22 +21,22 @@
         static constexpr auto value = std::is_same<std::true_type, decltype(select<T>(nullptr))>::value; \
     };
 
+// A full specialization of a nested member template (selector<true> below,
+// inside _if<expression, T1, T2>) is only legal at namespace scope, not
+// inside the enclosing class template's body -- MSVC accepts it as a
+// leniency, GCC/Clang refuse it ("explicit specialization in non-namespace
+// scope"). Rewritten as a partial specialization of _if itself instead
+// (legal at namespace scope), same result type either way.
 template <bool expression, typename T1, typename T2>
 struct _if
 {
-    template <bool>
-    struct selector
-    {
-        typedef T2 result;
-    };
+    typedef T2 result;
+};
 
-    template <>
-    struct selector<true>
-    {
-        typedef T1 result;
-    };
-
-    typedef typename selector<expression>::result result;
+template <typename T1, typename T2>
+struct _if<true, T1, T2>
+{
+    typedef T1 result;
 };
 
 namespace object_type_traits
@@ -71,7 +71,7 @@ struct is_base_and_derived : detail::is_base_and_derived<std::remove_const_t<T>,
 template <typename T, typename U>
 constexpr bool is_base_and_derived_v = is_base_and_derived<T, U>::value;
 
-template <template <typename _1> class T1, typename T2>
+template <template <typename> class T1, typename T2>
 struct is_base_and_derived_or_same_from_template
 {
     template <typename P>

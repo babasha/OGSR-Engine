@@ -3,7 +3,7 @@
 #include "PSLibrary.h"
 #include "ParticleEffect.h"
 #include "ParticleGroup.h"
-#include "..\xr_3da\x_ray.h"
+#include "../xr_3da/x_ray.h"
 
 void CPSLibrary::OnCreate() { LoadAll(); }
 

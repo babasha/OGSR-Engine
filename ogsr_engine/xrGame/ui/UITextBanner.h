@@ -52,7 +52,6 @@ public:
 
     // Установить параметры визуализации баннера. Флаги см. перечисление TextBannerStyles
     EffectParams* SetStyleParams(const TextBannerStyles styleName);
-    void ResetAnimation(const TextBannerStyles styleName);
 
     // Font
     void SetFont(CGameFont* pFont) { m_pFont = pFont; }

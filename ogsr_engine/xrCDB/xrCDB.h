@@ -38,6 +38,10 @@ static_assert(sizeof(TRI) == 16);
 using build_callback = void(Fvector* V, const size_t Vcnt, TRI* T, const size_t Tcnt, void* params);
 
 // Model definition
+// Releases a view handed out by cache_load_tiled (defined in xrCDB_tiled.cpp):
+// joins the warm-up walking it, then unmaps.
+void UnmapStorageView(void* view);
+
 class XRCDB_API MODEL : Noncopyable
 {
     friend class COLLIDER;
@@ -58,6 +62,11 @@ private:
     size_t tris_count{};
     Fvector* verts{};
     size_t verts_count{};
+
+    // When the tiled cache is loaded, verts/tris are not copies: they point into a
+    // mapped view of the cache file (see cache_load_tiled). Non-null means the
+    // teardown unmaps instead of freeing, and that nothing may write to them.
+    void* storage_view{};
 
 public:
     MODEL() = default;

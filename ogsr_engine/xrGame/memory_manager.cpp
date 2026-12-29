@@ -6,7 +6,8 @@
 //	Description : Memory manager
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
+#include "npc_perf.h"
 #include "memory_manager.h"
 #include "visual_memory_manager.h"
 #include "sound_memory_manager.h"
@@ -82,15 +83,8 @@ void CMemoryManager::reload(LPCSTR section)
     danger().reload(section);
 }
 
-#ifdef DEBUG
-extern bool g_enemy_manager_second_update;
-#endif // DEBUG
-
 void CMemoryManager::update_enemies(const bool& registered_in_combat)
 {
-#ifdef DEBUG
-    g_enemy_manager_second_update = false;
-#endif // DEBUG
     enemy().update();
 
     if (m_stalker && (!enemy().selected() || (smart_cast<const CAI_Stalker*>(enemy().selected()) && smart_cast<const CAI_Stalker*>(enemy().selected())->wounded())) &&
@@ -104,9 +98,6 @@ void CMemoryManager::update_enemies(const bool& registered_in_combat)
         update(sound().objects(), true);
         update(hit().objects(), true);
 
-#ifdef DEBUG
-        g_enemy_manager_second_update = true;
-#endif // DEBUG
         enemy().update();
     }
 }
@@ -115,9 +106,9 @@ void CMemoryManager::update(float time_delta)
 {
     START_PROFILE("Memory Manager")
 
-    visual().update(time_delta);
-    sound().update();
-    hit().update();
+    { NPC_ZONE(M_VISUAL); visual().update(time_delta); }
+    { NPC_ZONE(M_SOUND); sound().update(); }
+    { NPC_ZONE(M_HIT); hit().update(); }
 
     bool registered_in_combat = false;
     if (m_stalker)
@@ -127,15 +118,18 @@ void CMemoryManager::update(float time_delta)
     enemy().reset();
     item().reset();
 
-    if (visual().enabled())
-        update(visual().objects(), true);
+    {
+        NPC_ZONE(M_SELFSCAN);
+        if (visual().enabled())
+            update(visual().objects(), true);
 
-    update(sound().objects(), registered_in_combat ? true : false);
-    update(hit().objects(), registered_in_combat ? true : false);
+        update(sound().objects(), registered_in_combat ? true : false);
+        update(hit().objects(), registered_in_combat ? true : false);
+    }
 
-    update_enemies(registered_in_combat);
-    item().update();
-    danger().update();
+    { NPC_ZONE(M_ENEMY); update_enemies(registered_in_combat); }
+    { NPC_ZONE(M_ITEM); item().update(); }
+    { NPC_ZONE(M_DANGER); danger().update(); }
 
     STOP_PROFILE
 }
@@ -161,27 +155,45 @@ void CMemoryManager::update(const xr_deque<T>& objects, bool add_enemies)
         if (m_stalker && !(*I).m_squad_mask.test(mask))
             continue;
 
-        danger().add(*I);
+        if (NpcPerf::enabled)
+            NpcPerf::add(NpcPerf::M_SCANITER, 0.0, 0.0);
 
-        if (add_enemies)
+        { NPC_ZONE(M_DANGERADD); danger().add(*I); }
+
+        // ⚠ТРИ dynamic_cast НА КАЖДЫЙ ЗАПОМНЕННЫЙ ОБЪЕКТ и на каждый
+        // апдейт сталкера, причём ответ для объекта НЕИЗМЕНЕН. Сначала
+        // замерить, потом решать.
+        bool skip = false;
         {
-            const CEntityAlive* entity_alive = smart_cast<const CEntityAlive*>((*I).m_object);
-            if (!entity_alive)
-            { // dsh:
-                const CHolderCustom* holder = smart_cast<const CHolderCustom*>((*I).m_object);
-                if (holder && holder->Owner())
-                    entity_alive = smart_cast<const CEntityAlive*>(holder->Owner());
+            NPC_ZONE(M_CASTS);
+            if (add_enemies)
+            {
+                const CEntityAlive* entity_alive = smart_cast<const CEntityAlive*>((*I).m_object);
+                if (!entity_alive)
+                { // dsh:
+                    const CHolderCustom* holder = smart_cast<const CHolderCustom*>((*I).m_object);
+                    if (holder && holder->Owner())
+                        entity_alive = smart_cast<const CEntityAlive*>(holder->Owner());
+                }
+                if (entity_alive && enemy().add(entity_alive))
+                    skip = true;
             }
-            if (entity_alive && enemy().add(entity_alive))
-                continue;
-        }
 
-        const CAI_Stalker* stalker = smart_cast<const CAI_Stalker*>((*I).m_object);
-        if (m_stalker && stalker)
+            if (!skip)
+            {
+                const CAI_Stalker* stalker = smart_cast<const CAI_Stalker*>((*I).m_object);
+                if (m_stalker && stalker)
+                    skip = true;
+            }
+        }
+        if (skip)
             continue;
 
         if ((*I).m_object)
+        {
+            NPC_ZONE(M_ITEMADD);
             item().add((*I).m_object);
+        }
     }
 }
 
@@ -329,11 +341,6 @@ void CMemoryManager::make_object_visible_somewhen(const CEntityAlive* enemy)
 {
     squad_mask_type mask = stalker().agent_manager().member().mask(&stalker());
     MemorySpace::CVisibleObject* obj = visual().visible_object(enemy);
-    //	if (obj) {
-    //		Msg						("------------------------------------------------------");
-    //		Msg						("[%6d] make_object_visible_somewhen [%s] = %x",Device.dwTimeGlobal,*enemy->cName(),obj->m_squad_mask.get());
-    //	}
-    //	LogStackTrace				("-------------make_object_visible_somewhen-------------");
     bool prev = obj ? obj->visible(mask) : false;
     visual().add_visible_object(enemy, .001f, true);
     MemorySpace::CVisibleObject* obj1 = object().memory().visual().visible_object(enemy);

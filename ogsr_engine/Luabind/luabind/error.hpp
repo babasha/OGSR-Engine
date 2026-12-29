@@ -24,54 +24,10 @@
 
 #include <luabind/config.hpp>
 
-#ifndef LUABIND_NO_EXCEPTIONS
-#    include <exception>
-#endif
-
 struct lua_State;
 
 namespace luabind
 {
-
-#ifndef LUABIND_NO_EXCEPTIONS
-
-	// this exception usually means that the lua function you called
-	// from C++ failed with an error code. You will have to
-	// read the error code from the top of the lua stack
-	// the reason why this exception class doesn't contain
-	// the message itself is that string_class's copy constructor
-	// may throw, if the copy constructor of an exception that is
-	// being thrown throws another exception, terminate will be called
-	// and the entire application is killed.
-	class error : public std::exception
-	{
-	public:
-		error(lua_State* L): m_L(L) {}
-		lua_State* state() const noexcept { return m_L; }
-		virtual const char* what() const noexcept
-		{
-			return "lua runtime error";
-		}
-	private:
-		lua_State* m_L;
-	};
-
-	// if an object_cast<>() fails, this is thrown
-	// it is also thrown if the return value of
-	// a lua function cannot be converted
-	class cast_failed : public std::exception
-	{
-	public:
-		cast_failed(lua_State* L, LUABIND_TYPE_INFO i): m_L(L), m_info(i) {}
-		lua_State* state() const noexcept { return m_L; }
-		LUABIND_TYPE_INFO info() const noexcept { return m_info; }
-		virtual const char* what() const noexcept { return "unable to make cast"; }
-	private:
-		lua_State* m_L;
-		LUABIND_TYPE_INFO m_info;
-	};
-
-#else
 
 	typedef void(*error_callback_fun)(lua_State*);
 	typedef void(*cast_failed_callback_fun)(lua_State*, LUABIND_TYPE_INFO);
@@ -80,8 +36,6 @@ namespace luabind
 	LUABIND_API void set_cast_failed_callback(cast_failed_callback_fun c);
 	LUABIND_API error_callback_fun get_error_callback();
 	LUABIND_API cast_failed_callback_fun get_cast_failed_callback();
-
-#endif
 
 	typedef int(*pcall_callback_fun)(lua_State*);
 	LUABIND_API void set_pcall_callback(pcall_callback_fun e);

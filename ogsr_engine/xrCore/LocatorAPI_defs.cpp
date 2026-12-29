@@ -1,12 +1,19 @@
 #include "stdafx.h"
 
 #include "LocatorAPI_defs.h"
+// ⚠19-09: ни _findfirst/_access (io.h) ни _mkdir/_getcwd (direct.h) ни
+// open()-флаги (fcntl.h) ни stat() (sys/stat.h) не вызываются в этом файле
+// (грепом проверено) -- всё дальнейшее использует только _FINDDATA_T как
+// имя типа, которое на POSIX даёт xr_platform_win32_shim.h. Включения мертвы,
+// оставлены MSVC-only вместо портирования вникуда.
+#ifdef _MSC_VER
 #pragma warning(disable : 4995)
 #include <io.h>
 #include <direct.h>
 #include <fcntl.h>
 #include <sys/stat.h>
 #pragma warning(default : 4995)
+#endif
 
 //////////////////////////////////////////////////////////////////////
 // FS_File
@@ -67,23 +74,6 @@ void FS_Path::_set(LPSTR add)
     strconcat(sizeof(temp), temp, m_Root, m_Add);
     if (temp[xr_strlen(temp) - 1] != '\\')
         strcat(temp, "\\");
-    xr_free(m_Path);
-    m_Path = xr_strlwr(xr_strdup(temp));
-}
-
-void FS_Path::_set_root(LPSTR root)
-{
-    //	R_ASSERT		(root);
-    xr_free(m_Root);
-    m_Root = xr_strlwr(xr_strdup(root));
-    if (m_Root[0] && m_Root[xr_strlen(m_Root) - 1] != '\\')
-        strcat(m_Root, "\\");
-
-    // m_Path
-    string_path temp;
-    strconcat(sizeof(temp), temp, m_Root, m_Add ? m_Add : "");
-    if (*temp && temp[xr_strlen(temp) - 1] != '\\')
-        strcat_s(temp, "\\");
     xr_free(m_Path);
     m_Path = xr_strlwr(xr_strdup(temp));
 }

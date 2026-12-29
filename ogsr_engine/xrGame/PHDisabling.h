@@ -64,9 +64,11 @@ protected:
     void Reinit();
     IC void CheckState(SDisableUpdateState& state, float vel, float accel)
     {
-        if (vel < m_params.velocity && accel < m_params.acceleration)
+        // g_ph_disable_k (ph_disable_k, DisablingParams.cpp): the thresholds are per physics STEP; see there
+        const float v = m_params.velocity * g_ph_disable_k, a = m_params.acceleration * g_ph_disable_k;
+        if (vel < v && accel < a)
             state.disable = true;
-        if (vel > m_params.velocity * worldDisablingParams.reanable_factor || accel > m_params.acceleration * worldDisablingParams.reanable_factor)
+        if (vel > v * worldDisablingParams.reanable_factor || accel > a * worldDisablingParams.reanable_factor)
             state.enable = true;
     }
 

@@ -1,6 +1,6 @@
 #pragma once
 
-#include "iinputreceiver.h"
+#include "IInputReceiver.h"
 #include "xr_object_list.h"
 #include "xr_area.h"
 
@@ -47,6 +47,10 @@ public: // deferred sound events
         Feel::Sound* dest;
         ref_sound_data_ptr source;
         float power;
+        // for Feel::Sound::feel_sound_range at dispatch: power = (1 - dist / max_dist) * loudness
+        float dist;
+        float max_dist;
+        float loudness;
     };
     xr_vector<_esound_delegate> snd_Events;
 
@@ -75,7 +79,6 @@ public:
     CObject* CurrentEntity(void) const { return pCurrentEntity; }
     CObject* CurrentViewEntity(void) const { return pCurrentViewEntity; }
     void SetEntity(CObject* O);
-    void SetViewEntity(CObject* O);
 
     void SoundEvent_Register(ref_sound_data_ptr S, float range);
     void SoundEvent_Dispatch();

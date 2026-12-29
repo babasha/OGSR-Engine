@@ -73,6 +73,35 @@ LUA_API void luaJIT_profile_stop(lua_State *L);
 LUA_API const char *luaJIT_profile_dumpstack(lua_State *L, const char *fmt,
 					     int depth, size_t *len);
 
+/* OGSR: per-GC-state wall time (us) since the last call, then reset; see lj_gc.c. */
+LUA_API int luaJIT_gcprof(lua_State *L, int enable, double *sum_us,
+			  double *max_us, unsigned *n, size_t *maxcost);
+
+/* OGSR: lua_newuserdata for a userdata that never needs its __gc run: kept
+** off the finalizer-candidate list, so the GC's atomic phase never walks it. */
+LUA_API void *luaJIT_newuserdata_nofinalizer(lua_State *L, size_t size);
+
+/* OGSR: LUA_GCSTEP that stops after max_us (debt carries over); see lj_api.c. */
+LUA_API int luaJIT_gcstep_capped(lua_State *L, int kb, int max_us);
+LUA_API size_t luaJIT_gcdebt(lua_State *L);
+
+/* OGSR: the last GC cycle -- atomic phase by part, marking time, heap; returns
+** a counter bumped by every atomic phase. See lj_gc.c. */
+LUA_API unsigned luaJIT_gcprof_cycle(double *atomic_us, size_t *atomic_sz,
+				     unsigned *grayagain_n, double *mark_us,
+				     unsigned *mark_steps, size_t *heap,
+				     double *strresize_us);
+
+/* OGSR: the atomic phase's walk of the finalizer-candidate userdata list; see
+** gc_udmove in lj_gc.c. */
+LUA_API void luaJIT_gc_udmove(int on);
+LUA_API void luaJIT_gc_udsettle(int on);
+LUA_API void luaJIT_gc_udlist_stats(unsigned *visited, unsigned *moved, double *walk_us,
+				    unsigned *settled, unsigned *prewalk_visits);
+LUA_API unsigned luaJIT_gc_udlist_walk(lua_State *L,
+				       void (*cb)(void *ctx, void *payload, const void *mt, int pending),
+				       void *ctx);
+
 /* Enforce (dynamic) linker error for version mismatches. Call from main. */
 LUA_API void LUAJIT_VERSION_SYM(void);
 

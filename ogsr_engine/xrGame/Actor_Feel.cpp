@@ -1,11 +1,11 @@
-#include "stdafx.h"
-#include "actor.h"
-#include "weapon.h"
-#include "mercuryball.h"
-#include "inventory.h"
-#include "hudmanager.h"
+#include "StdAfx.h"
+#include "Actor.h"
+#include "Weapon.h"
+#include "MercuryBall.h"
+#include "Inventory.h"
+#include "HUDManager.h"
 #include "UsableScriptObject.h"
-#include "customzone.h"
+#include "CustomZone.h"
 #include "../xr_3da/GameMtlLib.h"
 #include "ui/UIMainIngameWnd.h"
 #include "Grenade.h"
@@ -138,7 +138,7 @@ void CActor::PickupModeUpdate()
             PickupInfoDraw(*it);
 }
 
-#include "../xr_3da/camerabase.h"
+#include "../xr_3da/CameraBase.h"
 #include "script_game_object.h"
 
 void CActor::PickupModeUpdate_COD()
@@ -195,8 +195,12 @@ void CActor::PickupModeUpdate_COD()
     frustum.CreateFromMatrix(Device.mFullTransform, FRUSTUM_P_LRTB | FRUSTUM_P_FAR);
 
     //---------------------------------------------------------------------------
+    // 📏12-10-2026 Switch, Cordon fight: 1.5 % of the main thread. Every frame this took EVERY collideable in the whole
+    // view frustum (out to the far plane -- NPCs, props, corpses), smart_cast each, and kept only items within 2 m
+    // (the A.distance_to_sqr > 4 test below). Now a box of 3 m around the actor (margin over the 2 m: the spatial sphere
+    // centre is not exactly Center()), with q_frustum's own per-item test kept, so the same items pass.
     ISpatialResult.clear();
-    g_SpatialSpace->q_frustum(ISpatialResult, 0, STYPE_COLLIDEABLE, frustum);
+    g_SpatialSpace->q_box(ISpatialResult, 0, STYPE_COLLIDEABLE, Position(), Fvector{3.f, 3.f, 3.f});
     //---------------------------------------------------------------------------
 
     float maxlen = 1000.0f;
@@ -205,6 +209,9 @@ void CActor::PickupModeUpdate_COD()
     for (u32 o_it = 0; o_it < ISpatialResult.size(); o_it++)
     {
         ISpatial* spatial = ISpatialResult[o_it];
+        u32 fmask = frustum.getMask();
+        if (fcvNone == frustum.testSphere(spatial->spatial.sphere.P, std::max(spatial->spatial.sphere.R, 0.5f), fmask))
+            continue;
         CInventoryItem* pIItem = smart_cast<CInventoryItem*>(spatial->dcast_CObject());
         if (0 == pIItem)
             continue;

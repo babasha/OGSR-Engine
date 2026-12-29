@@ -5,7 +5,6 @@
 #include "entity_alive.h"
 #include "PHSoundPlayer.h"
 #include "PHDestroyable.h"
-#include "character_hit_animations.h"
 #include "PHMovementControl.h"
 #include "death_anims.h"
 #include "physics_shell_animated.h"
@@ -63,7 +62,6 @@ private:
     CPHSoundPlayer m_ph_sound_player;
     CIKLimbsController* m_ik_controller;
     ICollisionHitCallback* m_collision_hit_callback;
-    character_hit_animation_controller m_hit_animations;
     death_anims m_death_anims;
 
     physics_shell_animated* m_physics_shell_animated{};
@@ -146,7 +144,7 @@ public:
     ICollisionHitCallback* get_collision_hit_callback();
     void set_collision_hit_callback(ICollisionHitCallback* cc);
     /////////////////////////////////////////////////////////////////
-    CCharacterPhysicsSupport& operator=(CCharacterPhysicsSupport& /**asup/**/) { R_ASSERT2(false, "Can not assign it"); }
+    CCharacterPhysicsSupport& operator=(CCharacterPhysicsSupport&) = delete; // was an R_ASSERT2 body with no return (UB on clang -O2)
     void SyncNetState();
 
     CCharacterPhysicsSupport(EType atype, CEntityAlive* aentity);
@@ -161,6 +159,10 @@ public:
 private:
     void CreateSkeleton(CPhysicsShell*& pShell);
     void CreateSkeleton();
+    // True while the physics world is stepping or frozen -- see the comment on
+    // the definition. Tearing a character's capsule down at either moment is
+    // fatal, so the callers wait a frame instead.
+    bool physics_busy() const;
     void ActivateShell(CObject* who);
     void KillHit(SHit& H);
     static void DeathAnimCallback(CBlend* B);

@@ -15,7 +15,21 @@ class CStalkerActionCombatBase : public CStalkerActionBase
 protected:
     typedef CStalkerActionBase inherited;
 
+private:
+    // suppressing fire: the point the burst goes at, picked afresh every
+    // fraction of a second around where the enemy went to ground
+    Fvector m_suppress_point{};
+    u32 m_suppress_repick{};
+    bool m_suppress_blocked{};
+
 public:
+    // the squad's suppressor fires bursts at where the enemy went to ground,
+    // without seeing him; false if this stalker is not the one, or sees him
+    bool suppress();
+    // ...the fire itself, at the spot: the commander's suppressor (ai_commander.h)
+    bool suppress_at(const Fvector& spot);
+    // the suppressor's own wall is in the way: he aims, does not fire
+    bool suppress_blocked() const { return m_suppress_blocked; }
     CStalkerActionCombatBase(CAI_Stalker* object, LPCSTR action_name = "");
     virtual void initialize();
     virtual void finalize();

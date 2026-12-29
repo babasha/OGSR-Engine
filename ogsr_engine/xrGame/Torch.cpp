@@ -1,21 +1,22 @@
-#include "stdafx.h"
-#include "torch.h"
-#include "entity.h"
-#include "actor.h"
+#include "StdAfx.h"
+#include "Torch.h"
+#include "../xr_3da/fixture_state.h"
+#include "Entity.h"
+#include "Actor.h"
 #include "../xr_3da/LightAnimLibrary.h"
 #include "PhysicsShell.h"
-#include "xrserver_objects_alife_items.h"
+#include "xrServer_Objects_ALife_Items.h"
 #include "ai_sounds.h"
 
 #include "HUDManager.h"
-#include "level.h"
+#include "Level.h"
 #include "../Include/xrRender/Kinematics.h"
-#include "../xr_3da/camerabase.h"
-#include "inventory.h"
+#include "../xr_3da/CameraBase.h"
+#include "Inventory.h"
 #include "game_base_space.h"
 
 #include "UIGameCustom.h"
-#include "actorEffector.h"
+#include "ActorEffector.h"
 #include "CustomOutfit.h"
 #include "HUDTarget.h"
 
@@ -25,11 +26,13 @@ static const float TORCH_INERTION_SPEED_MAX = 7.5f;
 static const float TORCH_INERTION_SPEED_MIN = 0.5f;
 static Fvector TORCH_OFFSET = {-0.2f, +0.1f, -0.3f};
 static const Fvector OMNI_OFFSET = {-0.2f, +0.1f, -0.1f};
+// The two offsets above are along the axes of the head bone, which itself sits ahead of the eyes. These are the
+// same two points seen from the eyes (right, up, forward), measured on the standing actor.
+static const Fvector TORCH_EYE_OFFSET = {-0.17f, +0.23f, -0.04f};
+static const Fvector OMNI_EYE_OFFSET = {-0.17f, +0.22f, +0.16f};
 static const float OPTIMIZATION_DISTANCE = 100.f;
 
 static bool stalker_use_dynamic_lights = false;
-
-extern ENGINE_API int g_current_renderer;
 
 CTorch::CTorch(void)
 {
@@ -41,6 +44,7 @@ CTorch::CTorch(void)
     light_omni = ::Render->light_create();
     light_omni->set_type(IRender_Light::POINT);
     light_omni->set_shadow(false);
+    FixtureState::MarkFill(light_omni._get(), true);
     light_omni->set_moveable(true);
 
     m_switched_on = false;
@@ -56,14 +60,6 @@ CTorch::CTorch(void)
     m_prev_hp.set(0, 0);
     m_delta_h = 0;
 
-    // Disabling shift by x and z axes for 1st render,
-    // because we don't have dynamic lighting in it.
-    if (g_current_renderer == 1)
-    {
-        TORCH_OFFSET.x = 0;
-        TORCH_OFFSET.z = 0;
-    }
-
     m_bind_to_camera = false;
     m_camera_torch_offset = TORCH_OFFSET;
     m_camera_omni_offset = OMNI_OFFSET;
@@ -73,6 +69,7 @@ CTorch::CTorch(void)
 CTorch::~CTorch(void)
 {
     light_render.destroy();
+    FixtureState::MarkFill(light_omni._get(), false);
     light_omni.destroy();
     HUD_SOUND::DestroySound(m_NightVisionOnSnd);
     HUD_SOUND::DestroySound(m_NightVisionOffSnd);
@@ -102,8 +99,8 @@ void CTorch::Load(LPCSTR section)
     }
 
     m_bind_to_camera = READ_IF_EXISTS(pSettings, r_bool, section, "bind_to_camera", false);
-    m_camera_torch_offset = READ_IF_EXISTS(pSettings, r_fvector3, section, "camera_torch_offset", TORCH_OFFSET);
-    m_camera_omni_offset = READ_IF_EXISTS(pSettings, r_fvector3, section, "camera_omni_offset", OMNI_OFFSET);
+    m_camera_torch_offset = READ_IF_EXISTS(pSettings, r_fvector3, section, "camera_torch_offset", m_bind_to_camera ? TORCH_OFFSET : TORCH_EYE_OFFSET);
+    m_camera_omni_offset = READ_IF_EXISTS(pSettings, r_fvector3, section, "camera_omni_offset", m_bind_to_camera ? OMNI_OFFSET : OMNI_EYE_OFFSET);
     m_min_target_dist = READ_IF_EXISTS(pSettings, r_float, section, "camera_min_target_dist", m_min_target_dist);
 }
 
@@ -363,12 +360,6 @@ void CTorch::UpdateCL()
 
     if (H_Parent())
     {
-        // if (actor)
-        // {
-// todo("переделать под новый рендер!")
-            // light_render->set_actor_torch(true);
-        // }
-
         if (H_Parent()->XFORM().c.distance_to_sqr(Device.vCameraPosition) < _sqr(OPTIMIZATION_DISTANCE))
         {
             // near camera
@@ -403,7 +394,10 @@ void CTorch::UpdateCL()
             }
 
             Fvector dir, pos, right, up;
-            if (m_bind_to_camera && actor->active_cam() == eacFirstEye)
+            // First person: the lamp is worn by the viewer, so it hangs from this frame's camera. On the body
+            // bone it ran ahead of the eyes and swung on its own, and the fog trailed it across the view.
+            // The beam keeps its slight turn inertia unless the section asks for bind_to_camera.
+            if (actor->active_cam() == eacFirstEye)
             {
                 float target_dist = HUD().GetTarget()->GetRealDist();
                 if (m_min_target_dist > 0.f && target_dist >= 0.f && target_dist < m_min_target_dist)
@@ -411,7 +405,10 @@ void CTorch::UpdateCL()
                 else
                     target_dist = 0.f;
 
-                dir = actor->Cameras().Direction();
+                if (m_bind_to_camera)
+                    dir = actor->Cameras().Direction();
+                else
+                    dir.setHP(m_prev_hp.x + m_delta_h, m_prev_hp.y);
                 Fvector::generate_orthonormal_basis_normalized(dir, up, right);
                 pos = actor->Cameras().Position();
                 Fvector offset = pos;
@@ -474,20 +471,10 @@ void CTorch::UpdateCL()
     }
     else
     {
-// todo("переделать под новый рендер!")
-        // light_render->set_actor_torch(false);
         if (getVisible() && m_pPhysicsShell)
         {
             M.mul(XFORM(), BI.mTransform);
 
-            //. what should we do in case when
-            // light_render is not active at this moment,
-            // but m_switched_on is true?
-            //			light_render->set_rotation	(M.k,M.i);
-            //			light_render->set_position	(M.c);
-            //
-            //			time2hide					-= Device.fTimeDelta;
-            //			if (time2hide<0)
             {
                 m_switched_on = false;
                 light_render->set_active(false);

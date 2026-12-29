@@ -1,18 +1,12 @@
 #pragma once
+
+#include "alife_space.h"
 #include "PHCharacter.h"
 #include "Physics.h"
 #include "MathUtils.h"
 #include "ElevatorState.h"
 #include "IColisiondamageInfo.h"
 #include "../xr_3da/GameMtlLib.h"
-
-namespace ALife
-{
-enum EHitType;
-};
-#ifdef DEBUG
-#include "PHDebug.h"
-#endif
 
 class CPHSimpleCharacter : public CPHCharacter, ICollisionDamageInfo
 {
@@ -251,9 +245,6 @@ private:
     virtual void step(float dt) { CPHObject::step(dt); }
 
 public:
-#ifdef DEBUG
-    virtual void OnRender();
-#endif
 };
 
 const dReal def_spring_rate = 0.5f;

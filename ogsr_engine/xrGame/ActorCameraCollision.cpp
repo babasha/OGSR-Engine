@@ -1,29 +1,18 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 
 //#include "Actor.h"
-#include "actorcameracollision.h"
+#include "ActorCameraCollision.h"
 
 #include "../xr_3da/CameraBase.h"
-#include "../xr_3da/gamemtllib.h"
+#include "../xr_3da/GameMtlLib.h"
 
-#include "phworld.h"
-#include "phcollidevalidator.h"
+#include "PHWorld.h"
+#include "PHCollideValidator.h"
 #include "PHShell.h"
 #include "matrix_utils.h"
 #include "PhysicsShellHolder.h"
 
 #include "GeometryBits.h"
-
-/*
-#ifdef DEBUG
-#	include	"debug_output.h"
-#endif
-*/
-/*
-#ifdef	DEBUG
-BOOL dbg_draw_camera_collision = FALSE;
-#endif
-*/
 
 CPhysicsShell* actor_camera_shell = nullptr;
 
@@ -61,12 +50,6 @@ static void cammera_shell_collide_callback_common(bool& do_collide, bool bo1, dC
     // dJointCreateContact(0, ContactGroup, &c);//
     CPHObject* obj = (CPHObject*)my_data->callback_data;
     VERIFY(obj);
-    /*
-    #ifdef	DEBUG
-        if( dbg_draw_camera_collision )
-            debug_output().DBG_DrawContact( c );
-    #endif
-    */
     obj->Island().DActiveIsland()->ConnectJoint(contact_joint);
 
     if (bo1)
@@ -105,12 +88,6 @@ static void cammera_shell_character_collide_callback(bool& do_collide, bool bo1,
 
     if (!oposite_data->ph_ref_object || !(oposite_data->ph_ref_object->IsStalker()))
         return;
-
-    /*
-        do_collide =  true;
-        c.surface.soft_cfm =soft_cfm_for_controllers;
-        cammera_shell_collide_callback_common(do_collide,bo1,c,material_1,material_2);
-    */
 }
 
 static void get_viewport_geom(Fvector& box, Fmatrix& form, const CCameraBase& camera, float _viewport_near)
@@ -122,20 +99,6 @@ static void get_viewport_geom(Fvector& box, Fmatrix& form, const CCameraBase& ca
     form.j.set(camera.Up());
     form.k.set(camera.Direction());
     form.c.mad(camera.Position(), camera.Direction(), _viewport_near / 2.f);
-    /*
-    #ifdef DEBUG
-        if( !_valid( form ) )
-        {
-            dump( "form", form );
-            dump( "camera.Right()", camera.Right() );
-            dump( "camera.Up()", camera.Up() );
-            dump( "camera.Direction()", camera.Direction() );
-            dump( "camera.Position()", camera.Position() );
-            dump( "box", box );
-            VERIFY(false);
-        }
-    #endif
-    */
 }
 
 static const float actor_camera_hudge_mass = 10.f;
@@ -264,10 +227,6 @@ bool do_collide_and_move(const Fmatrix& xform, CPhysicsShellHolder* l_actor, CPh
     if (cam_collided)
     {
         collided = true;
-        //#ifdef	DEBUG
-        // debug_output().PH_DBG_Clear();
-        // debug_output().DBG_OpenCashedDraw();
-        //#endif
         cam_step = true;
         for (u16 i = 0; i < cam_correction_steps_num; ++i)
         {
@@ -281,9 +240,6 @@ bool do_collide_and_move(const Fmatrix& xform, CPhysicsShellHolder* l_actor, CPh
                 break;
         }
         cam_step = false;
-        //#ifdef	DEBUG
-        // debug_output().DBG_ClosedCashedDraw( 5000 );
-        //#endif
     }
 
     shell->DisableCollision();
@@ -364,56 +320,16 @@ void collide_camera(CCameraBase& camera, float _viewport_near, CPhysicsShellHold
     if (clamp_change(old_form, xform, EPS, EPS, EPS, EPS) && Fvector().sub(old_box_size, box_size).magnitude() < EPS)
         return;
 
-    //static Fvector cam_vDirection = {0.f, 0.f, 0.f};
-    //static Fvector cam_vPosition = {0.f, 0.f, 0.f};
-    //static Fvector collided_vPosition = camera.vPosition;
-    //static bool collided = false;
-    //float cam_diff = Fvector().sub(cam_vPosition, camera.vPosition).magnitude();
-    //float cam_ddiff = Fvector().sub(cam_vDirection, camera.vDirection).magnitude();
-    //bool cam_moved = !fis_zero(cam_diff, 0.01f) || !fis_zero(cam_ddiff, 0.001f);
-    //if (collided && !cam_moved)
-    //{
-    //    camera.vPosition = collided_vPosition;
-    //    return;
-    //}
-    //else if (!cam_moved)
-    //{
-    //    return;
-    //}
-    //cam_vDirection = camera.vDirection;
-    //cam_vPosition = camera.vPosition;
-    //collided = false;
-
     if (on_ladder)
         return;
 
     set_camera_collision(box_size, xform, roote, box);
-
-    /*
-    #ifdef	DEBUG
-        if( dbg_draw_camera_collision )
-        {
-            debug_output().DBG_DrawMatrix( Fmatrix().translate( xform.c ), 1 );
-            shell->dbg_draw_geometry( 1, D3DCOLOR_XRGB(0, 0, 255 ) );
-        }
-    #endif
-    */
 
     if (!do_collide_and_move(xform, l_actor, shell, roote))
     {
         return;
     }
 
-    /*
-    #ifdef	DEBUG
-        if( dbg_draw_camera_collision )
-            shell->dbg_draw_geometry( 1, D3DCOLOR_XRGB(0, 255, 0 ) );
-    #endif
-    */
-
     roote->GetGlobalPositionDynamic(&camera.vPosition);
     camera.vPosition.mad(camera.Direction(), -_viewport_near / 2.f);
-
-    //collided_vPosition = camera.vPosition;
-    //collided = true;
 }

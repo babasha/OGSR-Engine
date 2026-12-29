@@ -3,6 +3,7 @@
 #include "SoundRender_Emitter.h"
 #include "SoundRender_Core.h"
 #include "SoundRender_Source.h"
+#include "../COMMON_AI/ai_sounds.h"
 
 XRSOUND_API extern float psSoundCull;
 constexpr float TIME_TO_STOP_INFINITE = static_cast<float>(0xffffffff);
@@ -52,7 +53,7 @@ void CSoundRender_Emitter::update(float dt)
         fTimeToStop = fTime + (get_length_sec() / p_source.freq); //--#SM+#--
         fTimeToPropagade = fTime;
         fade_volume = 1.f;
-        occluder_volume = SoundRender->get_occlusion(p_source.position, .2f, occluder);
+        occ_start();
         smooth_volume = p_source.base_volume * p_source.volume * (owner_data->s_type == st_Effect ? psSoundVEffects * psSoundVFactor : psSoundVMusic) * (b2D ? 1.f : occluder_volume);
 
         if (update_culling(dt))
@@ -78,7 +79,7 @@ void CSoundRender_Emitter::update(float dt)
         fTimeToStop = TIME_TO_STOP_INFINITE;
         fTimeToPropagade = fTime;
         fade_volume = 1.f;
-        occluder_volume = SoundRender->get_occlusion(p_source.position, .2f, occluder);
+        occ_start();
         smooth_volume = p_source.base_volume * p_source.volume * (owner_data->s_type == st_Effect ? psSoundVEffects * psSoundVFactor : psSoundVMusic) * (b2D ? 1.f : occluder_volume);
         
         if (update_culling(dt))
@@ -146,13 +147,6 @@ void CSoundRender_Emitter::update(float dt)
             {
                 // switch to: PLAY
                 m_current_state = stPlaying;
-                /*
-                                u32 ptr						= calc_cursor(	fTimeStarted,
-                                                                            fTime,
-                                                                            get_length_sec(),
-                                                                            source()->m_wformat);
-                                set_cursor					(ptr);
-                */
                 SoundRender->i_start(this);
             }
         }
@@ -273,6 +267,25 @@ void CSoundRender_Emitter::update(float dt)
     }
 }
 
+// the occlusion a source starts with -- before update_culling smooths it on
+void CSoundRender_Emitter::occ_start()
+{
+    if (b2D || owner_data->g_type == SOUND_TYPE_WORLD_AMBIENT)
+    {
+        occluder_volume = 1.f;
+        occluder_hf = 1.f;
+        prop_w = 0.f;
+    }
+    else if (snd_occ_mode == 0)
+    {
+        occluder_volume = SoundRender->get_occlusion(p_source.position, .2f, occluder);
+        occluder_hf = 1.f;
+        prop_w = 0.f;
+    }
+    else
+        occ_update(-1.f); // all four paths now, no smoothing
+}
+
 IC void volume_lerp(float& c, float t, float s, float dt)
 {
     float diff = t - c;
@@ -284,7 +297,7 @@ IC void volume_lerp(float& c, float t, float s, float dt)
         mot = diff_a;
     c += (diff / diff_a) * mot;
 }
-#include "..\COMMON_AI\ai_sounds.h"
+#include "../COMMON_AI/ai_sounds.h"
 BOOL CSoundRender_Emitter::update_culling(float dt)
 {
     if (b2D)
@@ -310,8 +323,21 @@ BOOL CSoundRender_Emitter::update_culling(float dt)
         fade_volume += dt * 10.f * fade_scale;
 
         // Update occlusion
-        float occ = (owner_data->g_type == SOUND_TYPE_WORLD_AMBIENT) ? 1.0f : SoundRender->get_occlusion(p_source.position, .2f, occluder);
-        volume_lerp(occluder_volume, occ, 1.f, dt);
+        if (owner_data->g_type == SOUND_TYPE_WORLD_AMBIENT)
+        {
+            volume_lerp(occluder_volume, 1.f, 1.f, dt);
+            occluder_hf = 1.f;
+            prop_w = 0.f;
+        }
+        else if (snd_occ_mode == 0)
+        {
+            const float occ = SoundRender->get_occlusion(p_source.position, .2f, occluder);
+            volume_lerp(occluder_volume, occ, 1.f, dt);
+            occluder_hf = 1.f;
+            prop_w = 0.f;
+        }
+        else
+            occ_update(dt);
         clamp(occluder_volume, 0.f, 1.f);
     }
     clamp(fade_volume, 0.f, 1.f);

@@ -1,6 +1,6 @@
 #include "stdafx.h"
 
-#include "FS_internal.h"
+#include "fs_internal.h"
 #include "stream_reader.h"
 #include "trivial_encryptor.h"
 
@@ -132,13 +132,6 @@ IReader* CLocatorAPI::archive::read_db(const char* fname, const struct file& des
         return nullptr;
     }
 
-#ifdef DEBUG
-    string512 temp;
-    sprintf_s(temp, "%s:%s", *path, fname);
-
-    register_file_mapping(ptr, sz, temp);
-#endif // DEBUG
-
     size_t ptr_offs = desc.ptr - start;
     if (desc.size_real == desc.size_compressed)
         return xr_new<CPackReader>(ptr, ptr + ptr_offs, desc.size_real);
@@ -150,10 +143,6 @@ IReader* CLocatorAPI::archive::read_db(const char* fname, const struct file& des
     auto* R = xr_new<CTempReader>(dest, desc.size_real, 0);
     UnmapViewOfFile(ptr);
 
-#ifdef DEBUG
-    unregister_file_mapping(ptr, sz);
-#endif // DEBUG
-
     return R;
 }
 
@@ -162,7 +151,7 @@ CStreamReader* CLocatorAPI::archive::stream_db(const char* fname, const struct f
     R_ASSERT(desc.size_compressed == desc.size_real, make_string("cannot use stream reading for compressed data %s, do not compress data to be streamed", fname).c_str());
 
     CMapStreamReader* R = xr_new<CMapStreamReader>();
-    R->construct(hSrcMap, desc.ptr, desc.size_compressed, size, BIG_FILE_READER_WINDOW_SIZE);
+    R->construct(hSrcMap, desc.ptr, desc.size_compressed, size, FS_StreamWindowSize());
     return R;
 }
 

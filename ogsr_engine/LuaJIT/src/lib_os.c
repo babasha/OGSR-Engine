@@ -124,7 +124,16 @@ LJLIB_CF(os_exit)
 
 LJLIB_CF(os_clock)
 {
+#if defined(__SWITCH__)
+  /* Switch (11-10): newlib's clock() is not a usable timer here, and ogse_signals' sigprof (per-module
+  ** time of the actor's on_update) falls back to os.clock when FFI has no kernel32. The 19.2 MHz system
+  ** counter instead: wall time of the calling thread, monotonic, sub-microsecond. */
+  uint64_t t;
+  __asm__ volatile("mrs %0, cntpct_el0" : "=r"(t));
+  setnumV(L->top++, (lua_Number)t * (1.0 / 19200000.0));
+#else
   setnumV(L->top++, ((lua_Number)clock())*(1.0/(lua_Number)CLOCKS_PER_SEC));
+#endif
   return 1;
 }
 

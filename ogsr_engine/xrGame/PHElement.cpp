@@ -8,11 +8,8 @@
 #include "PhysicsShellHolder.h"
 #include "game_object_space.h"
 #include "../Include/xrRender/Kinematics.h"
-#include "..\Include/xrRender/KinematicsAnimated.h"
+#include "../Include/xrRender/KinematicsAnimated.h"
 #include "ode/src/util.h"
-#ifdef DEBUG
-#include "PHDebug.h"
-#endif
 
 ///////////////////////////////////////////////////////////////
 #pragma warning(disable : 4995)
@@ -25,6 +22,34 @@
 #include "PHShell.h"
 #include "PHElement.h"
 #include "PHElementInline.h"
+
+// ⚠⚠⚠Switch (01-10, v85 profiler): after a save load the 'ph_skeleton_object' ragdolls (physics\dead_body\skelet_*) reached
+// the body with mass=10 and an all-NaN inertia tensor. One step later their angular velocity, rotation and position were
+// NaN; NaN geoms then overlapped everything, merged into ONE island of ~246 bodies / ~1300 joints (14 ms a step = the
+// "4 fps after loading"), threw nearby props into the air and pushed the player's capsule through the ground.
+// Every mass handed to ODE goes through here: a non-finite mass/tensor is named once and replaced by a sphere.
+static void ph_body_set_mass_checked(CPHElement* e, dBodyID body, dMass& m, const char* site)
+{
+    bool ok = _valid(m.mass) && m.mass > 0.f;
+    for (int i = 0; ok && i < 12; ++i)
+        ok = _valid(m.I[i]);
+    ok = ok && _valid(m.c[0]) && _valid(m.c[1]) && _valid(m.c[2]);
+    if (!ok)
+    {
+        static u32 s_n = 0;
+        if (s_n++ < 24)
+        {
+            CPhysicsShellHolder* h = e ? e->PhysicsRefObject() : nullptr;
+            Msg("!! [PHElement] non-finite mass at %s: obj '%s' visual '%s' mass=%f I=(%f %f %f) c=(%f %f %f) -- replaced by a sphere", site,
+                h ? h->cName().c_str() : "?", h ? h->cNameVisual().c_str() : "?", m.mass, m.I[0], m.I[5], m.I[10], m.c[0], m.c[1], m.c[2]);
+        }
+        const float mass = (_valid(m.mass) && m.mass > 0.f) ? m.mass : 1.f;
+        float r = std::cbrt(3.f * mass / (4.f * PI * 1000.f)); // water density
+        clamp(r, 0.05f, 0.5f);
+        dMassSetSphereTotal(&m, mass, r);
+    }
+    dBodySetMass(body, &m);
+}
 extern CPHWorld* ph_world;
 
 /////////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -109,7 +134,7 @@ void CPHElement::build()
     else
     {
         VERIFY2(m_mass.mass > 0.f, "Element has bad mass");
-        dBodySetMass(m_body, &m_mass);
+        ph_body_set_mass_checked(this, m_body, m_mass, __FUNCTION__);
     }
 
     VERIFY_BOUNDARIES2(m_mass_center, phBoundaries, PhysicsRefObject(), "m_mass_center")
@@ -160,7 +185,7 @@ void CPHElement::destroy()
 
 void CPHElement::calculate_it_data(const Fvector& mc, float mas)
 {
-    float density = mas / m_volume;
+    float density = (m_volume > 1e-9f && _valid(m_volume)) ? mas / m_volume : 1000.f; // zero-volume element: mas/0 = inf -> NaN tensor
     calculate_it_data_use_density(mc, density);
 }
 
@@ -413,16 +438,56 @@ void CPHElement::PhDataUpdate(dReal step)
         ///////////////skip for disabled elements////////////////////////////////////////////////////////////
         // b_enabled_onstep=!!dBodyIsEnabled(m_body);
         // VERIFY_BOUNDARIES2(cast_fv(dBodyGetPosition(m_body)),phBoundaries,PhysicsRefObject(),"PhDataUpdate begin, body position");
-#ifdef DEBUG
-    if (ph_dbg_draw_mask.test(phDbgDrawMassCenters))
-    {
-        DBG_DrawPoint(cast_fv(dBodyGetPosition(m_body)), 0.03f, D3DCOLOR_XRGB(255, 0, 0));
-    }
-#endif
 
     m_flags.set(flEnabledOnStep, !!dBodyIsEnabled(m_body));
     if (!m_flags.test(flEnabledOnStep) /*!b_enabled_onstep*/)
         return;
+
+    // ⚠⚠⚠Switch (01-10): in EVERY run that loads a save, three Kordon wrecks (esc_m_car_0000, esc_vehicle_zaz_in_novice_lager,
+    // vehicle_tr13) die with hp=-nan within seconds, explode next to the novice camp and throw the player through the ground
+    // (collision damage "travelling 19 m/s", actor sinks 11 m). Never on PC (300 logs). The DEBUG-only check below would
+    // have named the body; in release a non-finite velocity just spreads through the island and into the damage code.
+    // Name the first ones and stop the spread: zero the motion (or disable the body if its position is gone too).
+    {
+        const dReal* p  = dBodyGetPosition(m_body);
+        const dReal* lv = dBodyGetLinearVel(m_body);
+        const dReal* av = dBodyGetAngularVel(m_body);
+        const bool badVel = !dV_valid(lv) || !dV_valid(av);
+        const bool badPos = !dV_valid(p) || !dM_valid(dBodyGetRotation(m_body));
+        if (badVel || badPos)
+        {
+            static u32 s_nan = 0;
+            if (s_nan++ < 32)
+            {
+                CPhysicsShellHolder* ph = PhysicsRefObject();
+                Msg("!! [PHElement] non-finite body #%u frame %u t=%u: obj '%s' sect '%s' visual '%s' | pos=(%f,%f,%f) lvel=(%f,%f,%f) avel=(%f,%f,%f) mass=%f | %s",
+                    s_nan, Device.dwFrame, Device.dwTimeGlobal, ph ? ph->Name() : "?", ph ? ph->cNameSect().c_str() : "?", ph ? ph->cNameVisual().c_str() : "?",
+                    p[0], p[1], p[2], lv[0], lv[1], lv[2], av[0], av[1], av[2], m_mass.mass, badPos ? "POSITION lost -> body disabled" : "velocities zeroed");
+            }
+            // v84 log: lvel = exactly one step of gravity, avel = NaN on a contact-free body => the inverse inertia is
+            // garbage (a degenerate inertia tensor inverts to inf, 0*inf = NaN), and it comes back every step. Give the
+            // body a sane sphere inertia of the same mass, once.
+            if (!badPos && dV_valid(lv) && !dV_valid(av))
+            {
+                dMass bm;
+                dBodyGetMass(m_body, &bm);
+                static u32 s_inr = 0;
+                if (s_inr++ < 16)
+                    Msg("!! [PHElement]   inertia of that body: mass=%f I=(%f %f %f / %f %f %f) -- reset to a sphere", bm.mass, bm.I[0], bm.I[5], bm.I[10], bm.I[1], bm.I[2],
+                        bm.I[6]);
+                dMass sm;
+                dMassSetSphereTotal(&sm, (_valid(bm.mass) && bm.mass > 0.f) ? bm.mass : 1.f, 0.25f);
+                dBodySetMass(m_body, &sm);
+            }
+            dBodySetLinearVel(m_body, 0, 0, 0);
+            dBodySetAngularVel(m_body, 0, 0, 0);
+            dBodySetForce(m_body, 0, 0, 0);
+            dBodySetTorque(m_body, 0, 0, 0);
+            if (badPos)
+                dBodyDisable(m_body);
+            return;
+        }
+    }
 
     //////////////////////////////////base pointers/////////////////////////////////////////////////
     const dReal* linear_velocity = dBodyGetLinearVel(m_body);
@@ -432,24 +497,6 @@ void CPHElement::PhDataUpdate(dReal step)
     ///////////////scale velocity///////////////////////////////////////////////////////////////////////////////////////
     /////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
     VERIFY(dV_valid(linear_velocity));
-#ifdef DEBUG
-    if (!dV_valid(angular_velocity))
-    {
-        Msg("angular vel %f,%f,%f", angular_velocity[0], angular_velocity[1], angular_velocity[2]);
-        Msg("linear vel %f,%f,%f", linear_velocity[0], linear_velocity[1], linear_velocity[2]);
-        Msg("position  %f,%f,%f", dBodyGetPosition(m_body)[0], dBodyGetPosition(m_body)[1], dBodyGetPosition(m_body)[2]);
-        Msg("quaternion  %f,%f,%f,%f", dBodyGetQuaternion(m_body)[0], dBodyGetQuaternion(m_body)[1], dBodyGetQuaternion(m_body)[2], dBodyGetQuaternion(m_body)[3]);
-        Msg("matrix");
-        Msg("x  %f,%f,%f", dBodyGetRotation(m_body)[0], dBodyGetRotation(m_body)[4], dBodyGetRotation(m_body)[8]);
-        Msg("y  %f,%f,%f", dBodyGetRotation(m_body)[1], dBodyGetRotation(m_body)[5], dBodyGetRotation(m_body)[9]);
-        Msg("z  %f,%f,%f", dBodyGetRotation(m_body)[2], dBodyGetRotation(m_body)[6], dBodyGetRotation(m_body)[10]);
-        CPhysicsShellHolder* ph = PhysicsRefObject();
-        Msg("name visual %s", *ph->cNameVisual());
-        Msg("name obj %s", ph->Name());
-        Msg("name section %s", *ph->cNameSect());
-        VERIFY2(0, "bad angular velocity");
-    }
-#endif
     VERIFY(!fis_zero(m_l_scale));
     VERIFY(!fis_zero(m_w_scale));
     dBodySetLinearVel(m_body, linear_velocity[0] / m_l_scale, linear_velocity[1] / m_l_scale, linear_velocity[2] / m_l_scale);
@@ -524,14 +571,6 @@ void CPHElement::PhDataUpdate(dReal step)
     VERIFY(dBodyStateValide(m_body));
     VERIFY2(dV_valid(dBodyGetPosition(m_body)), "invalid body position");
     VERIFY2(dV_valid(dBodyGetQuaternion(m_body)), "invalid body rotation");
-    /*
-        if(!valid_pos(cast_fv(dBodyGetPosition(m_body)),phBoundaries)) //hack
-        {															   //hack
-            Fvector	pos;											   //hack
-            m_body_interpolation.GetPosition(pos,0);				   //hack
-            dBodySetPosition(m_body,pos.x,pos.y,pos.z);				   //hack
-        }															   //hack
-    */
     VERIFY_BOUNDARIES2(cast_fv(dBodyGetPosition(m_body)), phBoundaries, PhysicsRefObject(), "PhDataUpdate end, body position");
     UpdateInterpolation();
 }
@@ -643,20 +682,6 @@ void CPHElement::applyImpulseTrace(const Fvector& pos, const Fvector& dir, float
     {
         body_pos.set(0.f, 0.f, 0.f);
     }
-#ifdef DEBUG
-    if (ph_dbg_draw_mask.test(phHitApplicationPoints))
-    {
-        DBG_OpenCashedDraw();
-        Fvector dbg_position;
-        dbg_position.set(body_pos);
-        dMULTIPLY0_331(cast_fp(dbg_position), dBodyGetRotation(m_body), cast_fp(body_pos));
-        dbg_position.add(cast_fv(dBodyGetPosition(m_body)));
-        DBG_DrawPoint(dbg_position, 0.01f, D3DCOLOR_XRGB(255, 255, 255));
-        DBG_DrawLine(cast_fv(dBodyGetPosition(m_body)), dbg_position, D3DCOLOR_XRGB(255, 255, 255));
-        DBG_DrawLine(dbg_position, Fvector().add(dbg_position, Fvector().mul(dir, 0.4f)), D3DCOLOR_XRGB(255, 0, 255));
-        DBG_ClosedCashedDraw(10000);
-    }
-#endif
     applyImpulseVsMC(body_pos, dir, val);
     if (m_fratures_holder)
     {
@@ -796,13 +821,6 @@ void CPHElement::StataticRootBonesCallBack(CBoneInstance* B)
     VERIFY2(_valid(B->mTransform), "Bones callback returns bad matrix");
     // else
     //{
-
-    //	InterpolateGlobalTransform(&m_shell->mXFORM);
-    //	mXFORM.identity();
-    //	B->mTransform.set(mXFORM);
-    // parent.set(B->mTransform);
-    // parent.invert();
-    // m_shell->mXFORM.mulB(parent);
 
     //}
 }
@@ -953,13 +971,6 @@ void CPHElement::BonesCallBack(CBoneInstance* B)
     // else
     //{
 
-    //	InterpolateGlobalTransform(&m_shell->mXFORM);
-    //	mXFORM.identity();
-    //	B->mTransform.set(mXFORM);
-    // parent.set(B->mTransform);
-    // parent.invert();
-    // m_shell->mXFORM.mulB(parent);
-
     //}
 }
 
@@ -989,7 +1000,7 @@ void CPHElement::setInertia(const dMass& M)
     m_mass = M;
     if (!isActive() || m_flags.test(flFixed))
         return;
-    dBodySetMass(m_body, &M);
+    ph_body_set_mass_checked(this, m_body, m_mass, __FUNCTION__);
 }
 
 void CPHElement::addInertia(const dMass& M)
@@ -997,7 +1008,7 @@ void CPHElement::addInertia(const dMass& M)
     dMassAdd(&m_mass, &M);
     if (!isActive())
         return;
-    dBodySetMass(m_body, &m_mass);
+    ph_body_set_mass_checked(this, m_body, m_mass, __FUNCTION__);
 }
 void CPHElement::get_LinearVel(Fvector& velocity)
 {
@@ -1024,10 +1035,6 @@ void CPHElement::set_LinearVel(const Fvector& velocity)
         return;
     VERIFY2(_valid(velocity), "not valid arqument velocity");
     Fvector vel = velocity;
-#ifdef DEBUG
-    if (velocity.magnitude() > m_l_limit)
-        Msg(" CPHElement::set_LinearVel set velocity magnitude is too large %f", velocity.magnitude());
-#endif
     put_in_range(vel, m_l_limit);
     dBodySetLinearVel(m_body, vel.x, vel.y, vel.z);
     // dVectorSet(m_safe_velocity,dBodyGetLinearVel(m_body));
@@ -1040,10 +1047,6 @@ void CPHElement::set_AngularVel(const Fvector& velocity)
         return;
 
     Fvector vel = velocity;
-#ifdef DEBUG
-    if (velocity.magnitude() > m_w_limit)
-        Msg("CPHElement::set_AngularVel set velocity magnitude is too large %f", velocity.magnitude());
-#endif
     put_in_range(vel, m_w_limit);
     dBodySetAngularVel(m_body, vel.x, vel.y, vel.z);
 }
@@ -1210,7 +1213,17 @@ void CPHElement::calculate_it_data_use_density(const Fvector& mc, float density)
     GEOM_I i_geom = m_geoms.begin(), e = m_geoms.end();
     for (; i_geom != e; ++i_geom)
         (*i_geom)->add_self_mass(m_mass, mc, density);
-    VERIFY2(dMass_valide(&m_mass), "non valide mass obtained!");
+    if (!dMass_valide(&m_mass) || !(m_mass.mass > 0.f))
+    {
+        static u32 s_n = 0;
+        if (s_n++ < 16)
+        {
+            CPhysicsShellHolder* h = PhysicsRefObject();
+            Msg("! [PHElement] degenerate mass from %u geoms of '%s' (mass %f, density %f) -- sphere of mass 1", (u32)m_geoms.size(),
+                h ? h->cNameVisual().c_str() : "?", m_mass.mass, density);
+        }
+        dMassSetSphereTotal(&m_mass, 1.f, 0.25f);
+    }
 }
 
 float CPHElement::getRadius() { return CPHGeometryOwner::getRadius(); }
@@ -1314,7 +1327,7 @@ void CPHElement::ReAdjustMassPositions(const Fmatrix& shift_pivot, float density
         setDensity(density);
     }
 
-    dBodySetMass(m_body, &m_mass);
+    ph_body_set_mass_checked(this, m_body, m_mass, __FUNCTION__);
     // m_inverse_local_transform.identity();
     // m_inverse_local_transform.c.set(m_mass_center);
     // m_inverse_local_transform.invert();
@@ -1327,7 +1340,7 @@ void CPHElement::ResetMass(float density)
     tmp.set(m_mass_center);
 
     setDensity(density);
-    dBodySetMass(m_body, &m_mass);
+    ph_body_set_mass_checked(this, m_body, m_mass, __FUNCTION__);
 
     shift_mc.sub(m_mass_center, tmp);
     tmp.set(*(Fvector*)dBodyGetPosition(m_body));
@@ -1445,7 +1458,7 @@ void CPHElement::ReleaseFixed()
     m_flags.set(flFixed, FALSE);
     if (!isActive())
         return;
-    dBodySetMass(m_body, &m_mass);
+    ph_body_set_mass_checked(this, m_body, m_mass, __FUNCTION__);
     dBodySetGravityMode(m_body, 1);
 }
 void CPHElement::applyGravityAccel(const Fvector& accel)
@@ -1484,12 +1497,3 @@ void CPHElement::CutVelocity(float l_limit, float a_limit)
     }
 }
 void CPHElement::ClearDestroyInfo() { xr_delete(m_fratures_holder); }
-// bool CPHElement::CheckBreakConsistent()
-//{
-//	if(!m_fratures_holder) return true;
-//	m_fratures_holder->m_fractures
-//	m_fratures_holder->Fracture()
-// }) return true;
-//	m_fratures_holder->m_fractures
-//	m_fratures_holder->Fracture()
-// }

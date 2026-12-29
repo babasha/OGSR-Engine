@@ -6,10 +6,10 @@
 //	Description : Hit memory manager
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "hit_memory_manager.h"
 #include "memory_space_impl.h"
-#include "custommonster.h"
+#include "CustomMonster.h"
 #include "ai_object_location.h"
 #include "level_graph.h"
 #include "script_callback_ex.h"
@@ -21,12 +21,7 @@
 
 #include "client_spawn_manager.h"
 #include "memory_manager.h"
-#include "..\xr_3da\IGame_Persistent.h"
-
-#ifndef MASTER_GOLD
-#include "clsid_game.h"
-#include "ai_debug.h"
-#endif // MASTER_GOLD
+#include "../xr_3da/IGame_Persistent.h"
 
 struct CHitObjectPredicate
 {
@@ -49,10 +44,6 @@ struct CHitObjectPredicate
 CHitMemoryManager::~CHitMemoryManager()
 {
     clear_delayed_objects();
-
-#ifdef USE_SELECTED_HIT
-    xr_delete(m_selected_hit);
-#endif
 }
 
 const CHitObject* CHitMemoryManager::hit(const CEntityAlive* object) const
@@ -77,19 +68,11 @@ void CHitMemoryManager::reinit()
 
 void CHitMemoryManager::reload(LPCSTR section)
 {
-#ifdef USE_SELECTED_HIT
-    xr_delete(m_selected_hit);
-#endif
     m_max_hit_count = READ_IF_EXISTS(pSettings, r_s32, section, "DynamicHitCount", 1);
 }
 
 void CHitMemoryManager::add(float amount, const Fvector& vLocalDir, const CObject* who, s16 element)
 {
-#ifndef MASTER_GOLD
-    if (who && (who->CLS_ID == CLSID_OBJECT_ACTOR) && psAI_Flags.test(aiIgnoreActor))
-        return;
-#endif // MASTER_GOLD
-
     VERIFY(m_hits);
     if (!object().g_Alive())
         return;
@@ -116,12 +99,7 @@ void CHitMemoryManager::add(float amount, const Fvector& vLocalDir, const CObjec
 
         hit_object.fill(entity_alive, m_object, !m_stalker ? squad_mask_type(-1) : m_stalker->agent_manager().member().mask(m_stalker));
 
-#ifdef USE_FIRST_GAME_TIME
-        hit_object.m_first_game_time = Level().GetGameTime();
-#endif
-#ifdef USE_LEVEL_TIME // USE_FIRST_LEVEL_TIME
         hit_object.m_first_level_time = Device.dwTimeGlobal;
-#endif
         hit_object.m_amount = amount;
 
         if (m_max_hit_count <= m_hits->size())
@@ -141,11 +119,6 @@ void CHitMemoryManager::add(float amount, const Fvector& vLocalDir, const CObjec
 
 void CHitMemoryManager::add(const CHitObject& _hit_object)
 {
-#ifndef MASTER_GOLD
-    if (_hit_object.m_object && (_hit_object.m_object->CLS_ID == CLSID_OBJECT_ACTOR) && psAI_Flags.test(aiIgnoreActor))
-        return;
-#endif // MASTER_GOLD
-
     VERIFY(m_hits);
     if (!object().g_Alive())
         return;
@@ -159,9 +132,7 @@ void CHitMemoryManager::add(const CHitObject& _hit_object)
     HITS::iterator J = std::find(m_hits->begin(), m_hits->end(), object_id(entity_alive));
     if (m_hits->end() == J)
     {
-#ifdef USE_LEVEL_TIME // USE_FIRST_LEVEL_TIME
         hit_object.m_first_level_time = Device.dwTimeGlobal;
-#endif
         if (m_max_hit_count <= m_hits->size())
         {
             HITS::iterator I = std::min_element(m_hits->begin(), m_hits->end(), SLevelTimePredicate<CEntityAlive>());
@@ -191,21 +162,6 @@ void CHitMemoryManager::update()
     VERIFY(m_hits);
     m_hits->erase(std::remove_if(m_hits->begin(), m_hits->end(), CRemoveOfflinePredicate()), m_hits->end());
 
-#ifdef USE_SELECTED_HIT
-    xr_delete(m_selected_hit);
-    u32 level_time = 0;
-    HITS::const_iterator I = m_hits->begin();
-    HITS::const_iterator E = m_hits->end();
-    for (; I != E; ++I)
-    {
-        if ((*I).m_level_time > level_time)
-        {
-            xr_delete(m_selected_hit);
-            m_selected_hit = xr_new<CHitObject>(*I);
-            level_time = (*I).m_level_time;
-        }
-    }
-#endif
     STOP_PROFILE
 }
 
@@ -224,19 +180,6 @@ void CHitMemoryManager::remove_links(CObject* object)
     HITS::iterator I = std::find_if(m_hits->begin(), m_hits->end(), CHitObjectPredicate(object));
     if (I != m_hits->end())
         m_hits->erase(I);
-
-#ifdef USE_SELECTED_HIT
-    if (!m_selected_hit)
-        return;
-
-    if (!m_selected_hit->m_object)
-        return;
-
-    if (m_selected_hit->m_object->ID() != object->ID())
-        return;
-
-    xr_delete(m_selected_hit);
-#endif
 }
 
 void CHitMemoryManager::save(NET_Packet& packet) const
@@ -255,28 +198,11 @@ void CHitMemoryManager::save(NET_Packet& packet) const
         // object params
         packet.w_u32((*I).m_object_params.m_level_vertex_id);
         packet.w_vec3((*I).m_object_params.m_position);
-#ifdef USE_ORIENTATION
-        packet.w_float((*I).m_object_params.m_orientation.yaw);
-        packet.w_float((*I).m_object_params.m_orientation.pitch);
-        packet.w_float((*I).m_object_params.m_orientation.roll);
-#endif // USE_ORIENTATION
        // self params
         packet.w_u32((*I).m_self_params.m_level_vertex_id);
         packet.w_vec3((*I).m_self_params.m_position);
-#ifdef USE_ORIENTATION
-        packet.w_float((*I).m_self_params.m_orientation.yaw);
-        packet.w_float((*I).m_self_params.m_orientation.pitch);
-        packet.w_float((*I).m_self_params.m_orientation.roll);
-#endif // USE_ORIENTATION
-#ifdef USE_LEVEL_TIME
         packet.w_u32((Device.dwTimeGlobal >= (*I).m_level_time) ? (Device.dwTimeGlobal - (*I).m_level_time) : 0);
-#endif // USE_LAST_LEVEL_TIME
-#ifdef USE_LEVEL_TIME
         packet.w_u32((Device.dwTimeGlobal >= (*I).m_level_time) ? (Device.dwTimeGlobal - (*I).m_last_level_time) : 0);
-#endif // USE_LAST_LEVEL_TIME
-#ifdef USE_FIRST_LEVEL_TIME
-        packet.w_u32((Device.dwTimeGlobal >= (*I).m_level_time) ? (Device.dwTimeGlobal - (*I).m_first_level_time) : 0);
-#endif // USE_FIRST_LEVEL_TIME
         packet.w_vec3((*I).m_direction);
         packet.w_u16((*I).m_bone_index);
         packet.w_float((*I).m_amount);
@@ -301,35 +227,16 @@ void CHitMemoryManager::load(IReader& packet)
         // object params
         object.m_object_params.m_level_vertex_id = packet.r_u32();
         packet.r_fvector3(object.m_object_params.m_position);
-#ifdef USE_ORIENTATION
-        packet.r_float(object.m_object_params.m_orientation.yaw);
-        packet.r_float(object.m_object_params.m_orientation.pitch);
-        packet.r_float(object.m_object_params.m_orientation.roll);
-#endif
         // self params
         object.m_self_params.m_level_vertex_id = packet.r_u32();
         packet.r_fvector3(object.m_self_params.m_position);
-#ifdef USE_ORIENTATION
-        packet.r_float(object.m_self_params.m_orientation.yaw);
-        packet.r_float(object.m_self_params.m_orientation.pitch);
-        packet.r_float(object.m_self_params.m_orientation.roll);
-#endif
-#ifdef USE_LEVEL_TIME
         VERIFY(Device.dwTimeGlobal >= object.m_level_time);
         object.m_level_time = packet.r_u32();
         object.m_level_time = Device.dwTimeGlobal >= object.m_level_time ? Device.dwTimeGlobal - object.m_level_time : 0;
         object.m_first_level_time = Device.dwTimeGlobal;
-#endif // USE_LEVEL_TIME
-#ifdef USE_LAST_LEVEL_TIME
         VERIFY(Device.dwTimeGlobal >= object.m_last_level_time);
         object.m_last_level_time = packet.r_u32();
         object.m_last_level_time = Device.dwTimeGlobal >= object.m_last_level_time ? Device.dwTimeGlobal - object.m_last_level_time : 0;
-#endif // USE_LAST_LEVEL_TIME
-#ifdef USE_FIRST_LEVEL_TIME
-        VERIFY(Device.dwTimeGlobal >= (*I).m_first_level_time);
-        object.m_first_level_time = packet.r_u32();
-        object.m_first_level_time = Device.dwTimeGlobal >= object.m_first_level_time ? Device.dwTimeGlobal - (*I).m_first_level_time : 0;
-#endif // USE_FIRST_LEVEL_TIME
         packet.r_fvector3(object.m_direction);
         object.m_bone_index = packet.r_u16();
         object.m_amount = packet.r_float();
@@ -345,15 +252,6 @@ void CHitMemoryManager::load(IReader& packet)
         const CClientSpawnManager::CSpawnCallback* spawn_callback = Level().client_spawn_manager().callback(delayed_object.m_object_id, m_object->ID());
         if (!spawn_callback || !spawn_callback->m_object_callback)
             Level().client_spawn_manager().add(delayed_object.m_object_id, m_object->ID(), callback);
-#ifdef DEBUG
-        else
-        {
-            if (spawn_callback && spawn_callback->m_object_callback)
-            {
-                VERIFY(spawn_callback->m_object_callback == callback);
-            }
-        }
-#endif // DEBUG
     }
 }
 
@@ -391,4 +289,11 @@ void CHitMemoryManager::on_requested_spawn(CObject* object)
         m_delayed_objects.erase(I);
         return;
     }
+}
+
+// Out of line: the lambda needs the complete object type, which the inline header does not have.
+const CHitMemoryManager::HITS& CHitMemoryManager::objects() const
+{
+    m_hits->erase(std::remove_if(m_hits->begin(), m_hits->end(), [](const auto& obj) { return obj.m_object->getDestroy(); }), m_hits->end());
+    return *m_hits;
 }

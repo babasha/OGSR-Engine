@@ -7,6 +7,10 @@
 
 #include "actor_defs.h"
 
+#include <condition_variable>
+#include <mutex>
+#include <thread>
+
 class player_hud;
 class CHudItem;
 class CMotionDef;
@@ -307,6 +311,11 @@ public:
 
     const shared_str& section_name() const { return m_sect_name; }
     attachable_hud_item* create_hud_item(const shared_str& sect);
+    // Without loading: nullptr until somebody created it. Any thread.
+    attachable_hud_item* find_hud_item(const shared_str& sect);
+    // An NPC's weapon: load its first-person model on a background thread, so
+    // that motion_length (which times the NPC's weapon states) never has to.
+    void prefetch_hud_item(const shared_str& sect);
 
     void attach_item(CHudItem* item);
     bool allow_activation(CHudItem* item);
@@ -401,6 +410,25 @@ private:
     xr_vector<u16> m_ancors;
     attachable_hud_item* m_attached_items[2]{};
     xr_vector<attachable_hud_item*> m_pool;
+
+    // ⭐The NPC weapon prefetcher. 📏07-10-2026 Switch v211: the fight-start
+    // stall (249 ms frame_move) was CWeaponMagazined::PlayAnimShow of NPCs ->
+    // AnimationExist -> motion_length -> create_hud_item: the FIRST-PERSON model
+    // (hands + gun, ~4 MB .ogf, 25-40 meshes) read and built on the main thread,
+    // ~130 ms per weapon type, only to learn how long "show" lasts.
+    // ⚠m_pool is shared with this thread: touch it under m_pool_mx only. The
+    // worker reads the hands model (m_model) while it loads: load() swaps the
+    // hands under m_hands_mx.
+    attachable_hud_item* load_hud_item(const shared_str& sect);
+    void prefetch_loop();
+    std::mutex m_pool_mx;
+    std::mutex m_hands_mx;
+    std::mutex m_bg_mx;
+    std::condition_variable m_bg_cv;
+    std::thread m_bg;
+    xr_deque<shared_str> m_bg_queue;
+    xr_vector<shared_str> m_bg_asked; // queued or loaded once: never queue again
+    bool m_bg_stop{};
 };
 
 extern player_hud* g_player_hud;

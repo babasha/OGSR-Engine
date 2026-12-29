@@ -1,16 +1,30 @@
-#include "stdafx.h"
-#include "..\Include/xrRender/KinematicsAnimated.h"
+#include "StdAfx.h"
+#include "../Include/xrRender/KinematicsAnimated.h"
 #include "step_manager_defs.h"
 #include "step_manager.h"
 #include "entity_alive.h"
-#include "level.h"
-#include "gamepersistent.h"
+#include "Level.h"
+#include "GamePersistent.h"
 #include "material_manager.h"
 
 #include "IKLimbsController.h"
-#include "actor.h"
+#include "Actor.h"
+#include "ai/stalker/ai_stalker.h"
 #include "game_object_space.h"
 #include "script_game_object.h"
+
+// ⭐Footsteps as the PLAYER hears them -- only that: the volume the AI hears by
+// stays the step's own power, so who hears whom does not change.
+// NPC steps louder and carrying further. m_stalker.ltx walks a stalker at 0.2
+// of full volume (crouched 0.1, running 1.0), so one walking up on the player
+// was silent from 15-30 m -- 📏05-10 20:14 Бодя came from 30 m to 16 m unheard
+// -- while the stalkers hear the player run from 20-35 m. (The gain is capped
+// at 1 by OpenAL, hence the range: that is what makes them heard from afar.)
+// The player's own steps quieter in his headphones: right under the camera they
+// were the loudest thing in the game.
+float g_snd_npc_step_volume = 3.f;
+float g_snd_npc_step_range = 1.6f;
+float g_snd_actor_step_volume = .5f;
 
 CStepManager::CStepManager() {}
 
@@ -155,7 +169,10 @@ void CStepManager::update()
 
                 Fvector sound_pos = m_object->Position();
                 sound_pos.y += 0.5;
-                GET_RANDOM(mtl_pair->StepSounds).play_no_feedback(m_object, 0, 0, &sound_pos, &m_step_info.params.step[i].power);
+                const bool stalker = !actor && smart_cast<CAI_Stalker*>(m_object);
+                const float audible = actor ? g_snd_actor_step_volume : stalker ? g_snd_npc_step_volume : 1.f;
+                const float audible_range = stalker ? g_snd_npc_step_range : 1.f;
+                GET_RANDOM(mtl_pair->StepSounds).play_no_feedback(m_object, 0, 0, &sound_pos, &m_step_info.params.step[i].power, nullptr, nullptr, audible, audible_range);
 
                 if (actor)
                     actor->callback(GameObject::eOnActorFootStep)(actor->lua_game_object(), m_step_info.params.step[i].power);

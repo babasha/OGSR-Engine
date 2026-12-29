@@ -30,6 +30,7 @@ protected:
     bool m_actuality;
     float m_last_radius;
     std::function<bool(const CCoverPoint*)> m_callback;
+    bool m_fake_call{}; // the value of one point checked, not a choice: the overlay leaves it out
 
 public:
     IC CCoverEvaluatorBase(CRestrictedObject* object);

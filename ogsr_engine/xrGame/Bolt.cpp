@@ -1,11 +1,11 @@
-#include "stdafx.h"
-#include "bolt.h"
+#include "StdAfx.h"
+#include "Bolt.h"
 #include "ParticlesObject.h"
 #include "PhysicsShell.h"
 #include "xr_level_controller.h"
 
 #include "game_object_space.h"
-#include "actor.h"
+#include "Actor.h"
 #include "script_callback_ex.h"
 #include "script_game_object.h"
 #include "../COMMON_AI/ai_sounds.h"
@@ -73,7 +73,16 @@ void CBolt::Throw()
 {
     CMissile* l_pBolt = smart_cast<CMissile*>(m_fake_missile);
     if (!l_pBolt)
+    {
+        // ⭐The silent end of a throw. Everything upstream succeeded -- the
+        // animation played, the state machine walked to eThrow -- but the
+        // object to throw was never delivered, so this returns and the player
+        // sees an animation and nothing leaving their hand. It said nothing at
+        // all until 01-08; the whole hunt for "the bolt does not appear"
+        // started with there being no line to find.
+        Msg("! [bolt] Throw with no fake missile: nothing will be thrown (id=%u, state=%u)", ID(), GetState());
         return;
+    }
     l_pBolt->set_destroy_time(u32(m_dwDestroyTimeMax / phTimefactor));
     inherited::Throw();
     spawn_fake_missile();

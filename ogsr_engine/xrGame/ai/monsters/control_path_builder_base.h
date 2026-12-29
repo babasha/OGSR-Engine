@@ -114,8 +114,6 @@ public:
 
     // -------------------------------------------------------------------
 
-    void pre_update();
-
     // -------------------------------------------------------------------
     IC void set_try_min_time(bool new_val) { m_try_min_time = new_val; }
     IC void set_use_dest_orient(bool new_val) { m_use_dest_orient = new_val; }
@@ -146,7 +144,6 @@ public:
     IC void set_generic_parameters();
 
     bool is_target_actual() const { return m_target_actual; }
-    Fvector get_target_found() { return m_target_found.position(); }
     u32 get_target_found_node() const { return m_target_found.node(); }
     Fvector get_target_set() { return m_target_set.position(); }
 
@@ -158,7 +155,6 @@ private:
     // functional
     void update_path_builder_state();
     void update_target_point();
-    void check_failure();
 
     bool target_point_need_update();
     void find_target_point_set();

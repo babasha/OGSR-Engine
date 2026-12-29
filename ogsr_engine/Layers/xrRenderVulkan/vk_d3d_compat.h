@@ -102,36 +102,6 @@ inline u32 VK_GetFVFVertexSize(u32 fvf)
 }
 
 // ============================================================================
-// Vulkan Format Conversion
-// ============================================================================
-
-// Convert D3D declaration type to Vulkan format
-inline VkFormat VK_DeclTypeToVkFormat(BYTE type)
-{
-    switch (type)
-    {
-    case D3DDECLTYPE_FLOAT1:    return VK_FORMAT_R32_SFLOAT;
-    case D3DDECLTYPE_FLOAT2:    return VK_FORMAT_R32G32_SFLOAT;
-    case D3DDECLTYPE_FLOAT3:    return VK_FORMAT_R32G32B32_SFLOAT;
-    case D3DDECLTYPE_FLOAT4:    return VK_FORMAT_R32G32B32A32_SFLOAT;
-    case D3DDECLTYPE_D3DCOLOR:  return VK_FORMAT_B8G8R8A8_UNORM;
-    case D3DDECLTYPE_UBYTE4:    return VK_FORMAT_R8G8B8A8_UINT;
-    case D3DDECLTYPE_SHORT2:    return VK_FORMAT_R16G16_SINT;
-    case D3DDECLTYPE_SHORT4:    return VK_FORMAT_R16G16B16A16_SINT;
-    case D3DDECLTYPE_UBYTE4N:   return VK_FORMAT_R8G8B8A8_UNORM;
-    case D3DDECLTYPE_SHORT2N:   return VK_FORMAT_R16G16_SNORM;
-    case D3DDECLTYPE_SHORT4N:   return VK_FORMAT_R16G16B16A16_SNORM;
-    case D3DDECLTYPE_USHORT2N:  return VK_FORMAT_R16G16_UNORM;
-    case D3DDECLTYPE_USHORT4N:  return VK_FORMAT_R16G16B16A16_UNORM;
-    case D3DDECLTYPE_UDEC3:     return VK_FORMAT_A2B10G10R10_UINT_PACK32;
-    case D3DDECLTYPE_DEC3N:     return VK_FORMAT_A2B10G10R10_SNORM_PACK32;
-    case D3DDECLTYPE_FLOAT16_2: return VK_FORMAT_R16G16_SFLOAT;
-    case D3DDECLTYPE_FLOAT16_4: return VK_FORMAT_R16G16B16A16_SFLOAT;
-    default:                    return VK_FORMAT_UNDEFINED;
-    }
-}
-
-// ============================================================================
 // Vertex Declarator (svector-based container)
 // ============================================================================
 typedef svector<D3DVERTEXELEMENT9, MAXD3DDECLLENGTH + 1> VertexDeclarator;

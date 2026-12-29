@@ -6,7 +6,7 @@
 //	Description : Script float matrix script export
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "script_fmatrix.h"
 
 using namespace luabind;
@@ -15,6 +15,7 @@ void get_matrix_hpb(Fmatrix* self, float* h, float* p, float* b) { self->getHPB(
 void matrix_transform(Fmatrix* self, Fvector* v) { self->transform(*v); }
 
 
+template <>
 void CScriptFmatrix::script_register(lua_State* L)
 {
     module(

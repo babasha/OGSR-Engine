@@ -2,9 +2,9 @@
 // ParticlesPlayer.cpp
 // интерфейс для проигрывания партиклов на объекте
 ///////////////////////////////////////////////////////////////
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "ParticlesPlayer.h"
-#include "..\xr_3da\xr_object.h"
+#include "../xr_3da/xr_object.h"
 #include "../Include/xrRender/Kinematics.h"
 //-------------------------------------------------------------------------------------
 static void generate_orthonormal_basis(const Fvector& dir, Fmatrix& result)

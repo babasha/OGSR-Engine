@@ -25,12 +25,15 @@
 #pragma once
 #include "stdafx.h"
 
+struct ImDrawData;
+
 namespace VK { namespace ImGuiVK {
 
 // Build + record the profiler overlay into the current swapchain image. Safe to
 // call every frame; no-ops if r_profiler < 2 or init fails. `dt` = real frame
 // seconds (Device.fTimeDeltaReal).
-void DrawOverlay(VkCommandBuffer cmd, VkImageView swapchainView, VkExtent2D extent, float dt);
+void ShotResult(const char* path);
+void DrawOverlay(VkCommandBuffer cmd, u32 imageIndex, VkExtent2D extent, float dt, bool capturing);
 
 // A2.4 (editor): append one line to the editor Log window (shown over the viewport in
 // -vk_editor mode). `isError` tints it red. The host (SDK) mirrors its own log here via
@@ -60,6 +63,15 @@ void SetGizmo(int op, int mode, const float* snap, const Fmatrix& xform);
 int GizmoResult(Fmatrix& out_xform, Fmatrix& out_delta); // 1 = the manipulation changed it
 bool GizmoIsUsing();     // a drag is in progress
 bool GizmoWantsMouse();  // hovering a handle or dragging — suppress picking behind it
+
+// ---- the embedded GAME editor (xrGame embedded_editor, Shift+F10) ----------------
+// The engine's ImGui_Backend_NewFrame / ImGui_Backend_RenderDrawData hooks (vk_engine_stubs.cpp) land here.
+// GameNewFrame : main thread, before the frame's logic -- makes the game context current and starts its frame.
+// GameSubmit   : render thread, End_Render, after ImGui::Render -- remembers the draw data.
+// DrawGame     : CRender::End, next to DrawOverlay -- records it over the finished frame.
+void GameNewFrame();
+void GameSubmit(ImDrawData* dd);
+void DrawGame(VkCommandBuffer cmd, u32 imageIndex, VkExtent2D extent);
 
 void Shutdown();
 

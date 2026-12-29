@@ -1,6 +1,6 @@
 #include "stdafx.h"
 
-#include "net_server.h"
+#include "NET_Server.h"
 
 ENGINE_API ClientID BroadcastCID(0xffffffff);
 
@@ -63,9 +63,6 @@ IClient* IPureServer::ID_to_client(ClientID ID, bool ScanAll) //пока не р
 }
 
 IPureServer::IPureServer(CTimer* timer)
-#ifdef PROFILE_CRITICAL_SECTIONS
-    : csPlayers(MUTEX_PROFILE_ID(IPureServer::csPlayers))
-#endif // PROFILE_CRITICAL_SECTIONS
 {
     device_timer = timer;
     SV_Client = NULL;

@@ -53,6 +53,7 @@ IC void CCoverEvaluatorBase::initialize(const Fvector& start_position, bool fake
     m_start_position = start_position;
     m_selected = 0;
     m_best_value = 1000.f;
+    m_fake_call = fake_call;
     if (!fake_call)
         m_last_update = Device.dwTimeGlobal;
 }

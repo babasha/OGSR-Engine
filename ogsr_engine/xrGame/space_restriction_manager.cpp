@@ -6,12 +6,13 @@
 //	Description : Space restriction manager
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "space_restriction.h"
 #include "restriction_space.h"
 #include "space_restriction_manager.h"
 #include "space_restriction_bridge.h"
 #include "object_broker.h"
+#include "../xrCore/load_prof.h"   // restr.* in [2nd prof] / [frame prof]
 
 const u32 time_to_delete = 300000;
 
@@ -48,14 +49,17 @@ void show_restriction(const CRestrictionPtr& restriction)
 
 void CSpaceRestrictionManager::clear()
 {
+    ++m_epoch;
     m_clients->clear();
     delete_data(m_space_restrictions);
+    m_restrict_memo.clear();
 
     CSpaceRestrictionHolder::clear();
 }
 
 void CSpaceRestrictionManager::remove_border(ALife::_OBJECT_ID id)
 {
+    ++m_epoch;
     CRestrictionPtr client_restriction = restriction(id);
     if (client_restriction)
         client_restriction->remove_border();
@@ -100,6 +104,7 @@ shared_str CSpaceRestrictionManager::base_out_restrictions(ALife::_OBJECT_ID id)
 
 IC void CSpaceRestrictionManager::collect_garbage()
 {
+    LoadProf::Scope _lp("restr.gc");
     std::erase_if(m_space_restrictions, [](auto& pair) {
         if (pair.second->released() && (Device.dwTimeGlobal >= pair.second->m_last_time_dec + time_to_delete))
         {
@@ -112,20 +117,66 @@ IC void CSpaceRestrictionManager::collect_garbage()
 
 void CSpaceRestrictionManager::restrict(ALife::_OBJECT_ID id, shared_str out_restrictors, shared_str in_restrictors)
 {
-    shared_str merged_out_restrictions = out_restrictors;
-    shared_str merged_in_restrictions = in_restrictors;
-    shared_str _default_out_restrictions = default_out_restrictions();
-    shared_str _default_in_restrictions = default_in_restrictions();
+    LoadProf::Scope _lp("restr.restrict");
+    ++m_epoch;
+    const shared_str def_out = default_out_restrictions();
+    const shared_str def_in = default_in_restrictions();
 
-    difference_restrictions(_default_out_restrictions, merged_in_restrictions);
-    difference_restrictions(_default_in_restrictions, merged_out_restrictions);
+    // 📏08-10-2026 Switch: 1.4 ms per call, twice for every NPC coming online (net_Spawn, then the gulag's
+    // set_restrictions) -- quadratic _GetItem string work over the level's default restrictors, the same for every clone.
+    const RestrictMemo* memo = nullptr;
+    for (const RestrictMemo& m : m_restrict_memo)
+        if (m.out == out_restrictors && m.in == in_restrictors && m.def_out == def_out && m.def_in == def_in)
+        {
+            memo = &m;
+            break;
+        }
+    if (!memo)
+    {
+        shared_str merged_out_restrictions = out_restrictors;
+        shared_str merged_in_restrictions = in_restrictors;
+        shared_str _default_out_restrictions = def_out;
+        shared_str _default_in_restrictions = def_in;
 
-    join_restrictions(merged_out_restrictions, _default_out_restrictions);
-    join_restrictions(merged_in_restrictions, _default_in_restrictions);
+        difference_restrictions(_default_out_restrictions, merged_in_restrictions);
+        difference_restrictions(_default_in_restrictions, merged_out_restrictions);
+
+        join_restrictions(merged_out_restrictions, _default_out_restrictions);
+        join_restrictions(merged_in_restrictions, _default_in_restrictions);
+
+        // what restriction(out, in) does with them before its lookup
+        RestrictMemo m{out_restrictors, in_restrictors, def_out, def_in};
+        if (xr_strlen(merged_out_restrictions) || xr_strlen(merged_in_restrictions))
+        {
+            m.out_norm = normalize_string(merged_out_restrictions);
+            m.in_norm = normalize_string(merged_in_restrictions);
+            string4096 temp;
+            strconcat(sizeof(temp), temp, *m.out_norm, "\x01", *m.in_norm);
+            m.key = temp;
+        }
+        if (m_restrict_memo.size() >= 256)   // stale defaults pile up as anomalies come and go
+            m_restrict_memo.clear();
+        m_restrict_memo.push_back(std::move(m));
+        memo = &m_restrict_memo.back();
+    }
+
+    CRestrictionPtr result;
+    if (memo->key.size())
+    {
+        SPACE_RESTRICTIONS::const_iterator S = m_space_restrictions.find(memo->key);
+        if (S != m_space_restrictions.end())
+            result = (*S).second;
+        else
+        {
+            CSpaceRestriction* client_restriction = xr_new<CSpaceRestriction>(this, memo->out_norm, memo->in_norm);
+            m_space_restrictions.insert(std::make_pair(memo->key, client_restriction));
+            result = client_restriction;
+        }
+    }
 
     CLIENT_RESTRICTIONS::iterator I = m_clients->find(id);
     VERIFY2((m_clients->end() == I) || !(*I).second.m_restriction || !(*I).second.m_restriction->applied(), "Restriction cannot be changed since its border is still applied!");
-    (*m_clients)[id].m_restriction = restriction(merged_out_restrictions, merged_in_restrictions);
+    (*m_clients)[id].m_restriction = result;
     (*m_clients)[id].m_base_out_restrictions = out_restrictors;
     (*m_clients)[id].m_base_in_restrictions = in_restrictors;
 
@@ -134,6 +185,7 @@ void CSpaceRestrictionManager::restrict(ALife::_OBJECT_ID id, shared_str out_res
 
 void CSpaceRestrictionManager::unrestrict(ALife::_OBJECT_ID id)
 {
+    ++m_epoch;
     CLIENT_RESTRICTIONS::iterator I = m_clients->find(id);
     VERIFY(I != m_clients->end());
     m_clients->erase(I);
@@ -227,6 +279,8 @@ IC void CSpaceRestrictionManager::difference_restrictions(shared_str& restrictio
 
 void CSpaceRestrictionManager::add_restrictions(ALife::_OBJECT_ID id, shared_str add_out_restrictions, shared_str add_in_restrictions)
 {
+    LoadProf::Scope _lp("restr.add");
+    ++m_epoch;
     CRestrictionPtr _client_restriction = restriction(id);
     if (!_client_restriction)
     {
@@ -249,6 +303,8 @@ void CSpaceRestrictionManager::add_restrictions(ALife::_OBJECT_ID id, shared_str
 
 void CSpaceRestrictionManager::remove_restrictions(ALife::_OBJECT_ID id, shared_str remove_out_restrictions, shared_str remove_in_restrictions)
 {
+    LoadProf::Scope _lp("restr.remove");
+    ++m_epoch;
     CRestrictionPtr _client_restriction = restriction(id);
     if (!_client_restriction)
         return;
@@ -294,6 +350,7 @@ void CSpaceRestrictionManager::change_restrictions(ALife::_OBJECT_ID id, shared_
 
 void CSpaceRestrictionManager::on_default_restrictions_changed()
 {
+    ++m_epoch;
     CLIENT_RESTRICTIONS::const_iterator I = m_clients->begin();
     CLIENT_RESTRICTIONS::const_iterator E = m_clients->end();
     for (; I != E; ++I)

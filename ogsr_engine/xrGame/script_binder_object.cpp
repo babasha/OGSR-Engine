@@ -6,7 +6,7 @@
 //	Description : Script object binder
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "script_binder_object.h"
 #include "script_game_object.h"
 
@@ -14,10 +14,6 @@ CScriptBinderObject::CScriptBinderObject(CScriptGameObject* object) { m_object =
 
 CScriptBinderObject::~CScriptBinderObject()
 {
-#ifdef DEBUG
-    if (m_object)
-        Msg("Destroying binded object %s", m_object->Name());
-#endif
 }
 
 void CScriptBinderObject::reinit() {}

@@ -99,6 +99,15 @@ public:
     virtual void save(NET_Packet& output_packet);
     virtual void load(IReader& input_packet);
 
+    // ⭐GE_PROP_TRANSFORM: the server moved or turned this object.
+    //
+    // Placed on the shell holder rather than on CPhysicObject because a
+    // campfire is a hanging lamp and a crate is a physic object, and the
+    // operator who drags one expects the other to move too. Everything with a
+    // physics shell can be repositioned by the same two steps, so the handler
+    // belongs where the shell does.
+    virtual void OnEvent(NET_Packet& P, u16 type);
+
     virtual void Load(LPCSTR section);
 
     void init();

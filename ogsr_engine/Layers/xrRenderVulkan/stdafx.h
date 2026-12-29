@@ -27,15 +27,25 @@
 // dxgiformat.h — DXGI_FORMAT enum. Kept as the Windows SDK header because DDS
 // files with a DX10 header literally store these numbers, and the NGX/DLSS SDK
 // headers pull the same definition in; this is a header-only enum, no DLL or
-// import library behind it.
-#include <dxgiformat.h>
+// import library behind it. Off Windows, a verbatim copy of the same header.
+#ifdef _WIN32
+#  include <dxgiformat.h>
+#else
+#  include "../xrRender/dxgiformat_portable.h"
+#endif
 
 // Vulkan API + VMA — pulled into the PCH so vk_core.h (copied from monolith,
 // it assumes stdafx provides them) and downstream files just `#include "vk_core.h"`.
-#ifndef VK_USE_PLATFORM_WIN32_KHR
+#if defined(__SWITCH__) && !defined(VK_USE_PLATFORM_VI_NN)
+#  define VK_USE_PLATFORM_VI_NN  // vkCreateViSurfaceNN: the Horizon surface (NWindow), see VK_CreatePlatformSurface
+#endif
+#if defined(_WIN32) && !defined(VK_USE_PLATFORM_WIN32_KHR)
 #  define VK_USE_PLATFORM_WIN32_KHR  // also set in vulkan_renderer.props
 #endif
 #include <vulkan/vulkan.h>
+// vkCmdBindDescriptorSets -> wrapper that fills the zero offsets of the dynamic-UBO sets
+// (Lighting UBO, grass generator params): cbuf in every stage on pre-Turing NVK.
+#include "vk_dyn_sets.h"
 
 #define VMA_STATIC_VULKAN_FUNCTIONS  0
 #define VMA_DYNAMIC_VULKAN_FUNCTIONS 1

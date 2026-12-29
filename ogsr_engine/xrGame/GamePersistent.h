@@ -1,6 +1,6 @@
 #pragma once
 
-#include "..\xr_3da\IGame_Persistent.h"
+#include "../xr_3da/IGame_Persistent.h"
 class CMainMenu;
 class CUICursor;
 class CParticlesObject;
@@ -34,11 +34,6 @@ class CGamePersistent : public IGame_Persistent, public IEventReceiver
     void start_game_intro();
     void update_game_intro();
 
-#ifdef DEBUG
-    u32 m_frame_counter;
-    u32 m_last_stats_frame;
-#endif
-
     void WeathersUpdate();
 
 public:
@@ -51,6 +46,7 @@ public:
     virtual ~CGamePersistent();
 
     void PreStart(LPCSTR op) override;
+    void CreateLoadingScreen() override;
     virtual void Start(LPCSTR op);
     virtual void Disconnect();
 

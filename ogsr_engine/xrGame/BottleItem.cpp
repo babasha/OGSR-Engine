@@ -3,10 +3,10 @@
 // BottleItem - бутылка с напитком, которую можно разбить
 ///////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "BottleItem.h"
-#include "xrmessages.h"
-#include "../xr_3da/NET_Server_Trash/net_utils.h"
+#include "xrMessages.h"
+#include "../xr_3da/NET_Server_Trash/NET_utils.h"
 #include "entity_alive.h"
 #include "EntityCondition.h"
 

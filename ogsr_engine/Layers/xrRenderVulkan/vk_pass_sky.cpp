@@ -6,6 +6,8 @@
 // form must keep this notice and credit the author in-game (credits or splash).
 
 #include "stdafx.h"
+#include "vk_env_snapshot.h"
+#include "vk_render_view.h"
 #include "vk_descriptors.h"     // VK::DescriptorWriter
 #include "vk_pass_sky.h"
 #include "vk_color_space.h"   // ColorSpace::LinearizeRGB — sky/clouds/sun tints are authored sRGB
@@ -19,7 +21,7 @@
 #include "vk_buffer.h"                     // CVulkanBuffer — the params UBO
 #include "vk_gfx_pipeline.h"               // VK::GfxPipelineBuilder
 
-#include "../../xr_3da/device.h"           // Device.vCameraPosition
+#include "../../xr_3da/device.h"           // RV().vCameraPosition
 #include "../../xr_3da/IGame_Persistent.h" // g_pGamePersistent
 #include "../../xr_3da/Environment.h"      // CEnvironment / CEnvDescriptor
 
@@ -34,6 +36,8 @@ extern int   ps_r_sky_proc;           // r_sky_proc — procedural Rayleigh+Mie 
 extern float ps_r_sky_intensity;      // r_sky_intensity — model units -> game exposure
 extern float ps_r_sky_turbidity;      // r_sky_turbidity — aerosol multiplier (Mie)
 extern float ps_r_sky_mie_g;          // r_sky_mie_g — Mie anisotropy (sun aureole tightness)
+extern float ps_r_fog_dist;           // r_fog_dist -- distance-fog range scale (0 = off)
+extern float ps_r_sky_fog_horizon;     // r_sky_fog_horizon -- sky fades to the fog colour below this elevation (0 = off)
 // Volumetric clouds (r_clouds_vol) — see the block comment in vk_console_min.cpp.
 extern int   ps_r_clouds_vol;
 extern float ps_r_clouds_coverage;
@@ -148,8 +152,11 @@ namespace {
         float cirrusAmount, cirrusAltitude, cirrusScale, _cirrusPad;
         float atmo2Enable, atmo2Intensity, atmo2Turbidity, atmo2MieG;
         float cloudTimeSec, _timePad0, _timePad1, _timePad2;
+        // 10-10: the distance fog's colour (linear, as the world gets it in L.fog_color) and the horizon band: the sky
+        // fades to it below the band, so the fully fogged far edge of the world meets a sky of its own colour
+        float fogColor[3], fogHorizon;
     };
-    static_assert(sizeof(SkyUBO) == 144 + 16 * 10, "SkyUBO mismatch with sky_ubo.glsl");
+    static_assert(sizeof(SkyUBO) == 144 + 16 * 11, "SkyUBO mismatch with sky_ubo.glsl");
 
     // Resolve sky_texture_name → "$game_textures$\<name>.dds".
     bool ResolveCubePath(const char* name, string_path& out)
@@ -285,7 +292,7 @@ namespace {
         *outName0 = nullptr;
         *outName1 = nullptr;
         if (!g_pGamePersistent) return;
-        auto& env = g_pGamePersistent->Environment();
+        auto& env = ES();
         if (env.Current[0] && env.Current[0]->sky_texture_name.size() > 0)
             *outName0 = env.Current[0]->sky_texture_name.c_str();
         if (env.Current[1] && env.Current[1]->sky_texture_name.size() > 0)
@@ -299,7 +306,7 @@ namespace {
         *outName0 = nullptr;
         *outName1 = nullptr;
         if (!g_pGamePersistent) return;
-        auto& env = g_pGamePersistent->Environment();
+        auto& env = ES();
         if (env.Current[0] && env.Current[0]->clouds_texture_name.size() > 0)
             *outName0 = env.Current[0]->clouds_texture_name.c_str();
         if (env.Current[1] && env.Current[1]->clouds_texture_name.size() > 0)
@@ -371,7 +378,7 @@ bool AcquireAmbientCubes(VkImageView& v0, VkImageView& v1, VkSampler& sampler, f
     sampler = s_Sampler;
     weight  = 0.0f;
     if (g_pGamePersistent)
-        if (auto* mix = g_pGamePersistent->Environment().CurrentEnv)
+        if (auto* mix = ES().CurrentEnv)
             weight = mix->weight;
     return true;
 }
@@ -605,7 +612,7 @@ void Pass_Sky(FrameContext& ctx)
     if (ps_r_clouds_debug && s_DbgBuf.GetHandle() != VK_NULL_HANDLE) {
         if (s_DbgMapped) {
             static float s_dbgT = 0.f;
-            s_dbgT += (Device.fTimeDelta < 0.1f) ? Device.fTimeDelta : 0.1f;
+            s_dbgT += (RV().fTimeDelta < 0.1f) ? RV().fTimeDelta : 0.1f;
             if (s_dbgT > 1.5f) {
                 s_dbgT = 0.f;
                 const u32 sky = s_DbgMapped[0], cld = s_DbgMapped[1];
@@ -628,7 +635,7 @@ void Pass_Sky(FrameContext& ctx)
                              0, 0, nullptr, 1, &bb, 0, nullptr);
     }
 
-    VK::BeginOverlayRendering(cmd, ctx, VK_ATTACHMENT_STORE_OP_DONT_CARE);
+    VK::BeginOverlayRendering(cmd, ctx, VK_ATTACHMENT_STORE_OP_NONE);
 
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s_Pipeline);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
@@ -636,17 +643,17 @@ void Pass_Sky(FrameContext& ctx)
 
     // Camera basis → sky direction (position-invariant by construction).
     // tan(fov_y/2) maps clip-space [-1,1] into world-space ray spread.
-    // Device.fASPECT in X-Ray is height/width (CameraManager.cpp:335 ->
+    // RV().fASPECT in X-Ray is height/width (CameraManager.cpp:335 ->
     // CCameraManager::Update), so the horizontal half-tan is tan/fASPECT,
     // not tan*fASPECT. Getting this wrong was making horizontal FOV ~3×
     // narrower than the viewport, so any camera yaw shifted the cubemap
     // sample much faster than reality — visible as the sky "accelerating"
     // opposite to the camera.
-    const float halfFovRad = deg2rad(Device.fFOV) * 0.5f;
+    const float halfFovRad = deg2rad(RV().fFOV) * 0.5f;
     const float tanHalf    = tanf(halfFovRad);
     Fvector rightScaled, upScaled;
-    rightScaled.mul(Device.vCameraRight, tanHalf / Device.fASPECT);
-    upScaled   .mul(Device.vCameraTop,   tanHalf);
+    rightScaled.mul(RV().vCameraRight, tanHalf / RV().fASPECT);
+    upScaled   .mul(RV().vCameraTop,   tanHalf);
 
     SkyUBO push{};
     push.camRightTan[0] = rightScaled.x;
@@ -655,9 +662,9 @@ void Pass_Sky(FrameContext& ctx)
     push.camUpTan[0]    = upScaled.x;
     push.camUpTan[1]    = upScaled.y;
     push.camUpTan[2]    = upScaled.z;
-    push.camForward[0]  = Device.vCameraDirection.x;
-    push.camForward[1]  = Device.vCameraDirection.y;
-    push.camForward[2]  = Device.vCameraDirection.z;
+    push.camForward[0]  = RV().vCameraDirection.x;
+    push.camForward[1]  = RV().vCameraDirection.y;
+    push.camForward[2]  = RV().vCameraDirection.z;
 
     // Pull the per-frame env knobs (rotation / tint / weight). Default to
     // a neutral state when env isn't ready yet.
@@ -669,14 +676,14 @@ void Pass_Sky(FrameContext& ctx)
     // Sun disk defaults: pointing down, colour black (no disk) until env is up.
     push.sunDir[0] = 0.0f; push.sunDir[1] = -1.0f; push.sunDir[2] = 0.0f;
     push.sunColor[0] = push.sunColor[1] = push.sunColor[2] = 0.0f;
-    push.eyeAltitude = Device.vCameraPosition.y;
+    push.eyeAltitude = RV().vCameraPosition.y;
 
     // Cloud defaults: no clouds until env is up. Time = fTimeGlobal/10 (matches
     // R4 timers.z) scaled by r_clouds_speed; the shader multiplies by the
     // per-layer CLOUD_SPEED constants.
     push.cloudsColor[0] = push.cloudsColor[1] = push.cloudsColor[2] = 0.0f;
     push.cloudsWeight   = 0.0f;
-    push.cloudTime      = Device.fTimeGlobal * 0.1f * ps_r_clouds_speed;
+    push.cloudTime      = RV().fTimeGlobal * 0.1f * ps_r_clouds_speed;
     push.cloudEnable    = ps_r_clouds ? 1.0f : 0.0f;
     push.cloudIntensity = ps_r_clouds_intensity;
     // Procedural sky (r_sky_proc): radiance from the atmosphere model rather than the
@@ -723,7 +730,7 @@ void Pass_Sky(FrameContext& ctx)
     push.atmo2Intensity = push.atmoIntensity;
     push.atmo2Turbidity = push.atmoTurbidity;
     push.atmo2MieG      = push.atmoMieG;
-    push.cloudTimeSec   = Device.fTimeGlobal;
+    push.cloudTimeSec   = RV().fTimeGlobal;
     // Sun DISK direction/colour are LATCHED against sudden jumps: a thunderbolt
     // momentarily hijacks the env sun_dir/sun_color (the lightning flash is driven
     // as a directional light), which would teleport the disk. The real sun drifts
@@ -736,7 +743,7 @@ void Pass_Sky(FrameContext& ctx)
     static bool    s_sunInit = false;
     static int     s_sunReject = 0;   // consecutive frames the live sun disagreed with the latch
     if (g_pGamePersistent) {
-        if (auto* mix = g_pGamePersistent->Environment().CurrentEnv) {
+        if (auto* mix = ES().CurrentEnv) {
             push.skyRotation = mix->sky_rotation;
             push.skyColor[0] = mix->sky_color.x;
             push.skyColor[1] = mix->sky_color.y;
@@ -782,6 +789,15 @@ void Pass_Sky(FrameContext& ctx)
             ColorSpace::LinearizeRGB(push.skyColor);
             ColorSpace::LinearizeRGB(push.cloudsColor);
             ColorSpace::LinearizeRGB(push.sunColor);
+
+            // 10-10 the horizon in the fog colour (r_sky_fog_horizon, Switch preset): with r_fog_dist 1 the fog closes
+            // exactly at the far plane (Environment_misc: fog_distance <= far_plane_render - 10), so what the plane
+            // clips is already pure fog_color -- but against a sky of another colour those fogged hills and crowns
+            // were grey silhouettes, popping in and out as the planar clip swept them while the camera turned. Same
+            // value and the same decode as vk_env_light's L.fog_color. Off while the distance fog itself is off.
+            push.fogColor[0] = mix->fog_color.x; push.fogColor[1] = mix->fog_color.y; push.fogColor[2] = mix->fog_color.z;
+            ColorSpace::LinearizeRGB(push.fogColor);
+            push.fogHorizon = (ps_r_fog_dist > 0.f) ? ps_r_sky_fog_horizon : 0.f;
         }
     }
 
@@ -805,7 +821,7 @@ void Pass_Sky(FrameContext& ctx)
 
     if (ps_r_clouds_debug) {
         static float s_covT = 0.f;
-        s_covT += (Device.fTimeDelta < 0.1f) ? Device.fTimeDelta : 0.1f;
+        s_covT += (RV().fTimeDelta < 0.1f) ? RV().fTimeDelta : 0.1f;
         if (s_covT > 1.5f) {
             s_covT = 0.f;
             Msg("[VK Clouds] weather: clouds_color.w=%.3f -> effective coverage=%.3f (cvar %.2f, couple %d)",

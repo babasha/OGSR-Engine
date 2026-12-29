@@ -1,32 +1,30 @@
-#include "stdafx.h"
-#include "gamepersistent.h"
+#include "StdAfx.h"
+#include "GamePersistent.h"
 #include "../xr_3da/fmesh.h"
-#include "..\xr_3da\XR_IOConsole.h"
-#include "../xr_3da/gamemtllib.h"
+#include "../xr_3da/XR_IOConsole.h"
+#include "../xr_3da/GameMtlLib.h"
 #include "../Include/xrRender/Kinematics.h"
 
 #include "MainMenu.h"
 #include "UICursor.h"
 #include "game_base_space.h"
-#include "level.h"
+#include "Level.h"
 #include "ParticlesObject.h"
-#include "actor.h"
+#include "Actor.h"
 #include "game_base_space.h"
 #include "stalker_animation_data_storage.h"
 #include "stalker_velocity_holder.h"
 #include "ActorEffector.h"
-#include "actor.h"
+#include "Actor.h"
 #include "ui/UILoadingScreen.h"
 #include "../xr_3da/x_ray.h"
 #include "string_table.h"
 #include "HUDManager.h"
-#include "..\xr_3da\DiscordRPC.hpp"
-
-#ifndef MASTER_GOLD
-#include "custommonster.h"
-#endif // MASTER_GOLD
+#include "../xr_3da/DiscordRPC.hpp"
+#include "../xr_3da/IInputReceiver.h" // g_pad_touch: a tap passes "press any key"
 
 #include "ai_debug.h"
+#include "cl_console_watch.h"
 
 static void* ode_alloc(size_t size) { return xr_malloc(size); }
 static void* ode_realloc(void* ptr, size_t oldsize, size_t newsize) { return xr_realloc(ptr, newsize); }
@@ -70,10 +68,6 @@ CGamePersistent::CGamePersistent(void)
     m_pMainMenu = NULL;
     m_intro = NULL;
     m_intro_event.bind(this, &CGamePersistent::start_logo_intro);
-#ifdef DEBUG
-    m_frame_counter = 0;
-    m_last_stats_frame = u32(-2);
-#endif
     //
     dSetAllocHandler(ode_alloc);
     dSetReallocHandler(ode_realloc);
@@ -127,8 +121,12 @@ void CGamePersistent::RegisterModel(IRenderVisual* V)
             CBoneData& bd = K->LL_GetData(k);
             if (*(bd.game_mtl_name))
             {
-                bd.game_mtl_idx = GMLib.GetMaterialIdx(*bd.game_mtl_name);
-                R_ASSERT2(GMLib.GetMaterialByIdx(bd.game_mtl_idx)->Flags.is(SGameMtl::flDynamic), "Required dynamic game material");
+                // A mod's model may name a material this library has not: say so once per bone and go on.
+                const GameMtlIt mtl = GMLib.GetMaterialIt(bd.game_mtl_name);
+                const bool known = mtl != GMLib.LastMaterial() && (*mtl)->Flags.is(SGameMtl::flDynamic);
+                if (!known)
+                    Msg("! [RegisterModel] bone '%s': game material '%s' is unknown or not dynamic, default_object is used", K->LL_BoneName(k), *bd.game_mtl_name);
+                bd.game_mtl_idx = known ? u16(mtl - GMLib.FirstMaterial()) : def_idx;
             }
             else
             {
@@ -148,7 +146,7 @@ void CGamePersistent::OnAppStart()
     // load game materials
     GMLib.Load();
     init_game_globals();
-    __super::OnAppStart();
+    IGame_Persistent::OnAppStart();
     m_pUI_core = xr_new<ui_core>();
     m_pMainMenu = xr_new<CMainMenu>();
 }
@@ -161,22 +159,28 @@ void CGamePersistent::OnAppEnd()
     xr_delete(m_pMainMenu);
     xr_delete(m_pUI_core);
 
-    __super::OnAppEnd();
+    IGame_Persistent::OnAppEnd();
 
     clean_game_globals();
 
     GMLib.Unload();
 }
 
+void CGamePersistent::CreateLoadingScreen()
+{
+    if (!pApp->HasLoadingScreen())
+        pApp->SetLoadingScreen(xr_new<UILoadingScreen>());
+}
+
 void CGamePersistent::PreStart(LPCSTR op)
 {
-    pApp->SetLoadingScreen(xr_new<UILoadingScreen>());
+    CreateLoadingScreen();
     IGame_Persistent::PreStart(op);
 }
 
 void CGamePersistent::Start(LPCSTR op)
 {
-    __super::Start(op);
+    IGame_Persistent::Start(op);
     m_intro_event.bind(this, &CGamePersistent::start_game_intro);
 }
 
@@ -185,7 +189,7 @@ void CGamePersistent::Disconnect()
     // destroy ambient particles
     CParticlesObject::Destroy(ambient_particles);
 
-    __super::Disconnect();
+    IGame_Persistent::Disconnect();
     // stop all played emitters
     ::Sound->stop_emitters();
 
@@ -200,14 +204,14 @@ void CGamePersistent::Disconnect()
 
 void CGamePersistent::OnGameStart()
 {
-    __super::OnGameStart();
+    IGame_Persistent::OnGameStart();
 
     UpdateGameType();
 }
 
 void CGamePersistent::UpdateGameType()
 {
-    __super::UpdateGameType();
+    IGame_Persistent::UpdateGameType();
     m_game_params.m_e_game_type = GAME_SINGLE;
 
     ASSERT_FMT_DBG(!xr_strcmp(m_game_params.m_game_type, "single"), "!!failed to parse the name of the save, rename it and try to load again.");
@@ -215,7 +219,7 @@ void CGamePersistent::UpdateGameType()
 
 void CGamePersistent::OnGameEnd()
 {
-    __super::OnGameEnd();
+    IGame_Persistent::OnGameEnd();
 
     xr_delete(g_stalker_animation_data_storage);
     xr_delete(g_stalker_velocity_holder);
@@ -265,35 +269,12 @@ void CGamePersistent::WeathersUpdate()
                         pos.y += 10.f;
                         snd.play_at_pos(0, pos);
 
-#ifdef DEBUG
-                        if (!snd._handle() && strstr(Core.Params, "-nosound"))
-                            continue;
-#endif // DEBUG
-
                         VERIFY(snd._handle());
                         u32 _length_ms = iFloor(snd.get_length_sec() * 1000.0f);
                         ambient_sound_next_time[idx] = Device.dwTimeGlobal + _length_ms + ch.get_rnd_sound_time();
                         //					Msg("- Playing ambient sound channel [%s] file[%s]",ch.m_load_section.c_str(),snd._handle()->file_name());
                     }
                 }
-                /*
-                            if (Device.dwTimeGlobal > ambient_sound_next_time)
-                            {
-                                ref_sound* snd			= env_amb->get_rnd_sound();
-                                ambient_sound_next_time	= Device.dwTimeGlobal + env_amb->get_rnd_sound_time();
-                                if (snd)
-                                {
-                                    Fvector	pos;
-                                    float	angle		= ::Random.randF(PI_MUL_2);
-                                    pos.x				= _cos(angle);
-                                    pos.y				= 0;
-                                    pos.z				= _sin(angle);
-                                    pos.normalize		().mul(env_amb->get_rnd_sound_dist()).add(Device.vCameraPosition);
-                                    pos.y				+= 10.f;
-                                    snd->play_at_pos	(0,pos);
-                                }
-                            }
-                */
                 // start effect
                 if (!bIndoor && !ambient_particles && Device.dwTimeGlobal > ambient_effect_next_time)
                 {
@@ -472,13 +453,13 @@ void CGamePersistent::WeathersUpdate()
     }
 }
 
-#include "UI/UIGameTutorial.h"
+#include "ui/UIGameTutorial.h"
 
 void CGamePersistent::start_logo_intro()
 {
     if (!strstr(Core.Params, "-intro"))
     {
-        m_intro_event = 0;
+        m_intro_event.clear();
         // PHASE B (editor-on-Vulkan): -vk_editor boots straight into the no-menu
         // editor viewport (a VK render sink drives the frame) — don't raise the menu.
         if (strstr(Core.Params, "-vk_editor")) { Console->Hide(); return; }
@@ -503,7 +484,7 @@ void CGamePersistent::update_logo_intro()
 {
     if (m_intro && (false == m_intro->IsActive()))
     {
-        m_intro_event = 0;
+        m_intro_event.clear();
         xr_delete(m_intro);
         Console->Execute("main_menu on");
     }
@@ -526,11 +507,11 @@ void CGamePersistent::start_game_intro()
 void CGamePersistent::update_game_intro()
 {
     if (!m_intro)
-        m_intro_event = 0;
+        m_intro_event.clear();
     else if (!m_intro->IsActive())
     {
         xr_delete(m_intro);
-        m_intro_event = 0;
+        m_intro_event.clear();
     }
 }
 
@@ -541,6 +522,15 @@ extern bool RESET_SECTORS_HACK;
 
 void CGamePersistent::OnFrame()
 {
+    // ⚠The command channel ticks HERE and not in CLevel::OnFrame, where it
+    // started. There is no CLevel in the main menu, so a channel that lived
+    // there could only ever be used once a game was already running -- which
+    // made the one thing a script most needs to do, START a game, the one
+    // thing it could not do. Found 29-07-2026 trying to load a save from a
+    // harness: the client sat in the menu and the harness waited for a channel
+    // that was never going to open.
+    ClientConsoleWatch::Tick();
+
     if (g_tutorial2)
     {
         g_tutorial2->Destroy();
@@ -552,15 +542,32 @@ void CGamePersistent::OnFrame()
         xr_delete(g_tutorial);
     }
 
-#ifdef DEBUG
-    ++m_frame_counter;
-#endif
     if (!m_intro_event.empty() && !load_screen_renderer.b_registered)
         m_intro_event();
 
+    // A touch screen has no keys: on the "press any key" screen a tap goes on like a key would (Android, 14-10: the
+    // player was stuck there; the Switch's panel too). On the finger's lift, so it does not reach the game as well.
+    static bool s_autopause_touch = false;
+    if (GameAutopaused)
+    {
+        const bool down = g_pad_touch.frame && Device.dwFrame - g_pad_touch.frame <= 1 && g_pad_touch.count > 0;
+        if (s_autopause_touch && !down)
+            OnKeyboardPress(0);
+        s_autopause_touch = down;
+    }
+    else
+        s_autopause_touch = false;
+
     if (Device.dwPrecacheFrame == 0 && load_screen_renderer.b_registered && !GameAutopaused)
     {
-        if (psActorFlags.test(AF_KEYPRESS_ON_START))
+        // Thin network client: skip the "press any key" autopause gate. It
+        // holds Device.Pause over a live connected world (game timer frozen,
+        // puppets static) behind the loading screen's fullscreen backdrop --
+        // the 23-07 "static screen" in every unattended client run. A network
+        // session enters the world immediately, like any MP game; fused SP
+        // keeps the stock behavior.
+        extern ENGINE_API bool g_net_client_st;
+        if (psActorFlags.test(AF_KEYPRESS_ON_START) && !g_net_client_st)
         {
             Device.Pause(TRUE, TRUE, TRUE, "AUTOPAUSE_START");
             pApp->LoadForceFinish();
@@ -620,31 +627,6 @@ void CGamePersistent::OnFrame()
 
     if (Device.Paused())
     {
-#ifndef MASTER_GOLD
-        if (Level().CurrentViewEntity())
-        {
-            if (!g_actor || (g_actor->ID() != Level().CurrentViewEntity()->ID()))
-            {
-                CCustomMonster* custom_monster = smart_cast<CCustomMonster*>(Level().CurrentViewEntity());
-                if (custom_monster) // can be spectator in multiplayer
-                    custom_monster->UpdateCamera();
-            }
-            else
-            {
-                CCameraBase* C = NULL;
-                if (g_actor)
-                {
-                    if (!Actor()->Holder())
-                        C = Actor()->cam_Active();
-                    else
-                        C = Actor()->Holder()->Camera();
-
-                    Actor()->Cameras().UpdateFromCamera(C);
-                    Actor()->Cameras().ApplyDevice();
-                }
-            }
-        }
-#else // MASTER_GOLD
         if (g_actor)
         {
             CCameraBase* C = NULL;
@@ -656,9 +638,8 @@ void CGamePersistent::OnFrame()
             Actor()->Cameras().UpdateFromCamera(C);
             Actor()->Cameras().ApplyDevice();
         }
-#endif // MASTER_GOLD
     }
-    __super::OnFrame();
+    IGame_Persistent::OnFrame();
 
     if (!Device.Paused())
         Engine.Sheduler.Update();
@@ -689,15 +670,13 @@ void CGamePersistent::OnFrame()
             uTime2Change = 0xffffffff; // Block changer until Event received
         }
     }
-
-#ifdef DEBUG
-    if ((m_last_stats_frame + 1) < m_frame_counter)
-        profiler().clear();
-#endif
 }
 
 #include "game_sv_single.h"
 #include "xrServer.h"
+#ifdef __SWITCH__
+extern "C" void xr_nx_io_dump(const char* tag); // cmake/nx_compat/nx_libc_shims.c: [nx io] SD read accounting
+#endif
 
 void CGamePersistent::OnEvent(EVENT E, u64 P1, u64 P2)
 {
@@ -708,7 +687,12 @@ void CGamePersistent::OnEvent(EVENT E, u64 P1, u64 P2)
 
         LPSTR saved_name = (LPSTR)(P1);
 
+        pApp->LoadScreenEarly();
+
+        CTimer t;
+        t.Start();
         Level().remove_objects();
+        Msg("* [load] quick load: level objects removed in %u ms", t.GetElapsed_ms());
         game_sv_Single* game = smart_cast<game_sv_Single*>(Level().Server->game);
         R_ASSERT(game);
         game->restart_simulator(saved_name);
@@ -728,10 +712,6 @@ void CGamePersistent::OnEvent(EVENT E, u64 P1, u64 P2)
 
 void CGamePersistent::Statistics(CGameFont* F)
 {
-#ifdef DEBUG
-    m_last_stats_frame = m_frame_counter;
-    profiler().show_stats(F, !!psAI_Flags.test(aiStats));
-#endif
 }
 
 float CGamePersistent::MtlTransparent(u32 mtl_idx) { return GMLib.GetMaterialByIdx((u16)mtl_idx)->fVisTransparencyFactor; }
@@ -783,6 +763,9 @@ void CGamePersistent::LoadTitle(const char* str)
         static bool       s_started = false;
         if (s_started)
             Msg("[load phase] '%s' = %u ms", s_prevTitle.c_str(), s_phaseTimer.GetElapsed_ms());
+#ifdef __SWITCH__
+            xr_nx_io_dump(s_prevTitle.c_str()); // the SD reads of the phase that just ended
+#endif
         s_prevTitle = (str && str[0]) ? str : "(render)";
         s_started   = true;
         s_phaseTimer.Start();

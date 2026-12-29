@@ -5,14 +5,14 @@
 #include "Utils/FastDelegate.hpp"
 
 // Our headers
-#include "engine.h"
+#include "Engine.h"
 #include "defines.h"
 #include "device.h"
-#include "fs.h"
+#include "FS.h"
 
-#include "../xrcdb/xrxrc.h"
+#include "../xrCDB/xrXRC.h"
 
-#include "../xrSound/sound.h"
+#include "../xrSound/Sound.h"
 
 extern ENGINE_API CInifile* pGameIni;
 

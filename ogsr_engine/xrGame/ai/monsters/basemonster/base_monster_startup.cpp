@@ -1,10 +1,10 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "base_monster.h"
 #include "../../../ai_space.h"
-#include "../../../hit.h"
+#include "../../../Hit.h"
 #include "../../../PHDestroyable.h"
 #include "../../../CharacterPhysicsSupport.h"
-#include "../../../phmovementcontrol.h"
+#include "../../../PHMovementControl.h"
 #include "../ai_monster_squad_manager.h"
 #include "../../../../Include/xrRender/KinematicsAnimated.h"
 #include "../../../detail_path_manager.h"
@@ -21,16 +21,16 @@
 #include "../control_movement_base.h"
 #include "../monster_home.h"
 #include "../../../ai_object_location.h"
-#include "../../../level.h"
-#include "xrserver_objects_alife_monsters.h"
+#include "../../../Level.h"
+#include "xrServer_Objects_ALife_Monsters.h"
 #include "../../../alife_simulator.h"
 #include "../../../alife_object_registry.h"
 #include "../../../xrServer.h"
 #include "../../../inventory_item.h"
 #include "xrServer_Objects_ALife.h"
 #include "../anti_aim_ability.h"
-#include "../../../actor.h"
-#include "../../../actorcondition.h"
+#include "../../../Actor.h"
+#include "../../../ActorCondition.h"
 
 namespace detail
 {
@@ -53,8 +53,6 @@ void CBaseMonster::Load(LPCSTR section)
     inherited::Load(section);
 
     m_head_bone_name = READ_IF_EXISTS(pSettings, r_string, section, "bone_head", "bip01_head");
-    m_left_eye_bone_name = READ_IF_EXISTS(pSettings, r_string, section, "bone_eye_left", 0);
-    m_right_eye_bone_name = READ_IF_EXISTS(pSettings, r_string, section, "bone_eye_right", 0);
 
     m_corpse_cover_evaluator = xr_new<CMonsterCorpseCoverEvaluator>(&movement().restrictions());
     m_enemy_cover_evaluator = xr_new<CCoverEvaluatorFarFromEnemy>(&movement().restrictions());
@@ -259,10 +257,6 @@ void CBaseMonster::reinit()
 
     m_prev_sound_type = MonsterSound::eMonsterSoundIdle;
 
-#ifdef DEBUG
-    m_show_debug_info = 0;
-#endif
-
     m_offset_from_leader_chosen_tick = 0;
     m_offset_from_leader = Fvector().set(0.f, 0.f, 0.f);
 
@@ -287,6 +281,12 @@ BOOL CBaseMonster::net_Spawn(CSE_Abstract* DC)
                                         //поэтому в основной версии на всякий случай пусть будет здесь,
                                         //но для animation movement controllr он должен быть в конце чтобы знать что он создался на споне
 
+    // a pure network client has no AI map/graph by design: the monster spawns
+    // as a server-driven puppet (visual + physics shell), local AI is never
+    // brought up -- its state arrives over the wire
+    if (!Level().Server)
+        return (TRUE);
+
     R_ASSERT2(ai().get_level_graph() && ai().get_cross_table() && (ai().level_graph().level_id() != u32(-1)),
               "There is no AI-Map, level graph, cross table, or graph is not compiled into the game graph!");
 
@@ -302,35 +302,6 @@ BOOL CBaseMonster::net_Spawn(CSE_Abstract* DC)
 
     control().update_frame();
     control().update_schedule();
-
-    // spawn inventory item
-    //	if (ai().get_alife()) {
-    //
-    //		CSE_ALifeMonsterBase					*se_monster = smart_cast<CSE_ALifeMonsterBase*>(ai().alife().objects().object(ID()));
-    //		VERIFY									(se_monster);
-    //
-    //		if (se_monster->m_flags.is(CSE_ALifeMonsterBase::flNeedCheckSpawnItem)) {
-    //			float prob = Random.randF();
-    //			if ((prob < m_spawn_probability) || fsimilar(m_spawn_probability,1.f))
-    //				se_monster->m_flags.set(CSE_ALifeMonsterBase::flSkipSpawnItem, FALSE);
-    //
-    //			se_monster->m_flags.set(CSE_ALifeMonsterBase::flNeedCheckSpawnItem, FALSE);
-    //		}
-    //
-    //		if (!se_monster->m_flags.is(CSE_ALifeMonsterBase::flSkipSpawnItem)) {
-    //			CSE_Abstract	*object = Level().spawn_item (m_item_section,Position(),ai_location().level_vertex_id(),ID(),true);
-    //			CSE_ALifeObject	*alife_object = smart_cast<CSE_ALifeObject*>(object);
-    //			if (alife_object)
-    //				alife_object->m_flags.set	(CSE_ALifeObject::flCanSave,FALSE);
-    //
-    //			{
-    //				NET_Packet				P;
-    //				object->Spawn_Write		(P,TRUE);
-    //				Level().Send			(P,net_flags(TRUE));
-    //				F_entity_Destroy		(object);
-    //			}
-    //		}
-    //	}
 
     if (!fis_zero(m_psy_aura.max_distance()))
         Actor()->conditions().set_monsters_aura_radius(m_psy_aura.max_distance());
@@ -358,10 +329,6 @@ void CBaseMonster::net_Destroy()
     m_pPhysics_support->in_NetDestroy();
 
     monster_squad().remove_member((u8)g_Team(), (u8)g_Squad(), (u8)g_Group(), this);
-
-#ifdef DEBUG
-    m_show_debug_info = 0;
-#endif
 }
 
 #define READ_SETTINGS(var, name, method, ltx, section) \

@@ -13,10 +13,6 @@
 
 #include "ik_collide_data.h"
 
-#ifdef DEBUG
-#include "PHDebug.h"
-#endif
-
 ik_foot_collider::ik_foot_collider() {}
 constexpr Fplane invalide_plane{-FLT_MAX, -FLT_MAX, -FLT_MAX, -FLT_MAX};
 
@@ -106,10 +102,6 @@ IC bool get_plane_static(ik_pick_result& r, Fvector& next_pos, float& next_range
         }
         // next_pos.add( Fvector().mul( r.p.n, EPS_L  ) );
         next_range -= EPS_L;
-#ifdef DEBUG
-        float u, v, d;
-        VERIFY(!(CDB::TestRayTri(next_pos, pick_v, r.triangle, u, v, d, true) && d > 0.f));
-#endif // DEBUG
         return false;
     }
     r.range = R.range;
@@ -186,32 +178,8 @@ bool Pick(ik_pick_result& r, const ik_pick_query& q, CObject* ignore_object)
             break;
     }
 
-#ifdef DEBUG
-    if (ph_dbg_draw_mask1.test(phDbgDrawIKCollision) && collided && !R.O)
-    {
-        CDB::TRI* tri = Level().ObjectSpace.GetStaticTris() + R.element;
-        Fvector p = q.pos();
-        p.add(Fvector().mul(q.dir(), range));
-        DBG_DrawLine(pos, p, color_xrgb(255, 0, 0));
-        if (tri)
-        {
-            DBG_DrawTri(tri, Level().ObjectSpace.GetStaticVerts(), color_xrgb(255, 0, 0));
-        }
-    }
-#endif
     return collided;
 }
-
-// void DBG_DrawTri( const Fvector& v0, const Fvector& v1, const Fvector& v2, u32 ac, bool solid );
-
-void chose_best_plane(Fplane& p, const Fvector& v, Fplane& p0, Fplane& p1, Fplane& p2)
-{
-    MAX_OF(p0.n.dotproduct(v), p = p0, p1.n.dotproduct(v), p = p1, p2.n.dotproduct(v), p = p2);
-}
-
-#ifdef DEBUG
-void DBG_DrawTri(const Fvector& v0, const Fvector& v1, const Fvector& v2, u32 ac, bool solid);
-#endif
 
 void ik_foot_collider::collide(SIKCollideData& cld, const ik_foot_geom& foot_geom, CGameObject* O, bool foot_step)
 {
@@ -255,15 +223,6 @@ void ik_foot_collider::collide(SIKCollideData& cld, const ik_foot_geom& foot_geo
     cld.m_collide_point = ik_foot_geom::toe;
     //////////////////////////////////////////////////////////////////////////////////////
 
-#ifdef DEBUG
-    if (ph_dbg_draw_mask1.test(phDbgDrawIKCollision))
-    {
-        DBG_DrawPoint(pos_toe, 0.01, color_xrgb(255, 0, 0));
-        if (cld.collided)
-            DBG_DrawPoint(r_toe.position, 0.01, color_xrgb(0, 0, 255));
-    }
-#endif
-
     ik_pick_result r_heel(ik_foot_geom::heel);
     bool heel_collided = Pick(r_heel, q_heel, O);
 
@@ -272,20 +231,6 @@ void ik_foot_collider::collide(SIKCollideData& cld, const ik_foot_geom& foot_geo
 
     bool toe_heel_compatible = cld.collided && heel_collided && Fvector().sub(r_heel.position, r_toe.position).magnitude() < foot_length;
     bool toe_side_compatible = cld.collided && side_collided && Fvector().sub(r_side.position, r_toe.position).magnitude() < foot_length;
-
-    /*
-        if( hill_collided )
-        {
-            if( !cld.collided || (r_hill.position.y - r_toe.position.y) > EPS )
-            {
-                cld.m_plane = r_heel.p;
-                cld.m_collide_point = ik_foot_geom::heel;
-                cld.collided = true;
-                cld.m_pick_dir = heel_pick_v;
-
-            }
-        }
-    */
 
     if (toe_heel_compatible && toe_side_compatible)
     {
@@ -298,16 +243,6 @@ void ik_foot_collider::collide(SIKCollideData& cld, const ik_foot_geom& foot_geo
         }
 
         cld.m_plane = plane;
-#ifdef DEBUG
-        if (ph_dbg_draw_mask1.test(phDbgDrawIKCollision))
-        {
-            DBG_DrawPoint(pos_toe, 0.01, color_xrgb(255, 0, 0));
-            if (cld.collided)
-            {
-                DBG_DrawTri(r_toe.position, r_heel.position, r_side.position, color_xrgb(0, 0, 255), false);
-            }
-        }
-#endif
         previous_data = cld;
         return;
     }
@@ -342,46 +277,6 @@ void ik_foot_collider::collide(SIKCollideData& cld, const ik_foot_geom& foot_geo
         return;
     }
 
-    // chose_best_plane( cld.m_plane, pick_v, plane, r_hill.p, r_toe.p   );
-
     previous_data = cld;
 
-    /*
-        float u,v,d;
-        if( ( !cld.collided ||
-              !( CDB::TestRayTri(pos_hill, pick_v, r_toe.triangle, u, v, d, true ) && d > 0.f ) ) &&
-                Pick( r_hill, pos_hill, pick_v, pick_dist, O ) )
-        {
-
-            if( !cld.collided || r_hill.position.y > r_toe.position.y )
-            {
-                cld.m_plane = r_hill.p;
-                cld.m_collide_point = SIKCollideData::heel;
-            }
-
-            //else
-            //{
-            //		ik_pick_result r_foot;
-            //		Fvector pos_foot = Fvector().sub( foot.c, Fvector( ).mul( pick_v, collide_dist ) );
-            //		if( cld.collided && Pick( r_foot, pos_foot, pick_v, pick_dist, O ) )
-            //		{
-            //			Fplane plane;
-            //			tri_plane( r_toe.position, r_hill.position , r_foot.position, plane );
-
-            //			DBG_DrawTri(r_toe.position, r_hill.position, r_foot.position , color_xrgb( 255, 255, 255 ),
-       false  );
-            //
-            //			if( plane.n.dotproduct( r_hill.p.n ) < 0.f )
-            //			{
-            //				plane.n.invert();
-            //				plane.d = -cld.m_plane.d;
-            //
-            //			}
-            //			chose_best_plane( cld.m_plane, pick_v, plane, r_hill.p, r_toe.p   );
-            //		}
-            //}
-
-            cld.collided = true;
-        }
-    */
 }

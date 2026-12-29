@@ -7,6 +7,8 @@
 
 #include "stdafx.h"
 #include "HW_Vulkan.h"
+namespace VK { bool reliefMeshEnabled = false, reliefMeshRequested = false; }
+#include "nvsdk_ngx_vk.h"  // NVSDK_NGX_VULKAN_GetFeatureDeviceExtensionRequirements - per-FEATURE device extensions
 #include "vk_sl.h"          // VK::SL — Streamline init/probe (must precede vkCreateInstance)
 #include "vk_geometry.h"
 #include "vk_lighting.h"
@@ -15,18 +17,22 @@
 #include "vk_vram_stats.h"       // VK::Vram::DestroySmallPools — before vmaDestroyAllocator
 #include <vector>
 #include <set>
+#ifdef __ANDROID__
+extern "C" void xr_vk_android_load_device(VkDevice device); // vk_android_entry.cpp: 1.2/1.3 entry points the NDK stub lacks
+#endif
+#ifndef _WIN32
+#  include <SDL2/SDL.h>
+#endif
 
 // Streamline is only needed by the SL/FG routes — Step 0 below reads these to decide
 // whether to bring the interposer up at all (vk_console_min.cpp owns them).
 extern int ps_r_dlss_sl;
 extern int ps_r_dlss_fg;
-
-// Use VK namespace globals
-using VK::g_VulkanGeometry;
-using VK::g_VulkanLighting;
+extern u32 ps_r_dlss_nr_featid;   // r_dlss_nr_featid — Neural Rendering's NGX feature ID (no public constant)
 
 // Глобальный экземпляр Vulkan HW (переименован чтобы избежать конфликта с R4)
 CVulkanHW VulkanHW;
+std::mutex g_VkQueueMx;   // see HW_Vulkan.h
 
 CVulkanHW::CVulkanHW()
 {
@@ -188,6 +194,35 @@ bool CVulkanHW::CreateLogicalDevice()
         }
     }
 
+    // ⭐⭐FidelityFX (FSR 3.1) NEEDS THESE THREE, and the way it needs them is a
+    // trap: its Vulkan backend probes vkEnumerateDeviceExtensionProperties, which
+    // reports what the driver SUPPORTS, not what we ENABLED. Seeing
+    // VK_EXT_subgroup_size_control it then builds pipelines with
+    // VkPipelineShaderStageRequiredSubgroupSizeCreateInfoEXT, and seeing
+    // VK_KHR_shader_float16_int8 it picks the FP16 shader permutations - both of
+    // which are illegal unless the FEATURE is on. All three are core in 1.2/1.3,
+    // so there is no extension to add here, only a feature bit; and the failure
+    // mode without them is a wall of VUIDs plus a black upscale, not a clean error.
+    // ⚠Queried, not assumed: on a device that lacks them FSR falls back to its
+    // scalar wave32 path, while asking for an unsupported feature fails device
+    // creation outright - which would take the whole renderer down with it.
+    {
+        VkPhysicalDeviceVulkan13Features sup13 = {};
+        sup13.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES;
+        VkPhysicalDeviceVulkan12Features sup12 = {};
+        sup12.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
+        sup12.pNext = &sup13;
+        VkPhysicalDeviceFeatures2 sup = {};
+        sup.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+        sup.pNext = &sup12;
+        vkGetPhysicalDeviceFeatures2(m_PhysicalDevice, &sup);
+
+        if (sup13.subgroupSizeControl)  features13.subgroupSizeControl  = VK_TRUE;
+        if (sup13.computeFullSubgroups) features13.computeFullSubgroups = VK_TRUE;
+        if (sup12.shaderFloat16)        features12.shaderFloat16        = VK_TRUE;
+        Msg("[Vulkan] FSR prerequisites: subgroupSizeControl=%d computeFullSubgroups=%d shaderFloat16=%d",
+            (int)sup13.subgroupSizeControl, (int)sup13.computeFullSubgroups, (int)sup12.shaderFloat16);
+    }
     // Device features
     VkPhysicalDeviceFeatures2 deviceFeatures = {};
     deviceFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
@@ -202,6 +237,44 @@ bool CVulkanHW::CreateLogicalDevice()
     deviceFeatures.features.pipelineStatisticsQuery = VK_TRUE;    // VRS diag: FS-invocation counter around the world color pass
     deviceFeatures.pNext = &features12;
 
+    // Unconditional features are only enabled if the driver has them. Asking for a missing one fails
+    // vkCreateDevice outright (VK_ERROR_FEATURE_NOT_PRESENT), which takes the whole renderer down
+    // before it can say WHICH features are the problem. NVK on the Switch's GM20B lacks some of them
+    // (drawIndirectCount was the first to show up); everything dropped here is listed in the log so
+    // the gaps can be fixed in one pass. On a device that has them all this changes nothing.
+    {
+        VkPhysicalDeviceVulkan13Features s13 = {};
+        s13.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES;
+        VkPhysicalDeviceVulkan12Features s12 = {};
+        s12.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
+        s12.pNext = &s13;
+        VkPhysicalDeviceFeatures2 s2 = {};
+        s2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+        s2.pNext = &s12;
+        vkGetPhysicalDeviceFeatures2(m_PhysicalDevice, &s2);
+#define XR_SOFT_FEATURE(dst, src, name) \
+        if ((dst) && !(src)) { (dst) = VK_FALSE; Msg("![Vulkan] MISSING feature %s -- NOT enabled, dependent paths will misbehave", name); }
+        XR_SOFT_FEATURE(features12.bufferDeviceAddress, s12.bufferDeviceAddress, "bufferDeviceAddress")
+        XR_SOFT_FEATURE(features12.separateDepthStencilLayouts, s12.separateDepthStencilLayouts, "separateDepthStencilLayouts")
+        XR_SOFT_FEATURE(features12.drawIndirectCount, s12.drawIndirectCount, "drawIndirectCount")
+        XR_SOFT_FEATURE(features12.timelineSemaphore, s12.timelineSemaphore, "timelineSemaphore")
+        XR_SOFT_FEATURE(features13.dynamicRendering, s13.dynamicRendering, "dynamicRendering")
+        XR_SOFT_FEATURE(features13.synchronization2, s13.synchronization2, "synchronization2")
+        XR_SOFT_FEATURE(features13.maintenance4, s13.maintenance4, "maintenance4")
+        XR_SOFT_FEATURE(features13.shaderDemoteToHelperInvocation, s13.shaderDemoteToHelperInvocation, "shaderDemoteToHelperInvocation")
+        const VkPhysicalDeviceFeatures& b = s2.features;
+        XR_SOFT_FEATURE(deviceFeatures.features.samplerAnisotropy, b.samplerAnisotropy, "samplerAnisotropy")
+        XR_SOFT_FEATURE(deviceFeatures.features.fillModeNonSolid, b.fillModeNonSolid, "fillModeNonSolid")
+        XR_SOFT_FEATURE(deviceFeatures.features.wideLines, b.wideLines, "wideLines")
+        XR_SOFT_FEATURE(deviceFeatures.features.multiDrawIndirect, b.multiDrawIndirect, "multiDrawIndirect")
+        XR_SOFT_FEATURE(deviceFeatures.features.drawIndirectFirstInstance, b.drawIndirectFirstInstance, "drawIndirectFirstInstance")
+        XR_SOFT_FEATURE(deviceFeatures.features.shaderClipDistance, b.shaderClipDistance, "shaderClipDistance")
+        XR_SOFT_FEATURE(deviceFeatures.features.imageCubeArray, b.imageCubeArray, "imageCubeArray")
+        XR_SOFT_FEATURE(deviceFeatures.features.fragmentStoresAndAtomics, b.fragmentStoresAndAtomics, "fragmentStoresAndAtomics")
+        XR_SOFT_FEATURE(deviceFeatures.features.pipelineStatisticsQuery, b.pipelineStatisticsQuery, "pipelineStatisticsQuery")
+#undef XR_SOFT_FEATURE
+    }
+
     // Tessellation (world heightmap displacement, R4 TESS_HM). Universal on
     // desktop GPUs, but query anyway — when absent the renderer keeps the
     // plain triangle pipelines and PipelineCache::TessAvailable() stays false.
@@ -213,6 +286,7 @@ bool CVulkanHW::CreateLogicalDevice()
             deviceFeatures.features.tessellationShader = VK_TRUE;
         else
             Msg("[Vulkan] tessellationShader not supported — world tessellation disabled");
+        m_bDualSourceBlend = deviceFeatures.features.dualSrcBlend = supportedBase.dualSrcBlend;
 
         // independentBlend: per-attachment blend state on an MRT pipeline. The water
         // mask pass needs it — its two targets share the MAX blend but differ in
@@ -225,17 +299,53 @@ bool CVulkanHW::CreateLogicalDevice()
         else
             Msg("![Vulkan] independentBlend NOT supported — MRT passes with per-attachment "
                 "write masks (water mask) are out of spec on this GPU");
+
+        // occlusionQueryPrecise — REQUIRED BY DIAGNOSTICS THAT WERE ALREADY SHIPPING
+        // WITHOUT IT. Two places pass VK_QUERY_CONTROL_PRECISE_BIT to vkCmdBeginQuery:
+        // the r_fsinv_split occlusion query (vk_vrs.cpp) and the tree ledger's
+        // samples-kept counter. That bit is ILLEGAL unless this feature is on, and
+        // without it a driver may legally answer with any non-zero value rather than
+        // a true sample count — so the number was not merely unvalidated, it was not
+        // required to be correct. Caught by -vk_validation on 25-08
+        // (VUID-vkCmdBeginQuery-queryType-00800).
+        // ⚠ Probed, not asserted: enabling an unsupported feature fails vkCreateDevice
+        // outright, and a diagnostic must never be able to cost someone the renderer.
+        m_bOcclusionQueryPrecise = supportedBase.occlusionQueryPrecise == VK_TRUE;
+        if (m_bOcclusionQueryPrecise)
+            deviceFeatures.features.occlusionQueryPrecise = VK_TRUE;
+        else
+            Msg("[Vulkan] occlusionQueryPrecise not supported — samples-passed counters "
+                "fall back to imprecise (non-zero) results");
     }
 
     // Build final extension list: required + optional NGX extensions if available
     std::vector<const char*> enabledExtensions(g_DeviceExtensions, g_DeviceExtensions + g_DeviceExtensionCount);
 
+    VkPhysicalDeviceMeshShaderFeaturesEXT meshTrial{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT};
+    VK::reliefMeshEnabled=false;
     // Check which optional NGX extensions are supported
     {
         u32 extCount = 0;
         vkEnumerateDeviceExtensionProperties(m_PhysicalDevice, nullptr, &extCount, nullptr);
         std::vector<VkExtensionProperties> availableExts(extCount);
         vkEnumerateDeviceExtensionProperties(m_PhysicalDevice, nullptr, &extCount, availableExts.data());
+        char opt[2]{};
+        VK::reliefMeshRequested=GetEnvironmentVariableA("XROS_HD_MESH_TEST",opt,2)==1 && opt[0]=='1';
+        const bool simulateMissing=GetEnvironmentVariableA("XROS_HD_NO_MESH",opt,2)==1 && opt[0]=='1';
+        if (VK::reliefMeshRequested && !simulateMissing && features12.bufferDeviceAddress)
+            for (const auto& ext : availableExts)
+                if (!strcmp(ext.extensionName,VK_EXT_MESH_SHADER_EXTENSION_NAME)) {
+                    VkPhysicalDeviceFeatures2 q{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+                    q.pNext=&meshTrial;
+                    vkGetPhysicalDeviceFeatures2(m_PhysicalDevice,&q);
+                    if (meshTrial.meshShader) {
+                        meshTrial={VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT};
+                        meshTrial.meshShader=VK_TRUE;
+                        enabledExtensions.push_back(VK_EXT_MESH_SHADER_EXTENSION_NAME);
+                        VK::reliefMeshEnabled=true;
+                    }
+                    break;
+                }
 
         u32 ngxFound = 0;
         for (u32 i = 0; i < g_NgxDeviceExtensionCount; i++) {
@@ -255,6 +365,79 @@ bool CVulkanHW::CreateLogicalDevice()
             }
         }
         g_bNgxExtensionsEnabled = (ngxFound == g_NgxDeviceExtensionCount);
+        Msg("[Vulkan] NGX extensions: %u/%u available (hardcoded list)", ngxFound, g_NgxDeviceExtensionCount);
+
+        // ⭐ASK NGX WHAT IT ACTUALLY NEEDS, PER FEATURE. The three names above are a
+        // hardcoded list from when only Super Resolution existed. Ray Reconstruction is
+        // a DIFFERENT network and may require a different (larger) set — and NGX is
+        // explicit that this query "should be called before the VkDevice for the
+        // application is created so that the correct extensions can be enabled", which
+        // is exactly here.
+        // ⚠A missing extension does not fail loudly: NGX falls back to a slower path,
+        // and that is indistinguishable from "this feature is simply expensive" unless
+        // somebody prints the difference. So print it, and enable what the device has.
+#if !defined(__aarch64__) // no NGX SDK on arm64 (see the Dlss stub in vk_dlss.cpp)
+        {
+            NVSDK_NGX_FeatureCommonInfo ngxCommon{};
+            struct NgxFeatQuery { const char* name; NVSDK_NGX_Feature id; };
+            const NgxFeatQuery feats[] = {
+                { "SuperResolution",   NVSDK_NGX_Feature_SuperSampling      },
+                { "RayReconstruction", NVSDK_NGX_Feature_RayReconstruction  },
+                // ⭐Neural Rendering, whose ID is a CVAR because no public header
+                // names it. Asking here is not optional bookkeeping: it is a THIRD
+                // network with its own requirements, and the SDK is explicit that
+                // the query has to happen before the VkDevice exists — after that,
+                // an extension it wants can no longer be enabled. It also doubles as
+                // the cheapest probe of whether r_dlss_nr_featid is a real feature:
+                // a wrong ID answers nothing, a right one answers with a list.
+                { "NeuralRendering",   (NVSDK_NGX_Feature)ps_r_dlss_nr_featid },
+            };
+            for (const NgxFeatQuery& f : feats) {
+                NVSDK_NGX_FeatureDiscoveryInfo di{};
+                di.SDKVersion = NVSDK_NGX_Version_API;
+                di.FeatureID  = f.id;
+                di.Identifier.IdentifierType              = NVSDK_NGX_Application_Identifier_Type_Project_Id;
+                di.Identifier.v.ProjectDesc.ProjectId     = "b7f4e2a1-9c3d-4f6b-8a12-0e5d7c9a3b21";
+                di.Identifier.v.ProjectDesc.EngineType    = NVSDK_NGX_ENGINE_TYPE_CUSTOM;
+                di.Identifier.v.ProjectDesc.EngineVersion = "1.0";
+                di.ApplicationDataPath = L".";
+                di.FeatureInfo         = &ngxCommon;
+
+                uint32_t               reqCount = 0;
+                VkExtensionProperties* reqExts  = nullptr;
+                const NVSDK_NGX_Result r = NVSDK_NGX_VULKAN_GetFeatureDeviceExtensionRequirements(
+                    m_Instance, m_PhysicalDevice, &di, &reqCount, &reqExts);
+                if (NVSDK_NGX_FAILED(r) || reqExts == nullptr) {
+                    Msg("~[Vulkan] NGX %s: extension query unavailable (0x%08X) - keeping the hardcoded list",
+                        f.name, (unsigned)r);
+                    continue;
+                }
+                u32 added = 0, missing = 0;
+                for (u32 i = 0; i < reqCount; ++i) {
+                    const char* need = reqExts[i].extensionName;
+                    bool already = false;
+                    for (const char* e : enabledExtensions)
+                        if (strcmp(e, need) == 0) { already = true; break; }
+                    if (already) continue;
+                    bool avail = false;
+                    for (const VkExtensionProperties& ext : availableExts)
+                        if (strcmp(need, ext.extensionName) == 0) { avail = true; break; }
+                    if (avail) {
+                        // The name pointers are NGX-owned storage that outlives
+                        // vkCreateDevice, so pushing them straight in is safe.
+                        enabledExtensions.push_back(need);
+                        ++added;
+                        Msg("[Vulkan] NGX %s requires %s - ENABLED (absent from the hardcoded list)", f.name, need);
+                    } else {
+                        ++missing;
+                        Msg("![Vulkan] NGX %s requires %s - NOT SUPPORTED by this device", f.name, need);
+                    }
+                }
+                Msg("[Vulkan] NGX %s: %u required device extensions, %u newly enabled, %u unavailable",
+                    f.name, reqCount, added, missing);
+            }
+        }
+#endif // !__aarch64__
         Msg("[Vulkan] NGX extensions: %u/%u available", ngxFound, g_NgxDeviceExtensionCount);
 
         // Check optional RT extensions (ray query + acceleration structure)
@@ -298,6 +481,26 @@ bool CVulkanHW::CreateLogicalDevice()
             }
         } else {
             Msg("[Vulkan] RT extensions: %u/%u available (need all 3 for RTGI)", rtFound, g_RtDeviceExtensionCount);
+        }
+
+        // ⚠⚠⚠VK_KHR_get_memory_requirements2 IS NOT OPTIONAL FOR FSR, and nothing
+        // says so until the process dies with EXECUTE at 0x0 and an empty stack trace.
+        // The FidelityFX VK backend builds its function table BY NAME and asks for the
+        // KHR ALIAS: vkGetDeviceProcAddr(device, "vkGetBufferMemoryRequirements2KHR").
+        // That name resolves only while the extension is explicitly enabled - promotion
+        // to core 1.1 gives us the UN-SUFFIXED entry point, not the alias - so on our 1.3
+        // device it came back NULL. It is then called with no null check at all
+        // (ffx_vk.cpp:1663, inside the backend context create; the neighbouring
+        // vkSetDebugUtilsObjectNameEXT at :951 IS guarded, which is exactly what makes
+        // this one easy to miss), and the jump to address zero takes the client with it.
+        // ⭐Symptom to recognise: ffxFsr3UpscalerContextCreate logs NEITHER its success
+        // line nor its failure line - the process is simply gone between the two.
+        for (const auto& ext : availableExts) {
+            if (strcmp(VK_KHR_GET_MEMORY_REQUIREMENTS_2_EXTENSION_NAME, ext.extensionName) == 0) {
+                enabledExtensions.push_back(VK_KHR_GET_MEMORY_REQUIREMENTS_2_EXTENSION_NAME);
+                Msg("[Vulkan] VK_KHR_get_memory_requirements2: ENABLED (the FSR backend resolves the KHR alias by name)");
+                break;
+            }
         }
 
         // Optional: VK_NV_device_diagnostic_checkpoints — GPU progress markers that
@@ -394,6 +597,41 @@ bool CVulkanHW::CreateLogicalDevice()
                 Msg("[Vulkan] VK_EXT_memory_priority not available");
             }
         }
+
+        // Optional: VK_KHR_pipeline_executable_properties — asks the DRIVER what it
+        // compiled a pipeline into: register counts, occupancy, spill, instruction
+        // count, per shader stage. Built 26-08 because the crown ubershader kept
+        // producing deltas that no amount of removed WORK explains — 5 ALU ops and
+        // one varying priced at 0.45 ms — which is the signature of an occupancy
+        // threshold rather than of the work itself. Until this, that was a guess; a
+        // guess about registers is exactly the kind this project keeps losing.
+        //
+        // Enabling the extension is free: only pipelines CREATED with
+        // VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR pay anything, and that bit is
+        // set per pipeline behind r_pipe_stats (see vk_gfx_pipeline.cpp), which must
+        // therefore be on BEFORE the level loads.
+        {
+            bool peAvail = false;
+            for (const auto& ext : availableExts)
+                if (strcmp(VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME, ext.extensionName) == 0) { peAvail = true; break; }
+            if (peAvail) {
+                VkPhysicalDevicePipelineExecutablePropertiesFeaturesKHR peFeat = {};
+                peFeat.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_EXECUTABLE_PROPERTIES_FEATURES_KHR;
+                VkPhysicalDeviceFeatures2 peQuery = {};
+                peQuery.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+                peQuery.pNext = &peFeat;
+                vkGetPhysicalDeviceFeatures2(m_PhysicalDevice, &peQuery);
+                if (peFeat.pipelineExecutableInfo) {
+                    enabledExtensions.push_back(VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME);
+                    m_bPipeStatsSupported = true;
+                    Msg("[Vulkan] VK_KHR_pipeline_executable_properties: ENABLED (r_pipe_stats 1 + vk_pipestats)");
+                } else {
+                    Msg("[Vulkan] VK_KHR_pipeline_executable_properties present but feature unsupported");
+                }
+            } else {
+                Msg("[Vulkan] VK_KHR_pipeline_executable_properties not available (no register/occupancy readout)");
+            }
+        }
     }
 
     // Chain RT feature structs if supported
@@ -430,6 +668,11 @@ bool CVulkanHW::CreateLogicalDevice()
     // Device create info
     VkDeviceCreateInfo createInfo = {};
     createInfo.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
+    if (VK::reliefMeshEnabled) {
+        meshTrial.pNext=features13.pNext;
+        features13.pNext=&meshTrial;
+        Msg("[HD relief] VK_EXT_mesh_shader enabled");
+    }
     createInfo.pNext = &deviceFeatures;
     createInfo.queueCreateInfoCount = static_cast<u32>(queueCreateInfos.size());
     createInfo.pQueueCreateInfos = queueCreateInfos.data();
@@ -451,6 +694,9 @@ bool CVulkanHW::CreateLogicalDevice()
     }
 
     Msg("[Vulkan] Logical device created");
+#ifdef __ANDROID__
+    xr_vk_android_load_device(m_Device);
+#endif
 
     // Получаем queue handles. When families coincide, vkGetDeviceQueue(fam, 0)
     // legally returns the SAME VkQueue handle, so compute/transfer alias graphics.
@@ -495,7 +741,10 @@ bool CVulkanHW::CreateVMA()
     // creation. BUDGET → vmaGetHeapBudgets returns the driver's live figures;
     // PRIORITY → VmaAllocationCreateInfo::priority is forwarded to the allocation.
     // Both flags are only legal when the matching extension is actually enabled.
-    if (m_bMemoryBudgetSupported)   allocatorInfo.flags |= VMA_ALLOCATOR_CREATE_EXT_MEMORY_BUDGET_BIT;
+#ifdef __SWITCH__
+    m_bManualBudget = m_bMemoryBudgetSupported;   // read by hand at level load (RefreshDriverBudget), not by VMA
+#endif
+    if (m_bMemoryBudgetSupported && !m_bManualBudget) allocatorInfo.flags |= VMA_ALLOCATOR_CREATE_EXT_MEMORY_BUDGET_BIT;
     if (m_bMemoryPrioritySupported) allocatorInfo.flags |= VMA_ALLOCATOR_CREATE_EXT_MEMORY_PRIORITY_BIT;
     allocatorInfo.physicalDevice = m_PhysicalDevice;
     allocatorInfo.device = m_Device;
@@ -539,12 +788,52 @@ void CVulkanHW::GetVramBudget(VkDeviceSize& outUsage, VkDeviceSize& outBudget) c
     VmaBudget budgets[VK_MAX_MEMORY_HEAPS] = {};
     vmaGetHeapBudgets(m_Allocator, budgets);
 
+    VkDeviceSize blocks = 0;
     for (u32 h = 0; h < memProps->memoryHeapCount; ++h) {
         if (memProps->memoryHeaps[h].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) {
             outUsage  += budgets[h].usage;
             outBudget += budgets[h].budget;
+            blocks    += budgets[h].statistics.blockBytes;
         }
     }
+    if (m_bManualBudget && m_drvBudgetValid) {
+        // the driver's figures from the last RefreshDriverBudget, moved by what VMA allocated or freed since
+        outUsage  = (blocks >= m_vmaBlocks0) ? m_drvUsage0 + (blocks - m_vmaBlocks0)
+                                             : (m_drvUsage0 > m_vmaBlocks0 - blocks ? m_drvUsage0 - (m_vmaBlocks0 - blocks) : 0);
+        outBudget = m_drvBudget0;
+    }
+}
+
+void CVulkanHW::RefreshDriverBudget()
+{
+    if (!m_bManualBudget || m_Allocator == VK_NULL_HANDLE || m_PhysicalDevice == VK_NULL_HANDLE)
+        return;
+    VkPhysicalDeviceMemoryBudgetPropertiesEXT mb = {};
+    mb.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT;
+    VkPhysicalDeviceMemoryProperties2 mp2 = {};
+    mp2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2;
+    mp2.pNext = &mb;
+    const u64 t0 = CPU::QPC();
+    vkGetPhysicalDeviceMemoryProperties2(m_PhysicalDevice, &mp2);
+    const double ms = 1000.0 * double(CPU::QPC() - t0) / double(CPU::QPCFreq());
+
+    VmaBudget budgets[VK_MAX_MEMORY_HEAPS] = {};
+    vmaGetHeapBudgets(m_Allocator, budgets);
+    VkDeviceSize usage = 0, budget = 0, blocks = 0;
+    for (u32 h = 0; h < mp2.memoryProperties.memoryHeapCount; ++h) {
+        const VkMemoryHeap& heap = mp2.memoryProperties.memoryHeaps[h];
+        if (!(heap.flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT))
+            continue;
+        usage  += mb.heapUsage[h];
+        budget += std::min(mb.heapBudget[h], heap.size);
+        blocks += budgets[h].statistics.blockBytes;
+    }
+    m_drvUsage0 = usage;
+    m_drvBudget0 = budget;
+    m_vmaBlocks0 = blocks;
+    m_drvBudgetValid = budget != 0;
+    Msg("[Vulkan] memory budget read by hand: usage %llu / budget %llu MB (VMA blocks %llu MB) in %.1f ms",
+        (unsigned long long)(usage >> 20), (unsigned long long)(budget >> 20), (unsigned long long)(blocks >> 20), ms);
 }
 
 // Helper struct for finding unique video modes
@@ -575,29 +864,43 @@ static void fill_vid_mode_list_vulkan()
     if (vid_mode_token != NULL) return;
 
     xr_vector<LPCSTR> _tmp;
+    auto addMode = [&_tmp](u32 w, u32 h, u32 bpp) {
+        // Filter out small resolutions and non-32bit modes
+        if (w < 800 || bpp < 32)
+            return;
+
+        string32 str;
+        xr_sprintf(str, sizeof(str), "%dx%d", w, h);
+
+        // Check if this mode is already in the list
+        if (_tmp.end() != std::find_if(_tmp.begin(), _tmp.end(), _uniq_mode_vulkan(str)))
+            return;
+
+        _tmp.push_back(xr_strdup(str));
+    };
+
+#ifdef _WIN32
     DEVMODEW dm;
     ZeroMemory(&dm, sizeof(dm));
     dm.dmSize = sizeof(dm);
 
     // Enumerate all display modes
     for (DWORD iModeNum = 0; EnumDisplaySettingsW(NULL, iModeNum, &dm); iModeNum++)
-    {
-        // Filter out small resolutions and non-32bit modes
-        if (dm.dmPelsWidth < 800)
-            continue;
-        if (dm.dmBitsPerPel < 32)
-            continue;
-
-        string32 str;
-        xr_sprintf(str, sizeof(str), "%dx%d", dm.dmPelsWidth, dm.dmPelsHeight);
-
-        // Check if this mode is already in the list
-        if (_tmp.end() != std::find_if(_tmp.begin(), _tmp.end(), _uniq_mode_vulkan(str)))
-            continue;
-
-        _tmp.push_back(NULL);
-        _tmp.back() = xr_strdup(str);
+        addMode(dm.dmPelsWidth, dm.dmPelsHeight, dm.dmBitsPerPel);
+#elif defined(__SWITCH__)
+    // The Switch panel is 1280x720; docked it outputs up to 1920x1080. Those are the only two modes the
+    // compositor accepts for a title, so list them instead of asking SDL's video layer (EGL-oriented).
+    addMode(1280, 720, 32);
+    addMode(1920, 1080, 32);
+#else
+    // Modes of the primary display (display 0 is what EnumDisplaySettings(NULL) reports).
+    for (int i = 0, n = SDL_GetNumDisplayModes(0); i < n; ++i) {
+        SDL_DisplayMode m{};
+        if (SDL_GetDisplayMode(0, i, &m) == 0)
+            // SDL counts XRGB8888 as 24 bpp (no alpha) — that is the 32-bit desktop mode.
+            addMode(u32(m.w), u32(m.h), SDL_BITSPERPIXEL(m.format) >= 24 ? 32u : SDL_BITSPERPIXEL(m.format));
     }
+#endif
 
     // Sort by resolution (width first, then height)
     std::sort(_tmp.begin(), _tmp.end(), [](LPCSTR a, LPCSTR b) {
@@ -684,12 +987,7 @@ bool CVulkanHW::CreateDevice(HWND hWnd)
     // Step 2: Create window surface
     // ========================================================================
     Msg("[Vulkan] Step 2/11: Creating window surface...");
-    VkWin32SurfaceCreateInfoKHR surfaceInfo = {};
-    surfaceInfo.sType = VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR;
-    surfaceInfo.hinstance = GetModuleHandle(nullptr);
-    surfaceInfo.hwnd = hWnd;
-
-    VkResult result = vkCreateWin32SurfaceKHR(m_Instance, &surfaceInfo, nullptr, &m_Surface);
+    VkResult result = VK_CreatePlatformSurface(m_Instance, hWnd, &m_Surface);
     if (result != VK_SUCCESS) {
         Msg("![Vulkan] FAILED: Step 2 - Failed to create window surface (error: %d)", result);
         Msg("![Vulkan] Window handle may be invalid");
@@ -798,11 +1096,7 @@ bool CVulkanHW::CreateDevice(HWND hWnd)
     if (VK::SL::Inited()) {
         vkDestroySurfaceKHR(m_Instance, m_Surface, nullptr);
         m_Surface = VK_NULL_HANDLE;
-        VkWin32SurfaceCreateInfoKHR slSurfaceInfo = {};
-        slSurfaceInfo.sType = VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR;
-        slSurfaceInfo.hinstance = GetModuleHandle(nullptr);
-        slSurfaceInfo.hwnd = hWnd;
-        result = vkCreateWin32SurfaceKHR(m_Instance, &slSurfaceInfo, nullptr, &m_Surface);
+        result = VK_CreatePlatformSurface(m_Instance, hWnd, &m_Surface);
         if (result != VK_SUCCESS) {
             Msg("![Vulkan] FAILED: Streamline surface recreate (error: %d)", result);
             return false;
@@ -838,27 +1132,6 @@ bool CVulkanHW::CreateDevice(HWND hWnd)
     Msg("[Vulkan] Step 8/11: SUCCESS - Transfer command pool created");
 
     // ========================================================================
-    // Step 9 + 10: Geometry + Lighting subsystems — DEFERRED to Stage 2.b.
-    // Their .cpp files transitively pull shared xrRender (rvk.h, dsgraph,
-    // light.h) which is R4-D3D-specific. Bringing them online needs the
-    // framegraph + a CRender that owns dsgraph state.
-    // For Stage 2.a (clear-color frame) the swapchain is enough.
-    // ========================================================================
-#if 0  // STAGE_2B_GEOMETRY_LIGHTING
-    Msg("[Vulkan] Step 9/11: Creating geometry system...");
-    g_VulkanGeometry = xr_new<VK::CVulkanGeometry>();
-    g_VulkanGeometry->Create();
-    Msg("[Vulkan] Step 9/11: SUCCESS - Geometry system created");
-
-    Msg("[Vulkan] Step 10/11: Creating lighting manager...");
-    g_VulkanLighting = xr_new<VK::CVulkanLighting>();
-    g_VulkanLighting->Create();
-    Msg("[Vulkan] Step 10/11: SUCCESS - Lighting manager created");
-#else
-    Msg("[Vulkan] Step 9+10: SKIPPED (Stage 2.a — geometry/lighting deferred)");
-#endif
-
-    // ========================================================================
     // Step 11: Fill video mode list for options menu
     // ========================================================================
     Msg("[Vulkan] Step 11/11: Filling video mode list...");
@@ -885,12 +1158,6 @@ void CVulkanHW::DestroyDevice()
 
     // Free video mode list
     free_vid_mode_list_vulkan();
-
-    // Stage 2.a: paired with the create-side #if 0 above. Re-enable for 2.b.
-#if 0  // STAGE_2B_GEOMETRY_LIGHTING
-    if (g_VulkanLighting) { xr_delete(g_VulkanLighting); g_VulkanLighting = nullptr; }
-    if (g_VulkanGeometry) { xr_delete(g_VulkanGeometry); g_VulkanGeometry = nullptr; }
-#endif
 
     // Уничтожаем command pool
     if (m_TransferCommandPool != VK_NULL_HANDLE) {

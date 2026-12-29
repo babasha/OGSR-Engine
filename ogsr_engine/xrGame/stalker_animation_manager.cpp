@@ -6,7 +6,7 @@
 //	Description : Stalker animation manager
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "stalker_animation_manager.h"
 #include "ai/stalker/ai_stalker.h"
 #include "stalker_animation_data_storage.h"
@@ -71,10 +71,14 @@ void CStalkerAnimationManager::reload(CAI_Stalker* _object)
     m_skeleton_animated = smart_cast<IKinematicsAnimated*>(m_visual);
     VERIFY(m_skeleton_animated);
 
-    // Bone-less stub visual → no motions, no skeleton, no animation manager.
-    // Bail before LL_GetMotionDef returns nullptr and we deref ->bone_or_part.
-    auto* k_check = m_skeleton_animated ? m_skeleton_animated->dcast_PKinematics() : nullptr;
-    if (!k_check || k_check->LL_BoneCount() == 0) return;
+    // ⚠The test is MOTIONS, not bones. It used to be "no bones", which held
+    // only as long as the headless host had no skeleton at all; once its
+    // visuals started carrying real bones read from the .ogf, this guard let
+    // a creature with no animations whatsoever into the animation manager,
+    // and the data storage crashed building a table out of nothing. Bail on
+    // the thing that is actually missing.
+    if (!m_skeleton_animated || m_skeleton_animated->LL_MotionsSlotCount() == 0)
+        return;
 
     m_data_storage = stalker_animation_data_storage().object(m_skeleton_animated);
     VERIFY(m_data_storage);
@@ -82,34 +86,17 @@ void CStalkerAnimationManager::reload(CAI_Stalker* _object)
     if (!object().g_Alive())
         return;
 
-#ifdef USE_HEAD_BONE_PART_FAKE
     VERIFY(!m_data_storage->m_head_animations.A.empty());
     u16 bone_part = m_skeleton_animated->LL_GetMotionDef(m_data_storage->m_head_animations.A.front())->bone_or_part;
     VERIFY(bone_part != BI_NONE);
     m_script_bone_part_mask = CStalkerAnimationPair::all_bone_parts ^ (1 << bone_part);
-#endif
 
     assign_bone_callbacks();
-
-#ifdef DEBUG
-    global().set_dbg_info(*object().cName(), "Global");
-    head().set_dbg_info(*object().cName(), "Head  ");
-    torso().set_dbg_info(*object().cName(), "Torso ");
-    legs().set_dbg_info(*object().cName(), "Legs  ");
-    script().set_dbg_info(*object().cName(), "Script");
-#endif
 };
 
 void CStalkerAnimationManager::play_fx(float power_factor, int fx_index)
 {
     VERIFY(fx_index >= 0);
     VERIFY(fx_index < (int)m_data_storage->m_part_animations.A[object().movement().body_state()].m_global.A[0].A.size());
-#ifdef DEBUG
-    if (psAI_Flags.is(aiAnimation))
-    {
-        LPCSTR name = m_skeleton_animated->LL_MotionDefName_dbg(m_data_storage->m_part_animations.A[object().movement().body_state()].m_global.A[0].A[fx_index]).first;
-        Msg("%6d [%s][%s][%s][%f]", Device.dwTimeGlobal, *object().cName(), "FX", name, power_factor);
-    }
-#endif
     m_skeleton_animated->PlayFX(m_data_storage->m_part_animations.A[object().movement().body_state()].m_global.A[0].A[fx_index], power_factor);
 }

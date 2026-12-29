@@ -70,14 +70,6 @@ void CUIKeyBinding::FillUpList(CUIXml& xml_doc_ui, LPCSTR path_ui)
 
             shared_str exe = xml_doc.ReadAttrib("command", j, "exe");
 
-#ifdef DEBUG
-            if (kNOTBINDED == action_name_to_id(*exe))
-            {
-                Msg("action [%s] not exist. update data", exe.c_str());
-                continue;
-            }
-#endif
-
             float item_width = m_header[1].GetWidth() - 3.0f;
             float item_pos = m_header[1].GetWndPos().x;
             CUIEditKeyBind* pEditKB = xr_new<CUIEditKeyBind>(true);
@@ -99,74 +91,5 @@ void CUIKeyBinding::FillUpList(CUIXml& xml_doc_ui, LPCSTR path_ui)
         }
         xml_doc.SetLocalRoot(xml_doc.GetRoot());
     }
-#ifdef DEBUG
-    CheckStructure(xml_doc);
-#endif
 }
 
-#ifdef DEBUG
-void CUIKeyBinding::CheckStructure(CUIXml& xml_doc)
-{
-    bool first = true;
-    CUIStatic* pItem = false;
-
-    for (int i = 0; true; i++)
-    {
-        LPCSTR action_name = actions[i].action_name;
-        if (action_name)
-        {
-            if (IsActionExist(action_name, xml_doc))
-                continue;
-            else
-            {
-                if (first)
-                {
-                    pItem = xr_new<CUIStatic>();
-                    pItem->SetWndPos(Fvector2().set(0, 0));
-                    pItem->SetWndSize(Fvector2().set(m_scroll_wnd->GetWndSize().x, 20.0f));
-                    pItem->SetText("NEXT ITEMS NOT DESCRIBED IN COMMAND DESC LIST");
-                    m_scroll_wnd->AttachChild(pItem);
-                    first = false;
-                }
-
-                pItem = xr_new<CUIStatic>();
-                pItem->SetWndPos(Fvector2().set(0, 0));
-                pItem->SetWndSize(Fvector2().set(m_scroll_wnd->GetWndSize().x, 20.0f));
-                pItem->SetText(action_name);
-                m_scroll_wnd->AttachChild(pItem);
-            }
-        }
-        else
-            break;
-    }
-}
-
-bool CUIKeyBinding::IsActionExist(LPCSTR action, CUIXml& xml_doc)
-{
-    bool ret = false;
-    int groupsCount = xml_doc.GetNodesNum("", 0, "group");
-
-    for (int i = 0; i < groupsCount; i++)
-    {
-        // add group items
-        int commandsCount = xml_doc.GetNodesNum("group", i, "command");
-        XML_NODE* tab_node = xml_doc.NavigateToNode("group", i);
-        xml_doc.SetLocalRoot(tab_node);
-
-        for (int j = 0; j < commandsCount; j++)
-        {
-            // first field of list item
-            shared_str command_id = xml_doc.ReadAttrib("command", j, "exe");
-            if (0 == xr_strcmp(action, *command_id))
-            {
-                ret = true;
-                break;
-            }
-        }
-        xml_doc.SetLocalRoot(xml_doc.GetRoot());
-        if (ret)
-            break;
-    }
-    return ret;
-}
-#endif

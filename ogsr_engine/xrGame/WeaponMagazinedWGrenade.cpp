@@ -1,23 +1,21 @@
-#include "stdafx.h"
-#include "weaponmagazinedwgrenade.h"
+#include "StdAfx.h"
+#include "WeaponMagazinedWGrenade.h"
+#include "alife_version.h"
 #include "HUDManager.h"
-#include "entity.h"
+#include "Entity.h"
 #include "ParticlesObject.h"
 #include "GrenadeLauncher.h"
-#include "xrserver_objects_alife_items.h"
+#include "xrServer_Objects_ALife_Items.h"
 #include "ExplosiveRocket.h"
 #include "Actor_Flags.h"
 #include "xr_level_controller.h"
-#include "level.h"
+#include "Level.h"
 #include "../Include/xrRender/Kinematics.h"
 #include "object_broker.h"
 #include "game_base_space.h"
 #include "MathUtils.h"
 #include "clsid_game.h"
 #include "player_hud.h"
-#ifdef DEBUG
-#include "phdebug.h"
-#endif
 
 #include "game_object_space.h"
 #include "script_callback_ex.h"
@@ -258,8 +256,8 @@ bool CWeaponMagazinedWGrenade::Action(s32 cmd, u32 flags)
     return false;
 }
 
-#include "inventory.h"
-#include "inventoryOwner.h"
+#include "Inventory.h"
+#include "InventoryOwner.h"
 void CWeaponMagazinedWGrenade::state_Fire(float dt)
 {
     VERIFY(fTimeToFire > 0.f);
@@ -274,18 +272,6 @@ void CWeaponMagazinedWGrenade::state_Fire(float dt)
 
         if (H_Parent())
         {
-#ifdef DEBUG
-            CInventoryOwner* io = smart_cast<CInventoryOwner*>(H_Parent());
-            if (NULL == io->inventory().ActiveItem())
-            {
-                Log("current_state", GetState());
-                Log("next_state", GetNextState());
-                Log("state_time", m_dwStateTime);
-                Log("item_sect", cNameSect().c_str());
-                Log("H_Parent", H_Parent()->cNameSect().c_str());
-            }
-#endif
-
             smart_cast<CEntity*>(H_Parent())->g_fireParams(this, p1, d);
         }
         else
@@ -339,17 +325,6 @@ void CWeaponMagazinedWGrenade::SwitchState(u32 S)
 
         if (E)
         {
-#ifdef DEBUG
-            CInventoryOwner* io = smart_cast<CInventoryOwner*>(H_Parent());
-            if (NULL == io->inventory().ActiveItem())
-            {
-                Log("current_state", GetState());
-                Log("next_state", GetNextState());
-                Log("state_time", m_dwStateTime);
-                Log("item_sect", cNameSect().c_str());
-                Log("H_Parent", H_Parent()->cNameSect().c_str());
-            }
-#endif
             E->g_fireParams(this, p1, d);
         }
 
@@ -377,16 +352,7 @@ void CWeaponMagazinedWGrenade::SwitchState(u32 S)
                 Fvector Transference;
                 Transference.mul(d, RQ.range);
                 Fvector res[2];
-#ifdef DEBUG
-//.				DBG_OpenCashedDraw();
-//.				DBG_DrawLine(p1,Fvector().add(p1,d),D3DCOLOR_XRGB(255,0,0));
-#endif
                 u8 canfire0 = TransferenceAndThrowVelToThrowDir(Transference, CRocketLauncher::m_fLaunchSpeed, EffectiveGravity(), res);
-#ifdef DEBUG
-//.				if(canfire0>0)DBG_DrawLine(p1,Fvector().add(p1,res[0]),D3DCOLOR_XRGB(0,255,0));
-//.				if(canfire0>1)DBG_DrawLine(p1,Fvector().add(p1,res[1]),D3DCOLOR_XRGB(0,0,255));
-//.				DBG_ClosedCashedDraw(30000);
-#endif
 
                 if (canfire0 != 0)
                 {
@@ -881,7 +847,7 @@ void CWeaponMagazinedWGrenade::load(IReader& input_packet)
 
     load_data(m_bGrenadeMode, input_packet);
     load_data(iAmmoElapsed2, input_packet);
-    if (ai().get_alife()->header().version() >= 5)
+    if (alife_version() >= 5)
         load_data(m_ammoType2, input_packet);
     // Msg( "~~[%s][%s] loaded: m_bGrenadeMode: [%d], iAmmoElapsed2: [%d], m_ammoType2: [%u]", __FUNCTION__, this->Name(), m_bGrenadeMode, iAmmoElapsed2, m_ammoType2 );
 }

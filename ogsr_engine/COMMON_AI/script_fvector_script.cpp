@@ -6,12 +6,13 @@
 //	Description : Script float vector script export
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "script_fvector.h"
 
 using namespace luabind;
 
 
+template <>
 void CScriptFvector::script_register(lua_State* L)
 {
     module(L)[

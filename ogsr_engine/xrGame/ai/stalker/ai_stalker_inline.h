@@ -34,15 +34,6 @@ IC CStalkerMovementManager& CAI_Stalker::movement() const
     return (*m_movement_manager);
 }
 
-IC bool CAI_Stalker::frame_check(u32& frame)
-{
-    if (Device.dwFrame == frame)
-        return (false);
-
-    frame = Device.dwFrame;
-    return (true);
-}
-
 IC bool CAI_Stalker::group_behaviour() const { return (m_group_behaviour); }
 
 IC CWeaponShotEffector& CAI_Stalker::weapon_shot_effector() const
@@ -90,8 +81,6 @@ IC const bool& CAI_Stalker::throw_enabled()
 
     return (m_throw_enabled);
 }
-
-IC const u32& CAI_Stalker::last_throw_time() const { return (m_last_throw_time); }
 
 IC const bool& CAI_Stalker::can_throw_grenades() const { return (m_can_throw_grenades); }
 

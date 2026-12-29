@@ -1,18 +1,18 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 
 #include "PHDynamicData.h"
 #include "ExtendedGeom.h"
-#include "tri-colliderKNoOPC\__aabb_tri.h"
+#include "tri-colliderknoopc/__aabb_tri.h"
 #include "PHSimpleCharacter.h"
 #include "PHContactBodyEffector.h"
-#include "ui/uistatic.h"
+#include "ui/UIStatic.h"
 #include "SpaceUtils.h"
 #include "PhysicsGamePars.h"
 #include "MathUtils.h"
-#include "level.h"
-#include "../xr_3da/gamemtllib.h"
-#include "gameobject.h"
-#include "physicsshellholder.h"
+#include "Level.h"
+#include "../xr_3da/GameMtlLib.h"
+#include "GameObject.h"
+#include "PhysicsShellHolder.h"
 #include "../Include/xrRender/Kinematics.h"
 #include "PHSimpleCharacterInline.h"
 #include "DamageSource.h"
@@ -22,9 +22,6 @@
 //#include "phvalide.h"
 
 IC bool PhOutOfBoundaries(const Fvector& v) { return v.y < phBoundaries.y1; }
-#ifdef DEBUG
-#include "debug_renderer.h"
-#endif
 
 const float LOSE_CONTROL_DISTANCE = 0.5f; // fly distance to lose control
 const float CLAMB_DISTANCE = 0.5f;
@@ -540,22 +537,12 @@ void CPHSimpleCharacter::PhTune(dReal step)
     m_elevator_state.PhTune(step);
     b_air_contact_state = !is_contact;
 
-#ifdef DEBUG
-    if (ph_dbg_draw_mask.test(phDbgCharacterControl))
-    {
-        if (b_air_contact_state)
-            DBG_DrawPoint(cast_fv(dBodyGetPosition(m_body)), m_radius, D3DCOLOR_XRGB(255, 0, 0));
-    }
-#endif
     bool b_good_graund = b_valide_ground_contact && m_ground_contact_normal[1] > M_SQRT1_2;
 
     dxGeomUserData* ud = dGeomGetUserData(m_wheel);
     if ((ud->pushing_neg || ud->pushing_b_neg) && !b_death_pos)
     {
         b_death_pos = true;
-        //#ifdef DEBUG
-        //		Msg("death pos %f2.2,%f2.2,%f2.2",ud->last_pos[0],ud->last_pos[1],ud->last_pos[2]);
-        //#endif
         Fvector pos;
         pos.set(cast_fv(dBodyGetPosition(m_body)));
         Fvector d;
@@ -674,22 +661,6 @@ void CPHSimpleCharacter::PhTune(dReal step)
             dBodyAddForce(m_body, -sidedir[0] * vProj * (500.f + 200.f * b_clamb_jump) * m_friction_factor,
                           -m.mass * (50.f) * (!b_lose_control && !(is_contact || (b_any_contacts))), //&&!b_climb
                           -sidedir[2] * vProj * (500.f + 200.f * b_clamb_jump) * m_friction_factor);
-#ifdef DEBUG
-        if (ph_dbg_draw_mask.test(phDbgCharacterControl))
-        {
-            DBG_DrawLine(cast_fv(dBodyGetPosition(m_body)), Fvector().add(cast_fv(dBodyGetPosition(m_body)), Fvector().mul(cast_fv(sidedir), 1.f)), D3DCOLOR_XRGB(0, 0, 255));
-            DBG_DrawLine(cast_fv(dBodyGetPosition(m_body)), Fvector().add(cast_fv(dBodyGetPosition(m_body)), Fvector().mul(cast_fv(m_control_force), 1.f / 19.6f)),
-                         D3DCOLOR_XRGB(0, 0, 255));
-            DBG_DrawLine(cast_fv(dBodyGetPosition(m_body)), Fvector().add(cast_fv(dBodyGetPosition(m_body)), Fvector().mul(cast_fv(dBodyGetForce(m_body)), 1.f / 19.6f)),
-                         D3DCOLOR_XRGB(255, 0, 0));
-        }
-#endif
-        // if(b_clamb_jump){
-        // accurate_normalize(m_control_force);
-        // dReal proj=dDOT(m_control_force,chVel);
-        // if(proj<0.f)
-        //		dBodyAddForce(m_body,-chVel[0]*500.f,-chVel[1]*500.f,-chVel[2]*500.f);
-        //		}
     }
 
     if (b_jumping)
@@ -723,13 +694,6 @@ void CPHSimpleCharacter::PhTune(dReal step)
     // }
 
     BodyCutForce(m_body, 5.f, 0.f);
-#ifdef DEBUG
-    if (ph_dbg_draw_mask.test(phDbgCharacterControl))
-    {
-        DBG_DrawLine(cast_fv(dBodyGetPosition(m_body)), Fvector().add(cast_fv(dBodyGetPosition(m_body)), Fvector().mul(cast_fv(dBodyGetForce(m_body)), 1.f / 19.6f)),
-                     D3DCOLOR_XRGB(255, 0, 128));
-    }
-#endif
 }
 
 const float CHWON_ACCLEL_SHIFT = 0.4f;
@@ -832,19 +796,6 @@ bool CPHSimpleCharacter::ValidateWalkOnMesh()
     obb_fb.set(m_radius * 0.5f, m_radius * 2.f, m_radius * 0.7f);
     Fvector obb;
     obb.set(m_radius * 0.5f, m_radius, m_radius * 0.7f);
-#ifdef DEBUG
-    if (ph_dbg_draw_mask.test(phDbgCharacterControl))
-    {
-        Fmatrix m;
-        m.identity();
-        m.i.set(sd_dir);
-        m.k.set(accel);
-        m.c.set(center);
-        DBG_DrawOBB(m, obb, D3DCOLOR_XRGB(0, 255, 0));
-        m.c.set(center_forbid);
-        DBG_DrawOBB(m, obb_fb, D3DCOLOR_XRGB(255, 0, 0));
-    }
-#endif
 
     // if(XRC.r_end()!=XRC.r_begin()) return false;
     CDB::RESULT* R_begin = XRC.r_begin();
@@ -860,12 +811,6 @@ bool CPHSimpleCharacter::ValidateWalkOnMesh()
         {
             if (test_sides(center_forbid, sd_dir, accel, obb_fb, Res->id))
             {
-#ifdef DEBUG
-                if (ph_dbg_draw_mask.test(phDbgCharacterControl))
-                {
-                    DBG_DrawTri(Res, D3DCOLOR_XRGB(255, 0, 0));
-                }
-#endif
                 b_side_contact = true;
                 return false;
             }
@@ -889,12 +834,6 @@ bool CPHSimpleCharacter::ValidateWalkOnMesh()
         {
             if (test_sides(center, sd_dir, accel, obb, Res->id))
             {
-#ifdef DEBUG
-                if (ph_dbg_draw_mask.test(phDbgCharacterControl))
-                {
-                    DBG_DrawTri(Res, D3DCOLOR_XRGB(0, 255, 0));
-                }
-#endif
                 return true;
             }
         }
@@ -1068,9 +1007,6 @@ void CPHSimpleCharacter::SetVelocity(Fvector vel)
     {
         float mag = _sqrt(sq_mag);
         vel.mul(default_l_limit / mag);
-#ifdef DEBUG
-        Msg("set velocity magnitude is too large %f", mag);
-#endif
     }
     dBodySetLinearVel(m_body, vel.x, vel.y, vel.z);
 }
@@ -1086,38 +1022,6 @@ void CPHSimpleCharacter::SetMas(dReal mass)
     dMassAdjust(&m, mass);
     dBodySetMass(m_body, &m);
 }
-#ifdef DEBUG
-void CPHSimpleCharacter::OnRender()
-{
-    if (!b_exist)
-        return;
-    Fmatrix m;
-    m.identity();
-    Fvector n = *(Fvector*)m_ground_contact_normal;
-    n.mul(100.f);
-    Fvector pos;
-    GetPosition(pos);
-    pos.y += m_radius;
-    Level().debug_renderer().draw_line(m, pos, *(Fvector*)m_control_force, color_rgba(256, 0, 0, 1));
-    Level().debug_renderer().draw_line(m, pos, n, 0xefffffff);
-
-    Fvector scale;
-    scale.set(0.35f, 0.35f, 0.35f);
-    Fmatrix M;
-    M.identity();
-    M.scale(scale);
-    M.c.set(pos);
-
-    Level().debug_renderer().draw_ellipse(M, 0xffffffff);
-
-#ifdef DRAW_BOXES
-    Level().debug_renderer().draw_aabb(m_bcenter, m_AABB.x, m_AABB.y, m_AABB.z, D3DCOLOR_XRGB(0, 0, 255));
-    Level().debug_renderer().draw_aabb(m_bcenter_forbid, m_AABB_forbid.x, m_AABB_forbid.y, m_AABB_forbid.z, D3DCOLOR_XRGB(255, 0, 0));
-#endif
-    /// M.c.set(0.f,1.f,0.f);
-    // Level().debug_renderer().draw_ellipse(M, 0xffffffff);
-}
-#endif
 
 EEnvironment CPHSimpleCharacter::CheckInvironment()
 {
@@ -1345,14 +1249,6 @@ u16 CPHSimpleCharacter::RetriveContactBone()
     {
         collide::rq_result* R = RQR.r_begin();
         contact_bone = (u16)R->element;
-        // int y=result.r_count();
-        // for (int k=0; k<y; ++k)
-        //{
-        //	ICollisionForm::RayQuery::Result* R = result.r_begin()+k;
-        //	if(is_Door(R->element,i))
-        //	{
-        //		i->second.Use();
-        //		return false;
 
         //	}
         //}
@@ -1694,16 +1590,6 @@ void CPHSimpleCharacter::SCollisionDamageInfo::HitDir(Fvector& dir) const
     dir.set(m_damege_contact.geom.normal[0] * m_dmc_signum, m_damege_contact.geom.normal[1] * m_dmc_signum, m_damege_contact.geom.normal[2] * m_dmc_signum);
 }
 
-// u16 CPHSimpleCharacter::SCollisionDamageInfo::DamageInitiatorID() const
-//{
-//	//if(!m_object)
-//				//return u16(-1);
-//	CPhysicsShellHolder* object =static_cast<CPhysicsShellHolder*>(Level().Objects.net_Find(m_obj_id));
-//	if(!object)return u16(-1);
-//	IDamageSource* ds=m_object->cast_IDamageSource();
-//	if(ds) return ds->Initiator();
-//	return u16(-1);
-// }
 void CPHSimpleCharacter::SCollisionDamageInfo::Reinit()
 {
     // m_damege_contact;
@@ -1729,16 +1615,6 @@ void CPHSimpleCharacter::GetSmothedVelocity(Fvector& vvel)
         return;
     }
     vvel.set(m_last_move);
-
-    // if(IsEnabled()&&m_count<m_frames)
-    //{
-    //	vvel.set(m_mean_velocity.sum);
-    //	vvel.mul(1.f/(m_frames-m_count)/fixed_step);
-    // }
-    // else
-    //{
-    //	GetSavedVelocity(vvel);
-    // }
 }
 ALife::EHitType CPHSimpleCharacter::HitType() const
 {
@@ -1793,7 +1669,9 @@ bool CPHSimpleCharacter::UpdateRestrictionType(CPHCharacter* ach)
     restrictor_depth = 0.f;
     // bool state=IsEnabled();
 
-    ph_world->Freeze();
+    // Three ways out of this function, one freeze. The guard covers the fourth --
+    // a fault inside StepTouch/Step, which run game code.
+    ph_world_freeze_scope freeze;
     ERestrictionType old = m_restriction_type;
     m_restriction_type = m_new_restriction_type;
     AddObjectContactCallback(TestRestrictorContactCallbackFun);
@@ -1803,7 +1681,7 @@ bool CPHSimpleCharacter::UpdateRestrictionType(CPHCharacter* ach)
     if (restrictor_depth < resolve_depth)
     {
         RemoveObjectContactCallback(TestRestrictorContactCallbackFun);
-        ph_world->UnFreeze();
+        freeze.unfreeze();
         ach->SwitchInInitContact();
         // if(!state)Disable();
         return true;
@@ -1821,7 +1699,7 @@ bool CPHSimpleCharacter::UpdateRestrictionType(CPHCharacter* ach)
         if (restrictor_depth < resolve_depth)
         {
             RemoveObjectContactCallback(TestRestrictorContactCallbackFun);
-            ph_world->UnFreeze();
+            freeze.unfreeze();
             ach->SwitchInInitContact();
             // if(!state)Disable();
             return true;
@@ -1829,13 +1707,9 @@ bool CPHSimpleCharacter::UpdateRestrictionType(CPHCharacter* ach)
     }
     RemoveObjectContactCallback(TestRestrictorContactCallbackFun);
     ach->SwitchInInitContact();
-    ph_world->UnFreeze();
+    freeze.unfreeze();
     // if(!state)Disable();
     m_new_restriction_type = old;
-#ifdef DEBUG
-    if (ph_dbg_draw_mask1.test(ph_m1_DbgActorRestriction))
-        Msg("restriction can not change change small -> large");
-#endif
     return false;
 }
 bool CPHSimpleCharacter::TouchRestrictor(ERestrictionType rttype)

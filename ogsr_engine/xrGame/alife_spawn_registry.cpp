@@ -6,7 +6,7 @@
 //	Description : ALife spawn registry
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "alife_spawn_registry.h"
 #include "object_broker.h"
 #include "game_base.h"
@@ -41,7 +41,6 @@ void CALifeSpawnRegistry::save(IWriter& memory_stream)
     memory_stream.close_chunk();
 
     memory_stream.open_chunk(1);
-    // save_updates				(memory_stream); ???
     memory_stream.close_chunk();
 
     memory_stream.close_chunk();
@@ -124,24 +123,6 @@ void CALifeSpawnRegistry::load(IReader& file_stream, xrGUID* save_guid)
     m_spawns.load(*chunk);
     chunk->close();
 
-#if 0
-	SPAWN_GRAPH::vertex_iterator			I = m_spawns.vertices().begin();
-	SPAWN_GRAPH::vertex_iterator			E = m_spawns.vertices().end();
-	for ( ; I != E; ++I) {
-		luabind::wrap_base		*base = smart_cast<luabind::wrap_base*>(&(*I).second->data()->object());
-		if (!base)
-			continue;
-
-		if (xr_strcmp((*I).second->data()->object().name_replace(),"rostok_stalker_outfit"))
-			continue;
-
-		dummy					*_dummy = (dummy*)((void*)base->m_self.m_impl);
-		lua_State				**_state = &_dummy->state;
-		Msg						("0x%08x",*(int*)&_state);
-		break;
-	}
-#endif
-
     //chunk = file_stream.open_chunk(2);
     //load_data(m_artefact_spawn_positions, *chunk);
     //chunk->close();
@@ -177,28 +158,6 @@ void CALifeSpawnRegistry::load(IReader& file_stream, xrGUID* save_guid)
 
     Msg("* %d spawn points are successfully loaded", m_spawns.vertex_count());
 }
-
-// void CALifeSpawnRegistry::save_updates		(IWriter &stream)
-//{
-//	SPAWN_GRAPH::vertex_iterator			I = m_spawns.vertices().begin();
-//	SPAWN_GRAPH::vertex_iterator			E = m_spawns.vertices().end();
-//	for ( ; I != E; ++I) {
-//		stream.open_chunk					((*I).second->vertex_id());
-//		(*I).second->data()->save_update	(stream);
-//		stream.close_chunk					();
-//	}
-// }
-//
-// void CALifeSpawnRegistry::load_updates		(IReader &stream)
-//{
-//	u32								vertex_id;
-//	for (IReader *chunk = stream.open_chunk_iterator(vertex_id); chunk; chunk = stream.open_chunk_iterator(vertex_id,chunk)) {
-//		VERIFY						(u32(ALife::_SPAWN_ID(-1)) > vertex_id);
-//		const SPAWN_GRAPH::CVertex	*vertex = m_spawns.vertex(ALife::_SPAWN_ID(vertex_id));
-//		VERIFY						(vertex);
-//		vertex->data()->load_update	(*chunk);
-//	}
-// }
 
 void CALifeSpawnRegistry::build_root_spawns()
 {
@@ -243,25 +202,10 @@ void CALifeSpawnRegistry::build_story_spawns()
 
         if (object->m_spawn_story_id != INVALID_SPAWN_STORY_ID)
         {
-#ifdef USE_STORY_ID_AS_SPAWN_ID
-            //Особо умные могут назначить одинаковые спавн айди куче разных объектов.
-            ASSERT_FMT(m_spawn_story_ids.find(object->m_spawn_story_id) == m_spawn_story_ids.end(), "!!Twoy allspawn - xyina, davai po novoy!");
-#endif
             // Msg("--[%s] Adding spawn_id to object: [%s] spawn_story_id: [%u] story_id: [%u] object_id: [%u]", __FUNCTION__, object->name_replace(), object->m_spawn_story_id,
             // object->m_story_id, id);
             m_spawn_story_ids.emplace(object->m_spawn_story_id, id);
         }
-#ifdef USE_STORY_ID_AS_SPAWN_ID
-        else if (object->m_story_id != INVALID_STORY_ID)
-        {
-            //Особо умные могут назначить одинаковые спавн/стори айди куче разных объектов либо разные одному и тому же.
-            ASSERT_FMT(m_spawn_story_ids.find(object->m_story_id) == m_spawn_story_ids.end(), "!!Twoy allspawn - xyina, davai po novoy!");
-
-            // Msg("~~[%s] Adding spawn_id (story_id) to object: [%s] spawn_story_id: [%u] story_id: [%u] object_id: [%u]", __FUNCTION__, object->name_replace(),
-            // object->m_spawn_story_id, object->m_story_id, id);
-            m_spawn_story_ids.emplace(object->m_story_id, id);
-        }
-#endif
     }
 }
 

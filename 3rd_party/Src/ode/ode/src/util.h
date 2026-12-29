@@ -25,6 +25,9 @@
 
 #include "objects.h"
 #include "float.h"
+#ifndef _MSC_VER
+#include <cmath> // std::fpclassify (dValid); glibc's headers pulled it in by accident, bionic's don't
+#endif
 
 void dInternalHandleAutoDisabling (dxWorld *world, dReal stepsize);
 extern "C"
@@ -40,9 +43,14 @@ void dxProcessIslands (dxWorld *world, dReal stepsize, dstepper_fn_t stepper);
 inline bool		dValid	(const float x)
 {
 	// check for: Signaling NaN, Quiet NaN, Negative infinity ( –INF), Positive infinity (+INF), Negative denormalized, Positive denormalized
+#ifdef _MSC_VER
 	int			cls			= _fpclass		(double(x));
 	if (cls&(_FPCLASS_SNAN+_FPCLASS_QNAN+_FPCLASS_NINF+_FPCLASS_PINF+_FPCLASS_ND+_FPCLASS_PD))	
 		return	false;	
+#else
+	// same classes via std::fpclassify (of the widened double, like the MSVC branch)
+	switch (std::fpclassify(double(x))) { case FP_NAN: case FP_INFINITE: case FP_SUBNORMAL: return false; default: break; }
+#endif
 
 	/*	*****other cases are*****
 	_FPCLASS_NN Negative normalized non-zero 

@@ -9,6 +9,14 @@
 #include "vk_buffer.h"
 #include "HW_Vulkan.h"
 #include "vk_command_buffer.h"
+#include "vk_vram_stats.h"      // Vram::CurrentTag — which subsystem asked for this buffer
+
+extern float ps_r_buf_priority;  // VK_EXT_memory_priority for device-local buffers (vk_console_min.cpp)
+
+#ifdef __SWITCH__
+extern "C" void xr_nx_indirect_register(uint64_t buffer, void* ptr, uint64_t size);
+extern "C" int xr_nx_indirect_unregister(uint64_t buffer);
+#endif
 
 namespace VK
 {
@@ -49,12 +57,53 @@ void CVulkanBuffer::Create(VkDeviceSize size, VkBufferUsageFlags usage, VmaMemor
     VkBufferCreateInfo bufferInfo = {};
     bufferInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
     bufferInfo.size = size;
+    // RT gather fetches two u16 indices per word, including an odd tail.
+    // Keep m_Size logical for uploads, readbacks and pool compaction.
+    if ((usage & VK_BUFFER_USAGE_INDEX_BUFFER_BIT) && (usage & VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT) &&
+        (size & 3u) == 2u && size <= VK_WHOLE_SIZE - 2)
+        bufferInfo.size += 2;
     bufferInfo.usage = usage;
     bufferInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
 
     // VMA allocation info
     VmaAllocationCreateInfo allocInfo = {};
     allocInfo.usage = memUsage;
+
+    // ⭐⭐⭐VK_EXT_memory_priority — EVICTION ORDER, AND IT WAS MISSING HERE ENTIRELY.
+    // Images built through the shared helper are tagged 1.0 ("never evict before
+    // streamable textures", vk_image.cpp) and streamable world textures 0.25
+    // (vk_texture.cpp), which reads like a complete policy — but BUFFERS set nothing
+    // and therefore landed on VMA's 0.5 default. A device-local buffer is not a
+    // second-class citizen of a frame: the world cull meta array is 830 149 entries
+    // x 80 B = 63 MB and is scanned TWICE per frame, and the vertex/index pools are
+    // read by every draw. There is nothing to re-fetch them from either — a demoted
+    // texture costs a mip, a demoted SSBO costs PCIe on every single read.
+    //
+    // ⚠⚠ THIS IS A POLICY FIX, NOT A MEASURED WIN — DO NOT QUOTE MILLISECONDS FOR IT.
+    // It was written while chasing World/Cull, which spent one evening reading 6.9 ms
+    // instead of its usual 0.23 on the same level and the same entry count. Lowering
+    // VRAM pressure (texture_lod 0 -> 3) appeared to cure it 30x, which looked like
+    // proof of eviction. It was not: that state turned out to be INTERMITTENT and
+    // clustered in TIME (good at 14:50 and 15:05, bad 15:26-16:21, good afterwards) —
+    // the "cure" simply coincided with the window ending.
+    // The follow-up killed the theory outright. With r_vram_ballast_mb the heap was
+    // driven to 112-114% of budget ON PURPOSE, and at priority 0.5 (the old default)
+    // World/Cull stayed at 0.22 ms. The knob does not control the pathology, and the
+    // pathology is still unexplained.
+    // What stands on its own is the ASYMMETRY: images ask for 1.0 and buffers asked for
+    // nothing, so a buffer the GPU scans twice a frame ranked below an attachment it may
+    // touch once. Fixing that is right whether or not it ever shows up in a frame time.
+    //
+    // Device-local gets 1.0, matching attachments: the streaming system can and does
+    // rebuild a texture at a lower mip, so textures at 0.25 are the right thing to
+    // spill first, and nothing below that line should be a buffer the GPU reads every
+    // frame. Host-visible/staging keeps the default — it lives in system memory by
+    // construction, so an eviction priority means nothing there.
+    // r_buf_priority makes this an A/B rather than an assertion: 1.0 ships, 0.5 restores
+    // VMA's default (the pre-25-08 behaviour) so the pathology can be reproduced on the
+    // same binary. Read here, at allocation time — set it BEFORE `load`.
+    if (gpuOnly || memUsage == VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE)
+        allocInfo.priority = ps_r_buf_priority;
 
     if (gpuOnly) {
         // GPU-only: DEVICE_LOCAL is REQUIRED and no host access is requested. The
@@ -115,8 +164,35 @@ void CVulkanBuffer::Create(VkDeviceSize size, VkBufferUsageFlags usage, VmaMemor
         bufferInfo.pQueueFamilyIndices   = families;
     }
 
-    VK_CHECK(VK::Vram::CreateBuffer(VulkanHW.m_Allocator, &bufferInfo, &allocInfo,
-                             &m_Buffer, &m_Allocation, nullptr));
+    const VkResult allocationResult = VK::Vram::CreateBuffer(VulkanHW.m_Allocator, &bufferInfo, &allocInfo,
+                                                             &m_Buffer, &m_Allocation, nullptr);
+    if (allocationResult != VK_SUCCESS) {
+        VK_CHECK(allocationResult);
+        m_Buffer = VK_NULL_HANDLE;
+        m_Allocation = nullptr;
+        m_Mapped = nullptr;
+        m_Size = 0;
+        return;
+    }
+
+#ifdef __SWITCH__
+    // Indirect-command buffers must start ZEROED on Horizon. vkCmd*IndirectCount does not exist on Maxwell, so the
+    // renderer's calls are replaced by plain multi-draws of ALL maxDrawCount commands (xr_nx_throw.cpp) -- including the
+    // tail the cull never wrote. Unified memory comes back full of old heap contents, and draws built from that garbage
+    // (random index counts/offsets) fault the GPU, which takes the console down at the first world frame (30-09).
+    // A zeroed command is an empty draw; a leftover one from an earlier frame is a real, harmless one.
+    if ((usage & VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT) && m_Allocation) {
+        void* p = nullptr;
+        if (vmaMapMemory(VulkanHW.m_Allocator, m_Allocation, &p) == VK_SUCCESS && p) {
+            memset(p, 0, size_t(size));
+            vmaFlushAllocation(VulkanHW.m_Allocator, m_Allocation, 0, VK_WHOLE_SIZE);
+            // Stays mapped: the IndirectCount replacement reads the GPU's last count straight from here.
+            xr_nx_indirect_register(uint64_t(reinterpret_cast<uintptr_t>(m_Buffer)), p, uint64_t(size));
+        } else {
+            Msg("![Vulkan] indirect buffer (%llu KB) is not host-mappable -- left uninitialised", (unsigned long long)(size >> 10));
+        }
+    }
+#endif
 
     // Tag the VMA allocation by usage so any leaked buffer is identifiable in the
     // vmaDestroyAllocator leak dump (see vma_impl.cpp). Negligible cost.
@@ -128,6 +204,47 @@ void CVulkanBuffer::Create(VkDeviceSize size, VkBufferUsageFlags usage, VmaMemor
             (usage & VK_BUFFER_USAGE_INDEX_BUFFER_BIT)   ? "buf:index"   :
             (usage & VK_BUFFER_USAGE_TRANSFER_SRC_BIT)   ? "buf:staging" : "buf:other";
         vmaSetAllocationName(VulkanHW.m_Allocator, m_Allocation, tag);
+
+        // ⭐WHERE A BIG BUFFER ACTUALLY LANDED. VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE is a
+        // PREFERENCE: when VRAM is short it silently places the allocation in host memory
+        // and every read then crosses PCIe. Nothing in the API says so, and the symptom
+        // does not look like memory at all — it looks like one compute pass being
+        // inexplicably slow and, worse, CONSTANT (a pass that reads N bytes over PCIe
+        // costs the same no matter what the scene does).
+        //
+        // That is not hypothetical here: World/HZBcull scans the 830 k-entry world meta
+        // array (80 B each = 66 MB) twice a frame and has been sitting at a suspiciously
+        // flat 6.6 ms across two profiling sessions, while 132 MB/frame at real VRAM
+        // bandwidth would be ~0.25 ms. 6.6 ms works out to ~20 GB/s — PCIe, not VRAM.
+        // This line is what turns that arithmetic from a guess into a fact.
+        //
+        // Only for buffers big enough to matter, so a level load prints a handful of
+        // lines rather than hundreds.
+        //
+        // ⚠ The distinction that makes this instrument usable rather than alarming:
+        // "in HOST memory" is a PROBLEM only for a buffer that ASKED for device memory.
+        // Staging and per-frame CPU-written rings live in host memory BY DESIGN, and a
+        // first version of this line flagged them too — which buried the real hits under
+        // false ones. `!` is now raised only when the request was device-local and the
+        // allocation is not, i.e. when VRAM actually ran out.
+        //
+        // The Vram scope tag says WHOSE buffer it is (the same tag the VRAM accounting
+        // buckets by). Without it the log reports "12 MB of vertex data in host memory"
+        // three times and there is no way to tell which subsystem to go look at.
+        if (size >= (8ull << 20)) {
+            VkMemoryPropertyFlags mp = 0;
+            vmaGetAllocationMemoryProperties(VulkanHW.m_Allocator, m_Allocation, &mp);
+            const bool devLocal = (mp & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) != 0;
+            const bool hostVis  = (mp & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) != 0;
+            const bool wantDev  = gpuOnly || memUsage == VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+            const char* scope   = Vram::CurrentTag() ? Vram::CurrentTag() : "-";
+            Msg("%s[VK Vram] %-11s %-10s %4llu MB -> %s%s%s",
+                (wantDev && !devLocal) ? "!" : "",
+                scope, tag, (unsigned long long)(size >> 20),
+                devLocal ? "DEVICE_LOCAL" : "HOST",
+                (devLocal && hostVis) ? " +HOST_VISIBLE (BAR)" : "",
+                wantDev ? " [wanted device]" : " [host by design]");
+        }
     }
 
     // Если буфер создан с MAPPED_BIT, получаем mapped pointer
@@ -150,6 +267,10 @@ void CVulkanBuffer::Destroy()
         Unmap();
     }
 
+#ifdef __SWITCH__
+    if (xr_nx_indirect_unregister(uint64_t(reinterpret_cast<uintptr_t>(m_Buffer))))
+        vmaUnmapMemory(VulkanHW.m_Allocator, m_Allocation); // balance the persistent map taken in Create()
+#endif
     VK::Vram::DestroyBuffer(VulkanHW.m_Allocator, m_Buffer, m_Allocation);
 
     m_Buffer = VK_NULL_HANDLE;
@@ -348,6 +469,25 @@ VkDeviceAddress CVulkanBuffer::GetDeviceAddress() const
     info.sType = VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO;
     info.buffer = m_Buffer;
     return vkGetBufferDeviceAddress(VulkanHW.m_Device, &info);
+}
+
+bool EnsureBuffer(CVulkanBuffer& b, VkDeviceSize need, VkBufferUsageFlags usage, bool gpuOnly)
+{
+    if (b.IsValid() && b.GetSize() >= need) return true;
+    b.Destroy();
+    b.Create(need, usage | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
+             gpuOnly ? VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE : VMA_MEMORY_USAGE_AUTO_PREFER_HOST, gpuOnly);
+    return b.IsValid();
+}
+
+bool WriteHost(CVulkanBuffer& b, const void* src, size_t bytes)
+{
+    void* dst = b.Map();
+    if (!dst) return false;
+    memcpy(dst, src, bytes);
+    b.Flush();
+    b.Unmap();
+    return true;
 }
 
 } // namespace VK

@@ -96,25 +96,7 @@ namespace text_editor
 
 	static inline bool get_caps_lock_state()
 	{
-#if 0
-    static bool first_time = true;
-    static bool is_windows_vista_or_later = false;
-    if (first_time)
-    {
-        first_time = false;
-        OSVERSIONINFO version_info;
-        ZeroMemory(&version_info, sizeof(version_info));
-        version_info.dwOSVersionInfoSize = sizeof(version_info);
-        GetVersionEx(&version_info);
-        is_windows_vista_or_later = version_info.dwMajorVersion >= 6;
-    }
-
-    if (is_windows_vista_or_later)
-        return !!(GetKeyState(VK_CAPITAL) & 1);
-    else
-#else // #if 0
 		return false;
-#endif // #if 0
 	}
 
 	void line_edit_control::update_key_states()
@@ -402,7 +384,7 @@ void line_edit_control::insert_character(char c)
 	void line_edit_control::set_edit(LPCSTR str)
 	{
 		if (!str) str = "";
-		size_t str_size = std::clamp(strlen(str), 0ull, static_cast<size_t>(m_buffer_size - 1));
+		size_t str_size = std::clamp(strlen(str), size_t(0), static_cast<size_t>(m_buffer_size - 1));
 		strncpy_s(m_edit_str, m_buffer_size, str, str_size);
 		m_edit_str[str_size] = 0;
 

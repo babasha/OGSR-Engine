@@ -32,20 +32,12 @@ public:
     //						CUIColorAnimatorWrapper	(const shared_str &animationName, u32 *colorToModify);
     CUIColorAnimatorWrapper(u32* colorToModify);
 
-    // Установить новую цветовую анимацию
-    void SetColorAnimation(const shared_str& animationName);
-    void SetColorToModify(u32* colorToModify);
     // Функция которую необходимо обязательно поместить в Update диалога, для обновления анимации
     void Update();
     void Cyclic(bool cyclic) { isCyclic = cyclic; }
     void Reset();
     u32 GetColor() const { return currColor; }
-    int LastFrame() const { return currFrame; }
-    int TotalFrames() const;
     bool Done() const { return isDone; }
-    void SetDone(bool value) { isDone = value; }
-    void Reverese(bool value);
-    void GoToEnd();
 
 private:
     // Собственно анимация
@@ -70,5 +62,4 @@ private:
     float kRev;
 
 public:
-    CLAItem* GetAnimation() const { return colorAnimation; }
 };

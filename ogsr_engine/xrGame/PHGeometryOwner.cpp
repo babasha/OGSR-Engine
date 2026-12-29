@@ -1,7 +1,7 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "PHGeometryOwner.h"
-#include "..\Include/xrRender/Kinematics.h"
-#include "..\Include/xrRender/KinematicsAnimated.h"
+#include "../Include/xrRender/Kinematics.h"
+#include "../Include/xrRender/KinematicsAnimated.h"
 
 CPHGeometryOwner::CPHGeometryOwner()
 {
@@ -140,6 +140,27 @@ void CPHGeometryOwner::get_mc_kinematics(IKinematics* K, Fvector& mc, float& mas
         add.mul(data.mass);
         mc.add(add);
     }
+    // ⚠⚠⚠Switch (01-10, v86 log): the breakable 'ph_skeleton_object' ragdolls (physics\dead_body\skelet_combine_*) split into
+    // fracture elements whose bones carry ZERO mass. mc*(1/0) = 0*inf = NaN: the mass centre, then (ReAdjustMassPositions)
+    // the geoms, the inertia and the body position all went NaN, merged into one 246-body island and pushed the player
+    // through the ground. A massless set of bones gets the plain mean of their centres and a token mass instead.
+    if (!(mass > 1e-6f) || !_valid(mass))
+    {
+        static u32 s_n = 0;
+        if (s_n++ < 16)
+            Msg("! [PHGeometryOwner] %u geoms of '%s' have total bone mass %f -- mass centre from the plain mean, mass 1", (u32)m_geoms.size(),
+                m_phys_ref_object ? m_phys_ref_object->cNameVisual().c_str() : "?", mass);
+        mc.set(0.f, 0.f, 0.f);
+        u32 n = 0;
+        for (i_geom = m_geoms.begin(); i_geom != e; ++i_geom, ++n)
+            mc.add(K->LL_GetData((*i_geom)->bone_id()).center_of_mass);
+        if (n)
+            mc.mul(1.f / float(n));
+        if (!_valid(mc))
+            mc.set(0.f, 0.f, 0.f);
+        mass = 1.f;
+        return;
+    }
     mc.mul(1.f / mass);
 }
 void CPHGeometryOwner::calc_volume_data()
@@ -206,12 +227,6 @@ void CPHGeometryOwner::add_Shape(const SBoneShape& shape, const Fmatrix& offset)
         Fobb box = shape.box;
         Fmatrix m;
         m.set(offset);
-        // Fmatrix position;
-        // position.set(box.m_rotate);
-        // position.c.set(box.m_translate);
-        // position.mulA(offset);
-        // box.m_rotate.set(position);
-        // box.m_translate.set(position.c);
         box.transform(box, m);
         add_Box(box);
         break;

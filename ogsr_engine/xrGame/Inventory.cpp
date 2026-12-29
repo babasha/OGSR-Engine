@@ -1,19 +1,20 @@
-#include "stdafx.h"
-#include "inventory.h"
-#include "actor.h"
+#include "StdAfx.h"
+#include "Inventory.h"
+#include "Actor.h"
 #include "trade.h"
-#include "weapon.h"
+#include "Weapon.h"
+#include "../xrCore/load_prof.h"   // [oh prof]: inv.activate / inv.action
 
 #include "ui/UIInventoryUtilities.h"
 
 #include "eatable_item.h"
 #include "script_engine.h"
-#include "xrmessages.h"
+#include "xrMessages.h"
 //#include "game_cl_base.h"
 #include "xr_level_controller.h"
-#include "level.h"
+#include "Level.h"
 #include "ai_space.h"
-#include "entitycondition.h"
+#include "EntityCondition.h"
 #include "game_base_space.h"
 #include "clsid_game.h"
 #include "CustomOutfit.h"
@@ -21,9 +22,9 @@
 #include "PDA.h"
 
 #include "UIGameSP.h"
-#include "HudManager.h"
-#include "ui/UIInventoryWnd.h"
-#include "ui/UIPDAWnd.h"
+#include "HUDManager.h"
+#include "ui_rml.h"
+#include "ui/UIPdaWnd.h"
 
 using namespace InventoryUtilities;
 
@@ -164,20 +165,12 @@ void CInventory::Take(CGameObject* pObj, bool bNotActivate, bool strict_placemen
 
         break;
     case eItemPlaceRuck: result = Ruck(pIItem);
-#ifdef DEBUG
-        if (!result)
-            Msg("cant put in ruck item %s", *pIItem->object().cName());
-#endif
 
         break;
     case eItemPlaceSlot:
         if (smart_cast<CActor*>(m_pOwner) && Device.dwPrecacheFrame && m_iActiveSlot == NO_ACTIVE_SLOT && m_iNextActiveSlot == NO_ACTIVE_SLOT)
             bNotActivate = true;
         result = Slot(pIItem, bNotActivate);
-#ifdef DEBUG
-        if (!result)
-            Msg("cant slot in ruck item %s", *pIItem->object().cName());
-#endif
 
         break;
     default:
@@ -473,6 +466,7 @@ void CInventory::Activate_deffered(u32 slot, u32 _frame)
 
 bool CInventory::Activate(u32 slot, EActivationReason reason, bool bForce, bool now)
 {
+    LoadProf::Scope _lp("inv.activate");
     if (m_ActivationSlotReason == eKeyAction && reason == eImportUpdate)
         return false;
 
@@ -579,6 +573,7 @@ PIItem CInventory::ItemFromSlot(u32 slot) const
 
 bool CInventory::Action(s32 cmd, u32 flags)
 {
+    LoadProf::Scope _lp("inv.action");
     if (m_iActiveSlot < m_slots.size() && m_slots[m_iActiveSlot].m_pIItem && m_slots[m_iActiveSlot].m_pIItem->Action(cmd, flags))
         return true;
 
@@ -615,7 +610,7 @@ bool CInventory::Action(s32 cmd, u32 flags)
             else if (g_actor_allow_pda)
             {
                 auto pGameSP = smart_cast<CUIGameSP*>(HUD().GetUI()->UIGame());
-                if (pGameSP->InventoryMenu->IsShown())
+                if (UIRml::ScreenShown("inventory"))
                     break;
                 pGameSP->PdaMenu->SetActiveSubdialog(cmd == kACTIVE_JOBS ? eptQuests : (cmd == kMAP ? eptMap : eptContacts));
                 Activate(PDA_SLOT, eKeyAction);
@@ -635,7 +630,7 @@ void CInventory::Update()
     // соотв. и слотов под арты как бы нет. Вот поэтому до первого апдейта CInventory актора считаем, что все слоты для артов доступны ( см. CInventory::BeltSlotsCount() )
     // По моим наблюдениям на момент первого апдейта CInventory, все предметы в инвентаре актора уже вышли в онлайн.
     if (smart_cast<CActor*>(m_pOwner) && (++UpdatesCount == 1))
-        smart_cast<CUIGameSP*>(HUD().GetUI()->UIGame())->InventoryMenu->UpdateOutfit();
+        TrimBeltToOutfit();
 
     bool bActiveSlotVisible;
 
@@ -1050,6 +1045,25 @@ u32 CInventory::BeltSlotsCount() const
 
     // см. комментарии в CInventory::Update()
     return UpdatesCount ? m_iMinBelt : m_iMaxBelt;
+}
+
+void CInventory::TrimBeltToOutfit()
+{
+    if (m_keep_belt_once)
+    { // so that a suit swapped for a suit does not dump the artefacts into the bag
+        m_keep_belt_once = false;
+        return;
+    }
+
+    const u32 new_slots_count = BeltSlotsCount();
+    bool modified{};
+    while (m_belt.size() > new_slots_count)
+    {
+        Ruck(m_belt.back());
+        modified = true;
+    }
+    if (modified)
+        UIRml::InvInvalidate();
 }
 
 void CInventory::AddAvailableItems(TIItemContainer& items_container, bool for_trade) const

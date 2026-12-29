@@ -7,10 +7,7 @@
 #include "AnimationKeyCalculate.h"
 #include "SkeletonX.h"
 #include "../../xr_3da/fmesh.h"
-
-#ifdef DEBUG
-#include "../../xrcore/dump_string.h"
-#endif
+#include "../../xrCore/load_prof.h"   // per-spawn breakdown (kin.anim / anim.*)
 
 extern int psSkeletonUpdate;
 
@@ -78,7 +75,8 @@ static LPCSTR name_bool(BOOL v)
 
 static LPCSTR name_blend_type(CBlend::ECurvature blend)
 {
-    constexpr xr_token token_blend[] = {{"eFREE_SLOT", CBlend::eFREE_SLOT}, {"eAccrue", CBlend::eAccrue}, {"eFalloff", CBlend::eFalloff}, {"eFORCEDWORD", CBlend::eFORCEDWORD}};
+    constexpr xr_token token_blend[] = {
+        {"eFREE_SLOT", CBlend::eFREE_SLOT}, {"eAccrue", CBlend::eAccrue}, {"eFalloff", CBlend::eFalloff}, {"eManual", CBlend::eManual}, {"eFORCEDWORD", int(CBlend::eFORCEDWORD)}};
     return get_token_name(token_blend, blend);
 }
 
@@ -334,8 +332,44 @@ CBlend* CKinematicsAnimated::LL_PlayCycle(u16 part, MotionID motion_ID, BOOL bMi
         else
             LL_CloseCycle(part, 1 << channel);
     }
+    // ⭐⭐Nothing that arrives over the wire may be allowed to be fatal.
+    //
+    // blend_cycles[part] is a fixed svector of MAX_BLENDED*MAX_CHANNELS, and its
+    // push_back asserts rather than grows -- so overflowing it takes the process
+    // down inside xrCore, with a stack that names svector and not the animation
+    // that filled it. It fills because the code above FADES the outgoing cycle
+    // instead of closing it: a cycle restarted faster than it can fade out never
+    // leaves, and every restart adds one. A stream of network events on an item
+    // in the player's hands restarts a HUD animation exactly that way, which is
+    // what killed the client twice in the 01-08 session.
+    //
+    // Retiring the oldest cycle is not a fix for whatever is restarting the
+    // animation -- that is a separate hunt, and the log line below is deliberate
+    // so it stays visible. It is the guarantee that the hunt can be conducted
+    // from a running client instead of a crash dump.
+    //
+    // ⚠It must not bail out by returning nullptr: player_hud::anim_play does
+    // R_ASSERT(B) on the result and would simply die one frame later instead.
+    if (blend_cycles[part].size() >= MAX_BLENDED * MAX_CHANNELS)
+    {
+        static u32 s_evicted = 0;
+        static u32 s_last_ms = 0;
+        const bool freed = FreeOldestCycle(part, channel);
+        ++s_evicted;
+        if (s_evicted <= 4 || Device.dwTimeGlobal - s_last_ms >= 1000)
+        {
+            Msg("! [blend] '%s' part %u channel %u is full (%u cycles) -- retired the oldest%s; %u evictions so far", *getDebugName(), part, channel,
+                blend_cycles[part].size(), freed ? "" : " FAILED", s_evicted);
+            s_last_ms = Device.dwTimeGlobal;
+        }
+        if (!freed)
+            return nullptr; // nothing to retire: the list is not the problem
+    }
+
     const CPartDef& P = (*m_Partition)[part];
     CBlend* B = IBlend_Create();
+    if (!B)
+        return nullptr;
 
     IBlendSetup(*B, part, channel, motion_ID, bMixing, blendAccrue, blendFalloff, Speed, noloop, Callback, CallbackParam);
     for (const unsigned int bone : P.bones)
@@ -434,12 +468,44 @@ CBlend* CKinematicsAnimated::LL_PlayFX(u16 bone, MotionID motion_ID, float blend
         bone = iRoot;
 
     CBlend* B = IBlend_Create();
+    if (!B)
+        return nullptr; // this path already returns null when it is out of room
 
     IFXBlendSetup(*B, motion_ID, blendAccrue, blendFalloff, Power, Speed, bone);
     Bone_Motion_Start((*bones)[bone], B);
 
     blend_fx.push_back(B);
     return B;
+}
+
+bool CKinematicsAnimated::FreeOldestCycle(int part, u8 prefer_channel)
+{
+    const u16 first = (part < 0) ? 0 : u16(part);
+    const u16 last = (part < 0) ? MAX_PARTS : u16(part + 1);
+
+    // Oldest first: push_back appends, so index 0 is the cycle that has been
+    // waiting to fade out the longest and is the least likely to be the one
+    // anybody is still looking at. Two passes -- the channel under pressure
+    // first, so a torso overlay is not sacrificed to a locomotion storm.
+    for (int pass = 0; pass < 2; ++pass)
+    {
+        for (u16 p = first; p < last; ++p)
+        {
+            BlendSVec& list = blend_cycles[p];
+            for (u32 i = 0; i < list.size(); ++i)
+            {
+                CBlend* B = list[i];
+                if (!B)
+                    continue;
+                if (pass == 0 && B->channel != prefer_channel)
+                    continue;
+                DestroyCycle(*B); // frees the pool slot and detaches it from the bones
+                list.erase(i);
+                return true;
+            }
+        }
+    }
+    return false;
 }
 
 void CKinematicsAnimated::DestroyCycle(CBlend& B)
@@ -476,16 +542,6 @@ void CKinematicsAnimated::LL_UpdateTracks(float dt, bool b_force, bool leave_ble
                 E = blend_cycles[part].end();
                 I--;
             }
-            // else{
-            //	CMotionDef* m_def						= m_Motions[B.motionID.slot].motions.motion_def(B.motionID.idx);
-            //	float timeCurrent						= B.timeCurrent;
-            //	xr_vector<motion_marks>::iterator it	= m_def->marks.begin();
-            //	xr_vector<motion_marks>::iterator it_e	= m_def->marks.end();
-            //	for(;it!=it_e; ++it)
-            //	{
-            //		if( (*it).pick_mark(timeCurrent) )
-            //	}
-            // }
         }
     }
 
@@ -639,12 +695,28 @@ CBlend* CKinematicsAnimated::IBlend_Create()
     for (; I != E; I++)
         if (I->blend_state() == CBlend::eFREE_SLOT)
             return I;
-    FATAL("Too many blended motions requisted");
+
+    // The same reasoning as the guard in LL_PlayCycle, one level down: the pool
+    // is shared by all four partitions, so it can run dry even when no single
+    // partition's list is full. Retiring the oldest cycle anywhere frees exactly
+    // one slot, which is exactly what the caller is asking for.
+    if (FreeOldestCycle(-1, 0))
+    {
+        for (I = blend_pool.begin(), E = blend_pool.end(); I != E; I++)
+            if (I->blend_state() == CBlend::eFREE_SLOT)
+                return I;
+    }
+
+    // Still nothing: the pool is full of blends nobody is tracking, which is a
+    // different defect from a storm and worth saying out loud rather than
+    // dying on. The caller handles a null.
+    Msg("! [blend] '%s': the blend pool (%u) is exhausted and nothing could be retired", *getDebugName(), u32(MAX_BLENDED_POOL));
     return nullptr;
 }
 
 void CKinematicsAnimated::Load(const char* N, IReader* data, u32 dwFlags)
 {
+    LoadProf::Scope _lpAnim("kin.anim");
     inherited::Load(N, data, dwFlags);
 
     // Globals
@@ -750,11 +822,14 @@ void CKinematicsAnimated::Load(const char* N, IReader* data, u32 dwFlags)
         {
             const auto nm = s.c_str();
             string_path fn;
-            if (!FS.exist(fn, fsgame::level, nm))
             {
-                if (!FS.exist(fn, fsgame::game_meshes, nm))
+                LoadProf::Scope _lp("anim.find");
+                if (!FS.exist(fn, fsgame::level, nm))
                 {
-                    FATAL("Can't find motion file [%s]", nm);
+                    if (!FS.exist(fn, fsgame::game_meshes, nm))
+                    {
+                        FATAL("Can't find motion file [%s]", nm);
+                    }
                 }
             }
             // Check compatibility
@@ -762,7 +837,11 @@ void CKinematicsAnimated::Load(const char* N, IReader* data, u32 dwFlags)
             bool create_res = true;
             if (!g_pMotionsContainer->has(nm))
             { // optimize fs operations
-                IReader* MS = FS.r_open(fn);
+                IReader* MS;
+                {
+                    LoadProf::Scope _lp("anim.read");
+                    MS = FS.r_open(fn);
+                }
                 create_res = m_Motions.back().motions.create(nm, MS, bones);
                 FS.r_close(MS);
             }
@@ -863,24 +942,6 @@ void CKinematicsAnimated::LL_BoneMatrixBuild(CBoneInstance& bi, const Fmatrix* p
     Fmatrix RES;
     RES.mk_xform(Result.Q, Result.T);
     bi.mTransform.mul_43(*parent, RES);
-#ifdef DEBUG
-    if (!check_scale(RES))
-    {
-        VERIFY(check_scale(bi.mTransform));
-    }
-    VERIFY(_valid(bi.mTransform));
-    Fbox dbg_box;
-    float box_size = 100000.f;
-    dbg_box.set(-box_size, -box_size, -box_size, box_size, box_size, box_size);
-    // VERIFY(dbg_box.contains(bi.mTransform.c));
-    VERIFY(dbg_box.contains(bi.mTransform.c), (make_string("model: %s has strange bone position, matrix : ", getDebugName().c_str()) + get_string(bi.mTransform)).c_str());
-
-    // if(!is_similar(PrevTransform,RES,0.3f))
-    //{
-    //	Msg("bone %s",*bd->name)	;
-    // }
-    // BONE_INST.mPrevTransform.set(RES);
-#endif
 }
 
 void CKinematicsAnimated::BuildBoneMatrix(const CBoneData* bd, CBoneInstance& bi, const Fmatrix* parent, u8 channel_mask /*= (1<<0)*/)

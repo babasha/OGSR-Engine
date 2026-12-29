@@ -15,6 +15,7 @@
 // the engine's call order is preserved, they just do nothing.
 
 #include "stdafx.h"
+#include "xr_platform_seh.h"
 #include "CRender_Vulkan.h"
 #include "vk_Visual.h"
 #include "vk_ModelPool.h"
@@ -30,12 +31,22 @@
 #include "vk_vsm.h"             // VK::VSM::InvalidateCache (world-anchored page cache vs level change)
 #include "vk_terrain_cache.h"   // TerrainCache::OnLevelUnload (forget captured terrain)
 #include "vk_world_material.h"  // VK::WorldMaterialCache::SetLevelTag (per-level lightmap namespacing)
+#include "vk_scene_color.h"
 #include "vk_texture_stream.h"   // TextureStreamer::SetLoadNonTexReserve (geometry's share of VRAM)
 #include "HW_Vulkan.h"          // VulkanHW (vkDeviceWaitIdle in level_Unload)
 #include "vk_command_buffer.h"  // CommandManager.FlushUploadsAndWait (drain async uploads)
 #include "vk_render_queue.h"    // g_RenderQueue (holds raw visual pointers across frames)
-#include "vk_pass_world.h"      // g_DynamicVisuals / g_HudVisuals
+#include "vk_pass_world.h"
+#include "vk_pass_lightcones.h"
+#include "vk_hom.h"           // nfs10: VK::Hom::Load / Unload      // DynamicVisuals() / HudVisuals()
 #include "vk_parallel.h"        // VK::ParallelChunks (r_vis_warm)
+#include "vk_rt_scene.h"        // VK::RTScene::OnLevelUnload (the RT bubble points into the cform)
+#include "vk_rt_dyn.h"          // VK::RTDyn::OnLevelUnload (per-frame skeleton BLAS over the pre-skin pool)
+#include "vk_ddgi.h"            // VK::DDGI::OnLevelUnload (the probe field described that world)
+#include "vk_gi_froxel.h"       // VK::GiFroxel::OnLevelUnload (its froxel copy described it too)
+#include "vk_pass_water.h"
+#include "vk_pass_gather.h"     // VK::GatherPass::OnLevelUnload (its history described it too)
+#include "vk_wrc.h"             // VK::WRC::OnLevelUnload (its cells describe the level that is going away)
 #include "vk_clk.h"              // VK::ClkToMs — one calibrated rdtsc->ms for every load counter
 
 #include "../../xr_3da/x_ray.h"             // pApp
@@ -44,6 +55,8 @@
 #include "../../xr_3da/IGame_Level.h"       // g_pGameLevel
 #include "../../xr_3da/fmesh.h"             // ogf_header, OGF_HEADER, MT_*
 #include "../../xrCore/stream_reader.h"
+#include "vk_pass_shadow.h"                 // VK::SunShadow_WaitWorker (level_Unload)
+#include "vk_wallmarks.h"                   // VK::Wallmarks::Prewarm (level_Load)
 
 // OGSR has no dedicated-server build path here; geometry loading runs
 // unconditionally. (Monolith gates these on `g_dedicated_server`.)
@@ -103,17 +116,8 @@ static FS_OpenStats s_fsAtLevelStart;
 
 static u64   s_logLinesAtStart = 0, s_logClkAtStart = 0, s_logWriteClkAtStart = 0;
 
-extern int ps_r_vis_guard;   // the between-phases Visuals[] sweep (off by default)
-
 namespace VK { namespace VisualProf { void Dump(); } }
 namespace VK { namespace UploadProf { void Dump(); } }
-
-// Visual integrity guard (defined further down, next to level_Unload).
-namespace VK { namespace VisualGuard { void Capture(); void Check(const char* where); void Disarm(); void ProfDump(); } }
-namespace VK { extern std::atomic<u32> g_visualDtors; }   // ~vkRender_Visual counter (vk_Visual.cpp)
-
-
-
 
 namespace VK { namespace WorldMaterialCache { void ProfDump(); } }
 namespace VK { namespace TexLoadProf { void Dump(); } }   // read/repack/create/upload (vk_texture.cpp)
@@ -121,6 +125,270 @@ namespace VK { namespace TexLoadProf { void Dump(); } }   // read/repack/create/
 // ============================================================================
 // Level Loading
 // ============================================================================
+#include "vk_light.h"
+#include "vk_Particles.h"
+#include "vk_hd_decor.h"
+#include "vk_hd_mask.h"
+#include "vk_hd_lod.h"
+#include <set>
+extern int ps_r_hd_budget_mb;
+extern int ps_r_hd_screen_lod;
+#include "vk_instance_gpu.h"
+extern int ps_r_hd_instances;
+extern int ps_r_gpu_world;
+extern int ps_r_hd_quality, ps_r_hd_interiors, ps_r_hd_range_pct;
+extern int ps_r_hd_static;
+#include <map>
+
+#include <atomic>
+#include <thread>
+extern bool DecorSkyBlocked(const Fvector& from, const Fvector& to, bool serial);
+extern float TraceDecorSky(const Fvector& point, bool serial);
+namespace VK::HDDecor
+{
+static Scene levelScene;
+
+const Scene& LevelScene() { return levelScene; }
+
+static bool ReadLevelMesh(const char* name, Bytes& bytes)
+{
+    string_path file;
+    if (!FS.exist(file, fsgame::game_meshes, name, ".ogf")) return false;
+    IReader* reader = FS.r_open(file);
+    if (!reader) return false;
+    const auto size = reader->length();
+    if (size && size <= MaxMesh)
+    {
+        bytes.resize(size);
+        reader->r(bytes.data(), size);
+    }
+    FS.r_close(reader);
+    return !bytes.empty();
+}
+
+#include "vk_hd_resident.inl"
+static void LoadLevel()
+{
+    levelScene = {};
+    houseMemory={};
+    TextureStreamer::Instance().ResetHD();
+    if (!ps_r_hd_static || !ps_r_hd_quality) return;
+    string_path file;
+    // The preview manifest contains the original HD rows plus roadside props.
+    const bool preview = strstr(Core.Params, "-street_preview") && FS.exist(file, fsgame::level, "level.street.hddecor");
+    if (!preview && !FS.exist(file, fsgame::level, "level.hddecor")) return;
+    IReader* reader = FS.r_open(file);
+    if (!reader)
+    {
+        Msg("! [hddecor] cannot open level.hddecor");
+        return;
+    }
+    if (reader->length() <= MaxManifest)
+    {
+        const auto warn = [](std::size_t line, const char* reason)
+        {
+            Msg("! [hddecor] level.hddecor:%u: %s", (u32)line, reason);
+        };
+        const auto text = reader->length() ?
+            std::string_view(static_cast<const char*>(reader->pointer()), reader->length()) : std::string_view{};
+        levelScene = Load(text, ReadLevelMesh, warn);
+        // Filter before admission and donor selection. Disabled rows never suppress legacy decor.
+        for (auto& item : levelScene.instances)
+        {
+            const bool exterior = item.lodGroup == "exterior";
+            const bool fine = item.category == Category::Clutter;
+            const bool prop = item.category == Category::Props;
+            if ((!exterior && !ps_r_hd_interiors) || (fine && ps_r_hd_quality < 3) ||
+                (prop && ps_r_hd_quality < 2))
+                item.mode = Placement::Disabled;
+        }
+        Msg("[hddecor] quality=%d interiors=%d range=%d%%",ps_r_hd_quality,ps_r_hd_interiors,ps_r_hd_range_pct);
+        PlanResidency();
+    }
+    else Msg("! [hddecor] level.hddecor too large");
+    FS.r_close(reader);
+    size_t triangles = 0;
+    for (const auto& mesh : levelScene.meshes)
+        for (const auto& part : mesh.parts) triangles += part.indices.size()/3;
+    Msg("[hddecor] CPU: %u meshes, %u instances, %u unique triangles, %u rejected",
+        (u32)levelScene.meshes.size(), (u32)levelScene.instances.size(), (u32)triangles, (u32)levelScene.rejected);
+}
+#include "vk_hd_placement.inl"
+
+// Called only after the old draw was accepted and Duplicate ruled out
+// a replacement. Keep its raster path and attach the same local model
+// to the existing HD ray scene. The placement owns no GPU resources.
+static void RegisterArchitecture(size_t firstLegacy, const char* name, const Fvector& p, Vec3 angles)
+{
+    auto& models = levelScene.meshes;
+    size_t index = firstLegacy;
+    while (index < models.size() && models[index].path != name) ++index;
+    Mesh decoded;
+    if (index == models.size())
+    {
+        Bytes bytes;
+        if (!ReadLevelMesh(name, bytes) || !DecodeArchitecture(name, bytes, decoded)) return;
+    }
+    const auto& model = index == models.size() ? decoded : models[index];
+    RTPlacement obj{index, index, {p.x,p.y,p.z}, angles, {}};
+    for (const auto& part : model.parts)
+    {
+        const u32 key = WorldMaterialCache::ResolveHD({}, part.texture, part.surface.id, name) | Density(part);
+        auto* mat = WorldMaterialCache::GetOrCreate(part.texture.c_str(), nullptr, -1.f, false, nullptr, true, key, true);
+        if (!mat || mat == WorldMaterialCache::GetDefault() || !mat->tex) return;
+        obj.materials.push_back(mat);
+    }
+    if (index == models.size()) models.push_back(std::move(decoded));
+    placements.push_back(std::move(obj));
+    Msg("[HD RT] legacy architecture %s model=%u", name, u32(index));
+}
+}
+
+extern int ps_r_hd_lods, ps_r_hd_rt_instances;
+
+bool VK_BulbCenter(IRenderVisual* visual, Fvector& centre); // vk_SkeletonCustom.cpp
+
+// Optional visual dressing. These instances never enter ALife, physics or saves.
+namespace {
+struct DecorProp
+{
+    IRenderVisual* visual;
+    Fmatrix world;
+    float hemi = -1.f;
+    float hdRange = 0.f; // optional hd=<metres> for visual-only architecture
+    vkCParticleEffect* flame = nullptr;
+};
+xr_vector<DecorProp> decorProps;
+xr_vector<VK::vkLight*> decorLights;
+
+void LoadLevelDecor()
+{
+    string_path file;
+    if (!FS.exist(file, fsgame::level, "level.decor")) return;
+    IReader* reader = FS.r_open(file);
+    if (!reader) return;
+    const size_t firstLegacy = VK::HDDecor::LevelScene().meshes.size();
+    while (!reader->eof())
+    {
+        xr_string line;
+        reader->r_string(line);
+        char mesh[128];
+        Fvector p;
+        float yaw, height, range, r, g, b;
+        // Optional local pitch and roll after '@'. Preserve the original
+        // five-field placement and ten-field point light formats.
+        float pitch = 0.f, roll = 0.f;
+        const char* rotation = strchr(line.c_str(), '@');
+        const int count = sscanf(line.c_str(), "%127s %f %f %f %f %f %f %f %f %f",
+            mesh, &p.x, &p.y, &p.z, &yaw, &height, &range, &r, &g, &b);
+        if (count < 1 || mesh[0] == ';') continue;
+        string_path path;
+        if ((count != 5 && count != 10) ||
+            (rotation && sscanf(rotation + 1, "%f %f", &pitch, &roll) != 2) ||
+            !FS.exist(path, fsgame::game_meshes, mesh, ".ogf"))
+        {
+            Msg("![decor] Skipping invalid row: %s", line.c_str());
+            continue;
+        }
+        if (VK::HDDecor::Duplicate(mesh,p,pitch,yaw,roll))
+        {
+            Msg("! [hddecor] suppressing duplicate legacy %s",mesh);
+            continue;
+        }
+        auto* visual = RImplementation.model_Create(mesh, nullptr);
+        if (!visual) continue;
+        Fmatrix world;
+        world.rotateY(deg2rad(yaw));
+        if (rotation)
+        {
+            Fmatrix tilt;
+            world.mulB_43(tilt.rotateX(deg2rad(pitch)));
+            world.mulB_43(tilt.rotateZ(deg2rad(roll)));
+        }
+        world.c.set(p);
+        decorProps.push_back({visual, world});
+        // Lights have separate lifetime and must never outlive their fixture.
+        if (count == 5) {
+            if (const char* hd = strstr(line.c_str(), " hd=")) {
+                float metres = 0.f;
+                if (sscanf(hd, " hd=%f", &metres) == 1 && metres > 0.f && metres <= 80.f)
+                {
+                    decorProps.back().hdRange = metres;
+                    if (ps_r_hd_lods && ps_r_hd_rt_instances)
+                        VK::HDDecor::RegisterArchitecture(firstLegacy, mesh, p, {pitch, yaw, roll});
+                }
+            }
+        }
+        if (count == 10 && range > 0)
+        {
+            if (_stricmp(mesh, "physics\\light\\oil_lamp") == 0)
+            {
+                auto*& flame = decorProps.back().flame;
+                flame = vkCreateParticleEffect("decor\\oil_wick");
+                if (flame)
+                {
+                    Fmatrix wick = world;
+                    wick.c.y += 0.15f;
+                    flame->m_GpuNoRoute = true;
+                    flame->UpdateParent(wick, Fvector{0.f, 0.f, 0.f}, TRUE);
+                    flame->Play();
+                }
+            }
+            auto* light = xr_new<VK::vkLight>();
+            // The glass of the model is the source. The height in the row places
+            // fixtures that have none.
+            Fvector bulb;
+            if (VK_BulbCenter(visual, bulb)) world.transform_tiny(p, bulb);
+            else p.y += height;
+            light->set_position(p);
+            light->set_range(range);
+            light->set_color(r, g, b);
+            light->set_shadow(true);
+            light->set_active(true);
+            decorLights.push_back(light);
+        }
+    }
+    FS.r_close(reader);
+    Msg("[decor] Loaded %u props and %u lights", (u32)decorProps.size(), (u32)decorLights.size());
+}
+
+void UnloadLevelDecor()
+{
+    for (auto*& light : decorLights) xr_delete(light);
+    decorLights.clear();
+    for (auto& prop : decorProps)
+    {
+        xr_delete(prop.flame);
+        RImplementation.model_Delete(prop.visual, TRUE);
+    }
+    decorProps.clear();
+}
+} // namespace
+
+void CollectLevelDecor(const CFrustum& frustum, float (*skyVisibility)(const Fvector&))
+{
+    for (auto& prop : decorProps)
+    {
+        if (prop.hdRange > 0.f && !ps_r_hd_lods) continue;
+        const float range = prop.hdRange > 0.f ? prop.hdRange * (.01f * ps_r_hd_range_pct) : 80.f;
+        const auto& sphere = prop.visual->getVisData().sphere;
+        Fvector center;
+        prop.world.transform_tiny(center, sphere.P);
+        if (center.distance_to_sqr(Device.vCameraPosition) < range * range &&
+            frustum.testSphere_dirty(center, sphere.R))
+        {
+            // Fixed transforms and static level collision keep this valid until unload.
+            if (prop.hemi < 0.f) prop.hemi = skyVisibility(center);
+            VK::DynamicVisuals().push_back({static_cast<vkRender_Visual*>(prop.visual), prop.world, prop.hemi});
+            if (prop.flame)
+            {
+                prop.flame->OnFrame(Device.dwTimeDelta);
+                VK::DynamicVisuals().push_back({prop.flame, Fidentity});
+            }
+        }
+    }
+}
+
 void CRender::level_Load(IReader* fs)
 {
     R_ASSERT(0 != g_pGameLevel);
@@ -230,6 +498,18 @@ void CRender::level_Load(IReader* fs)
     }
 
 
+    VK::HDDecor::LoadLevel();
+    using namespace VK::HDDecor;
+    Reset();
+    if (ps_r_hd_lods)
+        for (const auto& inst : levelScene.instances)
+            if (inst.mode == Placement::Replace)
+            {
+                needDonors = true;
+                needVertexLit |= inst.mask.empty() && inst.target.VertexLit();
+            }
+    const bool street = strstr(Core.Params, "-street_preview") && FS.exist("$level$", "level.street.mesh");
+    if (street) needDonors=true;
     // ----- Geometry buffers + LOD sliding-window items ----------------------
     g_pGamePersistent->LoadTitle("");
     if (!VK::g_BufferPool)
@@ -254,7 +534,7 @@ void CRender::level_Load(IReader* fs)
         // timers, and the gap was blamed on the walk's own overhead. Everything
         // around the walk is timed here instead of assumed: opening fsL_VISUALS
         // decompresses the whole blob before a single visual is parsed, and the
-        // prefetch join and the guard sit after it.
+        // prefetch join sits after it.
         // From here the loading thread is the only consumer of textures, and the
         // geometry stage above is done with the upload ring: the prefetch workers
         // can stop parking bytes and start building textures (r_tex_materialize 2).
@@ -267,6 +547,8 @@ void CRender::level_Load(IReader* fs)
         Msg("[load step]   visuals chunk open: %.0f ms (%.1f MB blob)", openMs, float(chunk->length()) / (1024.f * 1024.f));
 
         LoadVisuals(chunk);
+        if (street && VK::g_BufferPool) InstallStreet(*this);
+        if (ps_r_hd_lods && VK::g_BufferPool) Install(*this);
         // Timed on its own: the visuals chunk is a decompressed blob, and freeing
         // one of those has been the hidden tail of a phase before (see the texture
         // close). If this shows up, it moves off the loader thread too.
@@ -279,13 +561,8 @@ void CRender::level_Load(IReader* fs)
     {
         CTimer _tStop; _tStop.Start();
         VK::TexPrefetch::Stop();
-        const float stopMs = _tStop.GetElapsed_ms_total();
-        VK::VisualGuard::Capture();
-        VK::VisualGuard::Check("right after LoadVisuals");
-        Msg("[load step]   prefetch join + visual guard: %.0f ms + %.0f ms", stopMs, _tStop.GetElapsed_ms_total() - stopMs);
+        Msg("[load step]   prefetch join: %.0f ms", _tStop.GetElapsed_ms_total());
     }
-
-
 
     // ----- Subsystem hooks (currently no-op stubs) --------------------------
     g_pGamePersistent->LoadTitle("");
@@ -294,7 +571,6 @@ void CRender::level_Load(IReader* fs)
     LoadLights(fs);
     Load3DFluid();
     _steps.end("sectors+lights+fluid");
-    VK::VisualGuard::Check("after sectors+lights+fluid");
 
     // ----- Grass / detail objects ------------------------------------------
     // Session A scope: open level.details, bake heightmap from collision tris,
@@ -303,7 +579,6 @@ void CRender::level_Load(IReader* fs)
     if (!Details) Details = xr_new<VK::CDetailManager>();
     Details->Load();
     _steps.end("Details::Load");
-    VK::VisualGuard::Check("after Details::Load");
 
     // ----- GPU-driven world forward pass -----------------------------------
     // Extract opaque/AT static world meshes grouped by material for compute-cull
@@ -311,9 +586,9 @@ void CRender::level_Load(IReader* fs)
     // levels stop hitting the draw-call wall). See vk_pass_world / vk_world_gpu.
     // Runs BEFORE ShadowGPU so the caster build can report cluster-shadow
     // coverage (casters outside the WorldGPU set, WorldGPU::InSet).
+
     VK::WorldGPU::Build();
     _steps.end("WorldGPU::Build");
-    VK::VisualGuard::Check("after WorldGPU::Build");
 
     // ----- Pool compaction (Stage B increment (б)) --------------------------
     // Free the nVB/nIB slices of cluster-repacked meshes (their draw data lives
@@ -324,9 +599,10 @@ void CRender::level_Load(IReader* fs)
     // guarantees the pools' initial data is on the GPU before the copy.
     CommandManager.FlushUploadsAndWait();
     _steps.end("upload drain #1");
+    VK::Lights::BuildTubes();   // before CompactPools moves the slices it reads
+    _steps.end("Lights::BuildTubes");
     VK::WorldGPU::CompactPools();
     _steps.end("WorldGPU::CompactPools");
-    VK::VisualGuard::Check("after WorldGPU::CompactPools");
 
     // ----- Trees ------------------------------------------------------------
     // GPU-driven indirect path: walks Visuals[] for MT_TREE_ST/PM, builds
@@ -336,7 +612,6 @@ void CRender::level_Load(IReader* fs)
     if (!Trees) Trees = xr_new<VK::CTreeManager>();
     Trees->Build();
     _steps.end("Trees::Build");
-    VK::VisualGuard::Check("after Trees::Build");
 
     // ----- GPU-driven sun shadow casters -----------------------------------
     // Extract opaque static casters (shared VB/IB pools, world-space) into a
@@ -345,7 +620,6 @@ void CRender::level_Load(IReader* fs)
     // CPU FlushDepth path. See vk_pass_shadow / vk_shadow_gpu.
     VK::ShadowGPU::Build();
     _steps.end("ShadowGPU::Build");
-    VK::VisualGuard::Check("after ShadowGPU::Build");
 
     // ----- LOD imposters ----------------------------------------------------
     // FLOD billboard facets (MT_LOD) for distant foliage density. Must run after
@@ -379,191 +653,59 @@ void CRender::level_Load(IReader* fs)
     // once. XROS_LOG_FLUSH=0 keeps the flush for '!' lines and every 64th line.
     {
         u64 lines = 0, clkT = 0, clkW = 0;
-        VK::VisualGuard::ProfDump();
         LogProfGet(lines, clkT, clkW);
         Msg("[load step]   log: %llu lines this load, %.0f ms (%.0f ms of it write+flush)",
             (unsigned long long)(lines - s_logLinesAtStart),
             VK::ClkToMs() * float(clkT - s_logClkAtStart), VK::ClkToMs() * float(clkW - s_logWriteClkAtStart));
     }
 
+    VK::Hom::Load();   // nfs10: $level$/level.hom (R1/R4 occlusion map)
+    VK::Wallmarks::Prewarm();   // the first bullet hole / blood / rain otherwise builds its pipelines mid-fight
+    LoadLevelDecor();
+    VK::DDGI::BuildLevelOpenings();
     b_loaded = TRUE;
     Msg("[Vulkan] level_Load() complete: %u visuals", (u32)Visuals.size());
 }
-
-// ============================================================================
-// Visual integrity guard.
-//
-// A repeat level load can die in CLODManager::Build with _RTDynamicCast itself
-// throwing — i.e. a visual whose `Type` still reads MT_LOD but whose vtable is
-// gone. Every Visuals[] entry is freshly built by vkVisual_Create, so something
-// between LoadVisuals and that loop overwrites one. The crash only ever appears
-// on the cluster-cache MISS path (a hit skips the whole bake), which is also the
-// only multi-hundred-MB allocation storm in the load.
-//
-// So: snapshot one vtable per visual type right after LoadVisuals, then re-check
-// between phases. Silent when healthy; when not, it names the FIRST phase that
-// broke it, which is the one question worth answering. ~1 ms per sweep over
-// 450k pointers, and only during load.
-// ============================================================================
-namespace VK { namespace VisualGuard {
-
-namespace {
-void* s_vtblOf[16] = {};   // by MT_* type, captured from the first live instance
-bool  s_armed = false;
-volatile u32 s_at = 0;     // index the sweep is on, so a fault can name it
-
-// What the guard costs. The header above says "~1 ms per sweep"; that was a guess
-// written next to the bug, and it is wrong — the sweep dereferences 450k visuals
-// scattered across the heap, so it is a cache miss each, and the slot compare
-// walks two 3.6 MB arrays before it. Sixteen checkpoints per load, and the ones
-// inside Details::Load landed in the 49 ms that phase could not account for.
-u64 s_clk = 0;
-u32 s_calls = 0;
-
-// Snapshot of the POINTER ARRAY itself. Dereferencing alone cannot tell "somebody
-// overwrote the vector's storage" from "somebody freed the object it pointed to",
-// and those have completely different suspects — so compare the slots first.
-xr_vector<IRenderVisual*> s_snap;
-u32 s_dtorsAtCapture = 0;
-
-
-
-// The sweep dereferences pointers that may already be dangling — the whole point.
-// SEH so it REPORTS that instead of becoming the crash it was written to explain;
-// no unwinding objects live in here, which is what __try requires.
-u32 SweepSEH(u32& shown, const char* where)
-{
-    u32 bad = 0;
-    __try {
-        for (u32 i = 0; i < (u32)RImplementation.Visuals.size(); ++i) {
-            s_at = i;
-            auto* rv = static_cast<vkRender_Visual*>(RImplementation.Visuals[i]);
-            if (!rv) continue;
-            const u32 t = rv->Type;
-            if (t == 0xDEAD0000u) {   // ~vkRender_Visual's breadcrumb: this one WAS destroyed
-                ++bad;
-                if (shown < 4) {
-                    ++shown;
-                    Msg("!![VK VisualGuard] %s: Visuals[%u] = %p was DESTRUCTED and is still referenced",
-                        where, i, (void*)rv);
-                }
-                continue;
-            }
-            if (t >= 16 || !s_vtblOf[t]) continue;
-
-            void* vt = *(void* const*)rv;
-            if (vt == s_vtblOf[t]) continue;
-            ++bad;
-            if (shown < 4) {
-                ++shown;
-                Msg("!![VK VisualGuard] %s: Visuals[%u] type=%u ptr=%p vtbl=%p expected=%p",
-                    where, i, t, (void*)rv, vt, s_vtblOf[t]);
-            }
-        }
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        Msg("!![VK VisualGuard] %s: FAULT reading Visuals[%u] = %p — the pointer itself is dead, not just its object",
-            where, s_at, (void*)RImplementation.Visuals[s_at]);
-        ++bad;
-    }
-    return bad;
-}
-}   // anonymous namespace
-
-void Capture()
-{
-    s_clk = 0; s_calls = 0;
-    // Arming is what every Check() keys off, so the cvar is read once here: a level
-    // that started with the guard off cannot have it switched on halfway (there
-    // would be no snapshot to compare against).
-    if (!ps_r_vis_guard) { s_armed = false; xr_vector<IRenderVisual*>().swap(s_snap); return; }
-    ZeroMemory(s_vtblOf, sizeof(s_vtblOf));
-    for (IRenderVisual* iv : RImplementation.Visuals) {
-        auto* rv = static_cast<vkRender_Visual*>(iv);
-        if (!rv) continue;
-        const u32 t = rv->Type;
-        if (t >= 16 || s_vtblOf[t]) continue;
-        s_vtblOf[t] = *(void* const*)rv;
-    }
-    s_snap.assign(RImplementation.Visuals.begin(), RImplementation.Visuals.end());
-    s_dtorsAtCapture = VK::g_visualDtors.load(std::memory_order_relaxed);
-    s_armed = true;
-
-}
-
-void Disarm() { s_armed = false; xr_vector<IRenderVisual*>().swap(s_snap); }
-
-
-void Check(const char* where)
-{
-    if (!s_armed) return;
-    const u64 _c0 = CPU::GetCLK();
-    ++s_calls;
-    struct Acc { u64 c0; ~Acc() { s_clk += CPU::GetCLK() - c0; } } _acc{ _c0 };
-
-    // 0) Did ANY visual get destroyed since the level's visuals were built? The
-    // renderer destroys them only in level_Unload, so a non-zero delta here means
-    // someone outside is deleting objects this level is still made of.
-    {
-        const u32 now = VK::g_visualDtors.load(std::memory_order_relaxed);
-        if (now != s_dtorsAtCapture) {
-            Msg("!![VK VisualGuard] %s: %u visual destructor(s) ran since LoadVisuals — nothing here should destroy visuals",
-                where, now - s_dtorsAtCapture);
-            s_dtorsAtCapture = now;   // report the delta once per checkpoint
-        }
-    }
-
-    // 1) Did the vector's own storage move or change? That is a stray WRITE.
-
-    if (s_snap.size() != RImplementation.Visuals.size()) {
-        Msg("!![VK VisualGuard] %s: Visuals resized %u -> %u", where,
-            (u32)s_snap.size(), (u32)RImplementation.Visuals.size());
-    } else {
-        u32 slotsChanged = 0, shownS = 0;
-        for (u32 i = 0; i < (u32)s_snap.size(); ++i) {
-            if (s_snap[i] == RImplementation.Visuals[i]) continue;
-            ++slotsChanged;
-            if (shownS < 4) {
-                ++shownS;
-                Msg("!![VK VisualGuard] %s: Visuals[%u] SLOT overwritten: %p -> %p", where,
-                    i, (void*)s_snap[i], (void*)RImplementation.Visuals[i]);
-            }
-        }
-        if (slotsChanged)
-            Msg("!![VK VisualGuard] %s: %u slots of the pointer array were written by someone else",
-                where, slotsChanged);
-    }
-
-    // 2) Are the objects still there? That is a stray FREE (or a write into them).
-    u32 shown = 0;
-    const u32 bad = SweepSEH(shown, where);
-
-    if (bad)
-        Msg("!![VK VisualGuard] %s: %u of %u visuals are damaged — memory was overwritten before this point",
-            where, bad, (u32)RImplementation.Visuals.size());
-}
-
-void ProfDump()
-{
-    if (!s_calls) return;
-    Msg("[load step]   visual guard: %u sweeps over %u visuals, %.0f ms (r_vis_guard 0 to drop them)",
-        s_calls, (u32)RImplementation.Visuals.size(), VK::ClkToMs() * float(s_clk));
-}
-
-}}   // namespace VK::VisualGuard
-
 
 // ============================================================================
 // Level Unloading
 // ============================================================================
 void CRender::level_Unload()
 {
+    RT_WaitIdle();   // RENDER_THREAD_PLAN step 12: a frame handed to the render thread must finish first
+    extern void NxOccWaitRays();
+    NxOccWaitRays();  // r_dyn_occ_async: the ray worker reads the static model the level is about to free
+    VK::SunShadow_WaitWorker();   // r_shadow_far_async: the far-map collect walks the visuals about to be freed
     if (0 == g_pGameLevel) return;
     if (!b_loaded) return;
 
     Msg("[Vulkan] CRender::level_Unload()");
 
-    // Visuals are about to be freed — the guard must not sweep them afterwards.
-    VK::VisualGuard::Disarm();
+    VK::Hom::Unload();   // nfs10
+
+    // The RT bubble was cut out of THIS level's cform, which ObjectSpace is about
+    // to drop, and a collect job may still be walking it on a worker.
+    // Wait for in-flight GPU work — VMA can't free buffers the GPU is reading.
+    if (VulkanHW.m_Device != VK_NULL_HANDLE)
+        VK_DeviceWaitIdleLocked();
+
+    VK::RTDyn::OnLevelUnload();
+    VK::RTScene::OnLevelUnload();
+    // The probe field measured that world; on the next level every value in it
+    // would be a confident lie, so wipe rather than let hysteresis fade it out.
+    VK::DDGI::OnLevelUnload();
+    // ...and so did the gather's history, which is reprojected every frame.
+    VK::Lights::ClearPanels();
+    VK::SynthCones::Clear();
+    VK::Water_OnLevelUnload();
+    VK::GatherPass::OnLevelUnload();
+    // ...and every cell of the world radiance cache, which unlike a probe answers
+    // with FULL confidence: a stale one would be authoritative radiance for a wall
+    // that no longer exists.
+    VK::WRC::OnLevelUnload();
+    // ...and the froxel copy of the field, which is resampled out of the probes and
+    // is therefore exactly as stale as they are.
+    VK::GiFroxel::OnLevelUnload();
 
     // Every render queue holds RAW vkRender_Visual pointers collected during the
     // last frame, and the glass/water lists are kept deliberately across frames.
@@ -572,14 +714,15 @@ void CRender::level_Unload()
     VK::g_RenderQueue.Clear();
     VK::g_RenderQueue.ClearGlass();
     VK::g_RenderQueue.ClearWater();
-    VK::g_DynamicVisuals.clear();
-    VK::g_HudVisuals.clear();
-
-    // Wait for in-flight GPU work — VMA can't free buffers the GPU is reading.
-    if (VulkanHW.m_Device != VK_NULL_HANDLE)
-        vkDeviceWaitIdle(VulkanHW.m_Device);
+    VK::ClearAllVisualLists();   // every frame slot (this runs behind RT_WaitIdle)
 
     // Visuals
+    if (!VK::HDDecor::levelScene.instances.empty())
+        Msg("[hddecor] unloading %u instances", (u32)VK::HDDecor::levelScene.instances.size());
+    VK::HDDecor::levelScene = {};
+    VK::HDDecor::Reset();
+
+    UnloadLevelDecor();
     for (IRenderVisual* iv : Visuals)
     {
         if (!iv) continue;
@@ -666,39 +809,27 @@ void CRender::level_Unload()
 // Is the stage bound by the copy, or by the pages arriving? A window is a fresh
 // MapViewOfFile every megabyte, and a fresh mapping means a fault per 4 KB on the
 // loading thread even when the file is already in the cache -- the page is
-// resident, the PTE is not. r_geom_prefault times that apart from the copy:
-//   1 = touch one byte per page   2 = PrefetchVirtualMemory over the range
-// Measured (4 copy helpers): touch 465 ms, after which the copy runs at 13.7 GB/s
-// instead of 5.9 -- i.e. two thirds of the stage was faults, not bandwidth. Which
-// is why the source below is the prefetch's view when there is one.
-extern int ps_r_geom_prefault;
+// resident, the PTE is not. Measured (4 copy helpers, pages touched ahead): touch
+// 465 ms, after which the copy runs at 13.7 GB/s instead of 5.9 -- i.e. two thirds
+// of the stage was faults, not bandwidth. Which is why the source below is the
+// prefetch's view when there is one.
 extern int ps_r_geom_lead;
 #include <thread>
 extern int ps_r_vis_warm;
-extern int ps_r_vis_walk_split;
 static volatile u32 s_visWarmSink = 0;
-static float s_geomPrefaultMs = 0.f;
-static volatile u32 s_prefaultSink = 0;
-
-static void PrefaultRange(const u8* p, size_t n)
-{
-    if (ps_r_geom_prefault == 2) {
-        WIN32_MEMORY_RANGE_ENTRY range{ (PVOID)p, n };
-        PrefetchVirtualMemory(GetCurrentProcess(), 1, &range, 0);
-        return;
-    }
-    u32 sink = 0;
-    for (size_t i = 0; i < n; i += 4096) sink += p[i];
-    if (n) sink += p[n - 1];
-    s_prefaultSink += sink;   // keep the reads
-}
 
 // One mismatch is enough to stop trusting the lead view for the rest of the level.
 static bool s_leadDistrusted = false;
 
 static void StageFromStream(VK::CVulkanBuffer* dst, CStreamReader* fs, size_t bytes,
-                            const u8* lead, u64 leadSize)
+                            const u8* lead, u64 leadSize, VK::HDDecor::Bytes* mirror)
 {
+    CTimer copy;
+    if (mirror) {
+        copy.Start();
+        mirror->resize(bytes);
+        VK::HDDecor::mirrorMs += copy.GetElapsed_ms_total();
+    }
     size_t done = 0;
     while (done < bytes)
     {
@@ -708,6 +839,11 @@ static void StageFromStream(VK::CVulkanBuffer* dst, CStreamReader* fs, size_t by
         {
             xr_vector<u8> scratch(bytes - done);
             fs->r(scratch.data(), scratch.size());
+            if (mirror) {
+            copy.Start();
+            memcpy(mirror->data()+done, scratch.data(), scratch.size());
+            VK::HDDecor::mirrorMs += copy.GetElapsed_ms_total();
+        }
             dst->Upload(scratch.data(), scratch.size(), done);
             return;
         }
@@ -731,10 +867,10 @@ static void StageFromStream(VK::CVulkanBuffer* dst, CStreamReader* fs, size_t by
             }
         }
 
-        if (ps_r_geom_prefault) {
-            CTimer _tf; _tf.Start();
-            PrefaultRange(src, n);
-            s_geomPrefaultMs += _tf.GetElapsed_ms_total();
+        if (mirror) {
+            copy.Start();
+            memcpy(mirror->data()+done, src, n);
+            VK::HDDecor::mirrorMs += copy.GetElapsed_ms_total();
         }
         dst->Upload(src, n, done);
         fs->advance((std::ptrdiff_t)n);
@@ -760,7 +896,6 @@ void CRender::LoadBuffers(CStreamReader* base_fs, BOOL _alternative)
     // plus ring backpressure. Measure them apart before touching either.
     CTimer tPart;
     float  readMs = 0.f, gpuMs = 0.f;
-    s_geomPrefaultMs = 0.f;
     s_leadDistrusted = false;
 
     // The texture prefetch mapped this same file whole and its workers are walking
@@ -816,12 +951,15 @@ void CRender::LoadBuffers(CStreamReader* base_fs, BOOL _alternative)
 
             VkBufferUsageFlags vbUsage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT |
                                          VK_BUFFER_USAGE_TRANSFER_DST_BIT |
-                                         VK_BUFFER_USAGE_TRANSFER_SRC_BIT;   // CTreeManager meshlet readback (positions)
+                                         VK_BUFFER_USAGE_TRANSFER_SRC_BIT |   // CTreeManager meshlet readback (positions)
+                                         VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;  // RT world gather (vk_rt_world) reads the pool by address
             _VB[i] = xr_new<VK::CVulkanBuffer>();
             _VB[i]->Create(vCount * vSize, vbUsage, VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE, true);
             gpuMs += tPart.GetElapsed_ms_total();
             tPart.Start();
-            StageFromStream(_VB[i], fs, size_t(vCount) * vSize, lead, leadSize);
+            StageFromStream(_VB[i], fs, size_t(vCount) * vSize, lead, leadSize,
+                !_alternative && VK::HDDecor::needDonors && vSize == 32 &&
+                    (tcOffset == 24 || (tcOffset == 28 && VK::HDDecor::needVertexLit)) ? &VK::HDDecor::mirrors[_VB[i]] : nullptr);
             readMs += tPart.GetElapsed_ms_total();
             tPart.Start();
 
@@ -853,12 +991,14 @@ void CRender::LoadBuffers(CStreamReader* base_fs, BOOL _alternative)
 
             VkBufferUsageFlags ibUsage = VK_BUFFER_USAGE_INDEX_BUFFER_BIT |
                                          VK_BUFFER_USAGE_TRANSFER_DST_BIT |
-                                         VK_BUFFER_USAGE_TRANSFER_SRC_BIT;   // CTreeManager meshlet readback (indices)
+                                         VK_BUFFER_USAGE_TRANSFER_SRC_BIT |   // CTreeManager meshlet readback (indices)
+                                         VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;  // RT world gather (vk_rt_world) reads the pool by address
             _IB[i] = xr_new<VK::CVulkanBuffer>();
             _IB[i]->Create(iSize, ibUsage, VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE, true);
             gpuMs += tPart.GetElapsed_ms_total();
             tPart.Start();
-            StageFromStream(_IB[i], fs, iSize, lead, leadSize);
+            StageFromStream(_IB[i], fs, iSize, lead, leadSize,
+                !_alternative && VK::HDDecor::needDonors ? &VK::HDDecor::mirrors[_IB[i]] : nullptr);
             readMs += tPart.GetElapsed_ms_total();
             tPart.Start();
 
@@ -880,9 +1020,6 @@ void CRender::LoadBuffers(CStreamReader* base_fs, BOOL _alternative)
                                               : (ps_r_geom_lead ? "own sliding window - no prefetch lead"
                                                                 : "own sliding window - r_geom_lead 0"));
 
-    if (ps_r_geom_prefault)
-        Msg("[load step]   geom prefault: %.0f ms of that stage (mode %d: %s)", s_geomPrefaultMs, ps_r_geom_prefault,
-            ps_r_geom_prefault == 2 ? "PrefetchVirtualMemory" : "one touch per page");
 
     // What that stage actually was. The bytes are consumed IN PLACE now (see
     // StageFromStream), so copy-out here counts only the ring copy; a low MB/s
@@ -955,27 +1092,21 @@ void CRender::LoadVisuals(IReader* fs)
     // The walk as a whole, against the sum of the per-type timers inside it. What is
     // left is the loop, and the obvious suspect -- a heap IReader per visual from
     // open_chunk -- is NOT it: keeping that reader on the stack was A/B'd in one
-    // binary and moved 330 ms by 5. r_vis_walk_split says where it really goes,
-    // in rdtsc (the chrono pair around Create+Load already costs ~60 ns of it).
+    // binary and moved 330 ms by 5. The rdtsc marks below say where it really goes
+    // (the chrono pair around Create+Load already costs ~60 ns of it).
     CTimer tWalk;
     tWalk.Start();
 
-    const bool split = ps_r_vis_walk_split != 0;
-    u64 clkOpen = 0, clkHdr = 0, clkBody = 0, clkClose = 0;
     // The body, split three ways. The per-type table says Create+Load costs 1080 ms
     // while the four counters INSIDE V->Load add up to 873 — so 200 ms sit either in
     // the allocation, in the vector, or in nothing at all, and only marks can say
     // which. Two extra rdtsc per visual is ~9 ms; the answer is worth that.
     u64 clkCreate = 0, clkLoad = 0, clkPush = 0;
     u64 clkAll  = CPU::GetCLK();
-    u64 clkMark = clkAll;
 
     while ((chunk = fs->open_chunk(index)) != nullptr)
     {
-        if (split) { const u64 c = CPU::GetCLK(); clkOpen += c - clkMark; clkMark = c; }
-
         chunk->r_chunk_safe(OGF_HEADER, &H, sizeof(H));
-        if (split) { const u64 c = CPU::GetCLK(); clkHdr += c - clkMark; clkMark = c; }
 
         const u64 clkVis0 = CPU::GetCLK();
         vkRender_Visual* V = vkVisual_Create(H.type);
@@ -995,11 +1126,9 @@ void CRender::LoadVisuals(IReader* fs)
         const u32 t = (H.type < kVisTypes) ? u32(H.type) : (kVisTypes - 1);
         typeClk[t] += CPU::GetCLK() - clkVis0;
         typeCount[t]++;
-        if (split) { const u64 c = CPU::GetCLK(); clkBody += c - clkMark; clkMark = c; }
 
         chunk->close();
         index++;
-        if (split) { const u64 c = CPU::GetCLK(); clkClose += c - clkMark; clkMark = c; }
     }
     clkAll = CPU::GetCLK() - clkAll;
     const float walkMs = tWalk.GetElapsed_ms_total();
@@ -1036,10 +1165,6 @@ void CRender::LoadVisuals(IReader* fs)
 
         Msg("[load step]   visuals walk body: vkVisual_Create %.0f | V->Load %.0f | Visuals.push_back %.0f ms",
             k * float(clkCreate), k * float(clkLoad), k * float(clkPush));
-
-        if (split)
-            Msg("[load step]   visuals walk split: open_chunk %.0f | header %.0f | Create+Load %.0f | close %.0f ms",
-                k * float(clkOpen), k * float(clkHdr), k * float(clkBody), k * float(clkClose));
 
         VK::VisualProf::Dump();               // header/texture/geometry/fastpath split (vk_Visual.cpp)
         VK::WorldMaterialCache::ProfDump();   // probe/find/create split inside LoadTexture's one call

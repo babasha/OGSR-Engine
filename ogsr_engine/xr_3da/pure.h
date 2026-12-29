@@ -1,11 +1,17 @@
 #pragma once
 
+#include "../xrCore/load_prof.h" // [frame prof]: CRegistrator::Process names each member
+
 // messages
 #define REG_PRIORITY_LOW 0x11111111ul
 #define REG_PRIORITY_NORMAL 0x22222222ul
 #define REG_PRIORITY_HIGH 0x33333333ul
 
-#define REG_PRIORITY_INVALID 0xfffffffful
+// ⚠⚠The field it is stored in and compared with is `int Prio`. With `0xfffffffful` this was correct only where `unsigned long`
+// is 32 bits (Windows/LLP64): on LP64 (Linux, Horizon) `Prio == -1` widens to 0xFFFFFFFFFFFFFFFF and NEVER equals 0xffffffff, so
+// Remove() silently did nothing -- removed objects (the load screen, the tutorial sequencer, ...) stayed registered, kept being
+// called after they were freed, and crashed the console three times in a row (30-09). A plain int constant is the same -1 everywhere.
+#define REG_PRIORITY_INVALID (-1)
 
 typedef void RP_FUNC(void* obj);
 
@@ -142,7 +148,9 @@ public:
             Resort();
     }
 
-    void Process(RP_FUNC* f)
+    // worstName/worstMs (optional): the slowest member of this pass and its time -- the
+    // second thread's [2nd] line names what in seqFrameMT took a stalled frame.
+    void Process(RP_FUNC* f, const char** worstName = nullptr, float* worstMs = nullptr)
     {
         if (R.empty())
             return;
@@ -155,15 +163,18 @@ public:
         // while rendering runs. Name the offender, skip it, keep the chain alive.
         {
             for (u32 i = 0; i < R.size(); i++)
-                if (R[i].Prio != REG_PRIORITY_INVALID)
+                if (R[i].Prio != REG_PRIORITY_INVALID && R[i].Object != nullptr)
                 {
                     // Optional per-member timing (see g_seq_profile_cb above). The
                     // name is taken BEFORE the call — the member may unregister
                     // itself inside it. ~µs QPC cost, only while armed.
                     const seq_profile_cb prof = g_seq_profile_cb;
-                    const char* profName = prof ? typeid(*R[i].Object).name() : nullptr;
+                    const char* profName = (prof || worstName) ? typeid(*R[i].Object).name() : nullptr;
                     CTimer profT;
-                    if (prof) profT.Start();
+                    if (prof || worstName) profT.Start();
+                    // [frame prof]: each member under its class name -- 08-10 the Switch's frame_move had ~2.8 ms of
+                    // "self" time nobody named. A no-op unless a LoadProf::Arm is up on this thread.
+                    LoadProf::Scope lp(LoadProf::tls().armed ? typeid(*R[i].Object).name() : "");
                     try
                     {
                         f(R[i].Object);
@@ -184,7 +195,12 @@ public:
                             Msg("!![CRegistrator<%s>] member #%u (%s) threw [non-std; lua top: %s] — skipped (total %u)", typeid(T).name(), i, typeid(*R[i].Object).name(),
                                 g_lua_error_peek ? g_lua_error_peek() : "<no hook>", n);
                     }
-                    if (prof) prof(profName, profT.GetElapsed_sec() * 1000.f);
+                    if (prof || worstName)
+                    {
+                        const float ms = profT.GetElapsed_sec() * 1000.f;
+                        if (prof) prof(profName, ms);
+                        if (worstName && worstMs && ms > *worstMs) { *worstMs = ms; *worstName = profName; }
+                    }
                 }
         }
 

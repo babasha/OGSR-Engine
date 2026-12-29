@@ -138,7 +138,9 @@ public:
     void FlushUploads();         // submit pending copies (async); call once per frame before Submit
     void FlushUploadsAndWait();  // submit + block until complete; use at end of level load
 
-    void NextFrame() { m_CurrentFrame = (m_CurrentFrame + 1) % FRAMES_IN_FLIGHT; }
+    // Two-slot pipeline: the ring slot is assigned per frame at extract (RV().ringSlot) and set here by Begin_Render on the
+    // render thread; GetCurrentFrame() is therefore the slot of the frame the render thread is recording. Never read it on main.
+    void SetCurrentFrame(u32 f) { m_CurrentFrame = f % FRAMES_IN_FLIGHT; }
     u32 GetCurrentFrame() const { return m_CurrentFrame; }
 
     // Graphics frame timeline — see the members. The value is what the async compute
@@ -149,7 +151,6 @@ public:
     VkCommandBuffer GetCurrentCommandBuffer() const { return m_CommandBuffers[m_CurrentFrame]; }
     VkCommandPool   GetCurrentPool() const { return m_CommandPools[m_CurrentFrame]; }
     VkCommandPool   GetPool(u32 index) const { return m_CommandPools[index]; }
-    void            ResetFrameCounter() { m_CurrentFrame = 0; }
 };
 
 // Глобальный экземпляр

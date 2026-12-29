@@ -2,15 +2,10 @@
 
 #include "../monster_velocity_space.h"
 #include "level_graph.h"
+#include "../../../ai_object_location.h"
 #define TEMPLATE_SIGNATURE template <typename _Object>
 
 #define ATTACK_ON_RUN_STATE CStateMonsterAttackOnRun<_Object>
-
-/*
-#ifdef DEBUG
-#define	DEBUG_STATE
-#endif
-*/
 
 namespace detail
 {
@@ -91,12 +86,6 @@ bool ATTACK_ON_RUN_STATE::check_control_start_conditions(ControlCom::EControlTyp
 
     return true;
 }
-/*
-#ifdef DEBUG
-#include "../../../level_debug.h"
-#include "../../../debug_text_tree.h"
-#endif
-*/
 TEMPLATE_SIGNATURE
 void ATTACK_ON_RUN_STATE::set_movement_phaze(phaze const new_phaze)
 {
@@ -237,14 +226,6 @@ inline bool is_valid_point_to_move(Fvector const& point, u32* out_vertex)
 TEMPLATE_SIGNATURE
 void ATTACK_ON_RUN_STATE::update_movement_target()
 {
-    /*
-    #ifdef DEBUG_STATE
-        DBG().get_text_tree().clear					();
-        debug::text_tree& text_tree				=	DBG().get_text_tree().find_or_add("ActorView");
-        text_tree.add_line							("attacking", m_attacking);
-    #endif // DEBUG_STATE
-    */
-
     TTime const max_go_close_time = (TTime)(1000 * object->get_attack_on_move_max_go_close_time());
     float const far_radius = object->get_attack_on_move_far_radius();
     float const attack_radius = object->get_attack_on_move_attack_radius();
@@ -303,13 +284,6 @@ void ATTACK_ON_RUN_STATE::update_movement_target()
         }
     }
 
-    /*
-    #ifdef DEBUG_STATE
-        text_tree.add_line							("phaze", m_phaze == go_prepare ? "preparation" : "close");
-        text_tree.add_line							("reach_old_target", m_reach_old_target);
-    #endif // DEBUG_STATE
-    */
-
     if (m_reach_old_target)
     {
         self2target = m_target - self_pos;
@@ -354,11 +328,6 @@ void ATTACK_ON_RUN_STATE::update_movement_target()
     else
     {
         Fvector dir2target = Fvector().crossproduct(self2predicted, cr_fvector3(0, 1, 0)).normalize();
-        /*
-        #ifdef DEBUG_STATE
-                text_tree.add_line						("type", 1);
-        #endif // DEBUG_STATE
-        */
         if (self_dir.dotproduct(dir2target) < 0)
         {
             dir2target.invert();
@@ -420,12 +389,6 @@ void ATTACK_ON_RUN_STATE::select_prepare_fallback_target()
     m_target = ai().level_graph().vertex_position(m_target_vertex);
 }
 
-/*
-#ifdef DEBUG
-#include "../../../ai_debug_variables.h"
-#endif
-*/
-
 TEMPLATE_SIGNATURE
 void ATTACK_ON_RUN_STATE::update_try_min_time()
 {
@@ -468,12 +431,6 @@ void ATTACK_ON_RUN_STATE::update_attack()
             CEntityAlive const* const enemy = it->first;
             Fvector const enemy_pos = enemy == main_enemy ? m_predicted_enemy_pos : enemy->Position();
 
-            /*
-            #ifdef DEBUG_STATE
-                        debug::text_tree& text_tree		=	DBG().get_text_tree().find_or_add("ActorView");
-            #endif // #ifdef DEBUG_STATE
-            */
-
             float velocity = object->movement().speed();
             Fvector self_to_enemy_xz = enemy_pos - object->Position();
             self_to_enemy_xz.y = 0;
@@ -499,14 +456,6 @@ void ATTACK_ON_RUN_STATE::update_attack()
             {
                 set_movement_phaze(go_prepare);
             }
-
-            /*
-            #ifdef DEBUG_STATE
-                        text_tree.add_line					("good_attack_angle", good_attack_angle);
-                        //text_tree.add_line					("see_enemy_now", see_enemy_now);
-                        text_tree.add_line					("good_attack_dist", good_attack_dist);
-            #endif // #ifdef DEBUG_STATE
-            */
 
             if (good_attack_angle && good_attack_dist)
             {
@@ -572,18 +521,6 @@ void ATTACK_ON_RUN_STATE::execute()
     object->path().extrapolate_path(true);
 
     object->path().set_use_dest_orient(false);
-
-    // 	CMonsterSquad *squad	= monster_squad().get_squad(object);
-    // 	if (squad && squad->SquadActive())
-    // 	{
-    // 		SSquadCommand command;
-    // 		squad->GetCommand(object, command);
-    // 		if (command.type == SC_ATTACK)
-    // 		{
-    // 			object->path().set_use_dest_orient	(true);
-    // 			object->path().set_dest_direction	(command.direction);
-    // 		}
-    // 	}
 }
 
 TEMPLATE_SIGNATURE
@@ -639,8 +576,6 @@ void ATTACK_ON_RUN_STATE::remove_links(CObject* object)
     if (m_enemy_to_attack == object)
         m_enemy_to_attack = nullptr;
 }
-
-#undef DEBUG_STATE
 
 #undef TEMPLATE_SIGNATURE
 #undef ATTACK_ON_RUN_STATE

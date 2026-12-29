@@ -1,7 +1,7 @@
-#include "stdafx.h"
-#include "phrasedialog.h"
-#include "phrasedialogmanager.h"
-#include "gameobject.h"
+#include "StdAfx.h"
+#include "PhraseDialog.h"
+#include "PhraseDialogManager.h"
+#include "GameObject.h"
 #include "ai_debug.h"
 
 SPhraseDialogData::SPhraseDialogData()
@@ -101,14 +101,6 @@ bool CPhraseDialog::SayPhrase(DIALOG_SHARED_PTR& phrase_dialog, const shared_str
             if (next_phrase_vertex->data()->m_PhraseScript.Precondition(pSpeakerGO2, pSpeakerGO1, *phrase_dialog->m_DialogId, phrase_id.c_str(), next_phrase_id.c_str()))
             {
                 phrase_dialog->m_PhraseVector.push_back(next_phrase_vertex->data());
-#ifdef DEBUG
-                if (psAI_Flags.test(aiDialogs))
-                {
-                    LPCSTR phrase_text = next_phrase_vertex->data()->GetText();
-                    shared_str id = next_phrase_vertex->data()->GetID();
-                    Msg("----added phrase text [%s]phrase_id=[%s] id=[%s] to dialog [%s]", phrase_text, phrase_id.c_str(), id.c_str(), *phrase_dialog->m_DialogId.c_str());
-                }
-#endif
             }
         }
 
@@ -218,11 +210,6 @@ void CPhraseDialog::load_shared(LPCSTR)
 
     pXML->SetLocalRoot(phrase_list_node);
 
-#ifdef DEBUG // debug & mixed
-    LPCSTR wrong_phrase_id = pXML->CheckUniqueAttrib(phrase_list_node, "phrase", "id");
-    THROW3(wrong_phrase_id == NULL, *item_data.id, wrong_phrase_id);
-#endif
-
     //ищем стартовую фразу
     XML_NODE* phrase_node = pXML->NavigateToNodeWithAttribute("phrase", "id", "0");
     THROW(phrase_node);
@@ -287,7 +274,17 @@ void CPhraseDialog::InitXmlIdToIndex()
     if (!id_to_index::tag_name)
         id_to_index::tag_name = "dialog";
     if (!id_to_index::file_str)
-        id_to_index::file_str = pSettings->r_string("dialogs", "files");
+    {
+        // OGSR-ONLINE: our own dialogs (the witnesses' interrogation, ...) live in
+        // a loose config\gameplay\ogsr_dialogs.xml and are appended to the
+        // content's packed list when that file is there -- the list itself sits
+        // in system.ltx, which a loose copy would have to replace whole.
+        static xr_string files;
+        files = pSettings->r_string("dialogs", "files");
+        if (FS.exist("$game_config$", "gameplay\\ogsr_dialogs.xml"))
+            files += ",ogsr_dialogs";
+        id_to_index::file_str = files.c_str();
+    }
 }
 
 bool CPhraseDialog::allIsDummy()

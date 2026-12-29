@@ -162,10 +162,6 @@ protected:
     friend class CMovementManager;
     friend class CPoltergeisMovementManager;
     friend class CDetailPathBuilder;
-#ifdef DEBUG
-    friend class CLevelGraph;
-    friend class CCustomMonster;
-#endif
 
 public:
     CDetailPathManager(CRestrictedObject* object);

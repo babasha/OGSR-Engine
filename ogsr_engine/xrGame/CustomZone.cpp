@@ -1,27 +1,26 @@
-#include "stdafx.h"
-#include "..\xr_3da\XR_IOConsole.h"
-#include "customzone.h"
-#include "hit.h"
+#include "StdAfx.h"
+#include "../xr_3da/XR_IOConsole.h"
+#include "CustomZone.h"
+#include "Hit.h"
 #include "PHDestroyable.h"
-#include "actor.h"
-#include "hudmanager.h"
+#include "Actor.h"
+#include "HUDManager.h"
 #include "ParticlesObject.h"
-#include "xrserver_objects_alife_monsters.h"
+#include "xrServer_Objects_ALife_Monsters.h"
 #include "../xr_3da/LightAnimLibrary.h"
-#include "level.h"
+#include "Level.h"
 #include "game_cl_base.h"
-#include "..\xr_3da\IGame_Persistent.h"
-#include "artifact.h"
+#include "../xr_3da/IGame_Persistent.h"
+#include "Artifact.h"
 #include "ai_object_location.h"
 #include "../Include/xrRender/Kinematics.h"
 #include "zone_effector.h"
-#include "breakableobject.h"
+#include "BreakableObject.h"
 #include "script_callback_ex.h"
 #include "game_object_space.h"
 #include "script_game_object.h"
 
 //////////////////////////////////////////////////////////////////////////
-#define PREFETCHED_ARTEFACTS_NUM 1 //количество предварительно проспавненых артефактов
 #define WIND_RADIUS (4 * Radius()) //расстояние до актера, когда появляется ветер
 #define FASTMODE_DISTANCE (50.f) // distance to camera from sphere, when zone switches to fast update sequence
 
@@ -731,11 +730,6 @@ void CCustomZone::feel_touch_new(CObject* O)
 
 void CCustomZone::feel_touch_delete(CObject* O)
 {
-#ifdef DEBUG
-    if (bDebug)
-        Msg("%s %s", *O->cName(), "leaving a zone.");
-#endif
-
     if (smart_cast<CActor*>(O))
         m_pLocalActor = NULL;
     CGameObject* pGameObject = smart_cast<CGameObject*>(O);
@@ -1316,9 +1310,6 @@ void CCustomZone::SpawnArtefact()
             break;
     }
     R_ASSERT(i < m_ArtefactSpawn.size());
-#ifdef DEBUG
-    Msg("--[%s] anom: [%s], art: [%s]", __FUNCTION__, cName().c_str(), *m_ArtefactSpawn[i].section);
-#endif
     Fvector pos;
     Center(pos);
     pos.y = pos.y + 1;
@@ -1330,9 +1321,6 @@ void CCustomZone::SpawnArtefact()
 
 void CCustomZone::BornArtefact(bool forced)
 {
-#ifdef DEBUG
-    Msg("BornArtefact[%s] prob %f cnt2 %f forced %d", cName().c_str(), m_fArtefactSpawnProbability, (float)m_ArtefactSpawn.size(), forced);
-#endif
     if (!SpawnBlowoutArtefacts || m_ArtefactSpawn.empty())
         return;
     if (Device.dwPrecacheFrame)
@@ -1423,14 +1411,6 @@ void CCustomZone::ThrowOutArtefact(CArtefact* pArtefact)
     pArtefact->m_pPhysicsShell->applyImpulse(dir, m_fThrowOutPower);
 }
 
-// void CCustomZone::PrefetchArtefacts()
-//{
-//	if (FALSE==m_zone_flags.test(eSpawnBlowoutArtefacts) || m_ArtefactSpawn.empty()) return;
-//
-//	for(u32 i = m_SpawnedArtefacts.size(); i < PREFETCHED_ARTEFACTS_NUM; ++i)
-//		SpawnArtefact();
-// }
-
 void CCustomZone::StartWind()
 {
     if (m_fDistanceToCurEntity > WIND_RADIUS)
@@ -1502,7 +1482,10 @@ void CCustomZone::CreateHit(u16 id_to, u16 id_from, const Fvector& hit_dir, floa
 
 void CCustomZone::net_Relcase(CObject* O)
 {
-    CGameObject* GO = smart_cast<CGameObject*>(O);
+    // 09-10 Switch: every zone x every destroyed object (an NPC going offline = ~15 of them, 85 zones on the
+    // Cordon): the cast only when the answer depends on it -- an empty zone that O neither owns nor shakes.
+    const bool linked = !m_ObjectInfoMap.empty() || O->ID() == m_owner_id || (m_effector && m_effector->m_pActor && m_effector->m_pActor->ID() == O->ID());
+    CGameObject* GO = linked ? smart_cast<CGameObject*>(O) : nullptr;
     // The destroy queue broadcasts every CObject, not only CGameObjects (e.g. particle
     // objects) — those can't be in the zone map or own it, so just pass them down.
     if (!GO)

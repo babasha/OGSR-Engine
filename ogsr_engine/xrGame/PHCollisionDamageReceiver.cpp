@@ -1,13 +1,13 @@
-#include "stdafx.h"
-#include "phcollisiondamagereceiver.h"
+#include "StdAfx.h"
+#include "PHCollisionDamageReceiver.h"
 #include "PhysicsShellHolder.h"
 #include "xr_ini.h"
 #include "../Include/xrRender/Kinematics.h"
-#include "geometry.h"
+#include "Geometry.h"
 #include "PhysicsShell.h"
 #include "../xr_3da/GameMtlLib.h"
 #include "Physics.h"
-#include "../xr_3da/NET_Server_Trash/net_utils.h"
+#include "../xr_3da/NET_Server_Trash/NET_utils.h"
 #include "xrMessages.h"
 #include "CharacterPhysicsSupport.h"
 
@@ -107,12 +107,5 @@ void CPHCollisionDamageReceiver::Hit(u16 source_id, u16 bone_id, float power, co
 
 void CPHCollisionDamageReceiver::Clear()
 {
-    // CPhysicsShellHolder *sh	=PPhysicsShellHolder	();
-    // xr_map<u16,float>::iterator i=m_controled_bones.begin(),e=m_controled_bones.end();
-    // for(;e!=i;++i)
-    //{
-    //	CODEGeom* og= sh->PPhysicsShell()->get_GeomByID(i->first);
-    //	if(og)og->set_obj_contact_cb(NULL);
-    // }
     m_controled_bones.clear();
 }

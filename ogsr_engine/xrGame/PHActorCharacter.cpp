@@ -1,13 +1,13 @@
-#include "stdafx.h"
-#include "phactorcharacter.h"
-#include "Extendedgeom.h"
+#include "StdAfx.h"
+#include "PHActorCharacter.h"
+#include "ExtendedGeom.h"
 #include "PhysicsCommon.h"
 #include "GameObject.h"
 #include "PhysicsShellHolder.h"
 #include "ai/stalker/ai_stalker.h"
 #include "Actor.h"
 #include "../xr_3da/GameMtlLib.h"
-#include "level.h"
+#include "Level.h"
 
 // const float JUMP_HIGHT=0.5;
 const float JUMP_UP_VELOCITY = 6.0f; // 5.6f;
@@ -269,19 +269,11 @@ void CPHActorCharacter::ChooseRestrictionType(CPHCharacter::ERestrictionType my_
                 ch->SetNewRestrictionType(rtStalker);
             else
                 ch->SetRestrictionType(rtStalker);
-#ifdef DEBUG
-            if (ph_dbg_draw_mask1.test(ph_m1_DbgActorRestriction))
-                Msg("restriction ready to change small -> large");
-#endif
         }
         break;
     case rtStalker:
         if (ch->ObjectRadius() < checkR)
         {
-#ifdef DEBUG
-            if (ph_dbg_draw_mask1.test(ph_m1_DbgActorRestriction))
-                Msg("restriction  change large ->  small");
-#endif
             ch->SetRestrictionType(rtStalkerSmall);
         }
         break;

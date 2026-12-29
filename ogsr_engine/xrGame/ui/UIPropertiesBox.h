@@ -1,7 +1,7 @@
 #pragma once
 
-#include "uiframewindow.h"
-#include "uilistbox.h"
+#include "UIFrameWindow.h"
+#include "UIListBox.h"
 
 #include "../script_export_space.h"
 
@@ -31,8 +31,6 @@ public:
 
     virtual void Update();
     virtual void Draw();
-
-    CUIListBoxItem* GetClickedItem();
 
     void AutoUpdateSize();
 

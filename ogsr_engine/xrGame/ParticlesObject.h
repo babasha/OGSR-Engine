@@ -1,6 +1,6 @@
 #pragma once
 
-#include "..\xr_3da\PS_instance.h"
+#include "../xr_3da/PS_instance.h"
 
 class CParticlesObject : public CPS_Instance
 {

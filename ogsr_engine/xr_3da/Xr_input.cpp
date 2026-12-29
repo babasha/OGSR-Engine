@@ -9,6 +9,14 @@ IInputReceiver dummyController;
 ENGINE_API float psMouseSens = 0.1f;
 ENGINE_API float psMouseSensScale = 1.f;
 ENGINE_API Flags32 psMouseInvert = {FALSE};
+ENGINE_API xr_pad_look_state g_pad_look{};
+ENGINE_API u32 g_pad_play_frame = 0;
+ENGINE_API xr_pad_touch_state g_pad_touch{};
+ENGINE_API xr_touch_pad_state g_touch_pad{};
+ENGINE_API u32 g_pad_real_frame = 0;
+ENGINE_API bool g_pad_attached = false;
+
+#ifdef _MSC_VER
 
 #define MOUSEBUFFERSIZE 64
 #define KEYBOARDBUFFERSIZE 64
@@ -25,6 +33,8 @@ static HWND input_coop_hwnd()
         return GetAncestor(Device.m_hWnd, GA_ROOT);
     return Device.m_hWnd;
 }
+
+extern bool BackgroundRun(); // device.cpp, XROS_BACKGROUND
 
 CInput::CInput(bool bExclusive, int deviceForInit)
 {
@@ -126,6 +136,8 @@ void CInput::SetAllAcquire(BOOL bAcquire) const
 
 void CInput::exclusive_mode(const bool exclusive)
 {
+    if (BackgroundRun())
+        return;
     is_exclusive_mode = exclusive;
 
     pKeyboard->Unacquire();
@@ -156,9 +168,9 @@ void CInput::KeyUpdate()
         if (hr != S_OK)
             return;
         hr = pKeyboard->GetDeviceData(sizeof(DIDEVICEOBJECTDATA), &od[0], &dwElements, 0);
-        if (hr != S_OK)
-            return;
     }
+    if (FAILED(hr))
+        return;
     u32 i = 0;
     for (i = 0; i < dwElements; i++)
     {
@@ -210,6 +222,8 @@ bool CInput::get_dik_name(int dik, LPSTR dest_str, int dest_sz) const
 
 BOOL CInput::iGetAsyncKeyState(int dik, bool hold) const
 {
+    if (BackgroundRun())
+        return FALSE; // the keys below are read system-wide: the user's own typing
     // KRodin: да-да, я знаю, что этот код ужасен.
     switch (dik)
     {
@@ -220,7 +234,7 @@ BOOL CInput::iGetAsyncKeyState(int dik, bool hold) const
     case DIK_RCONTROL: return GetAsyncKeyState(VK_RCONTROL) & 0x8000;
     case DIK_DELETE: return GetAsyncKeyState(VK_DELETE) & 0x8000;
     default: {
-        if (dik < COUNT_KB_BUTTONS)
+        if (dik >= 0 && dik < COUNT_KB_BUTTONS)
         {
             return KBState[dik];
         }
@@ -239,7 +253,7 @@ BOOL CInput::iGetAsyncKeyState(int dik, bool hold) const
 BOOL CInput::iGetAsyncBtnState(int btn, bool hold) const
 {
     if (mouseState[btn] && hold)
-        return Device.dwTimeGlobal - mouseTime[btn] >= MOUSE_HOLD_TIME;
+        return Device.TimerAsync_MMT() - mouseTime[btn] >= MOUSE_HOLD_TIME;
     return mouseState[btn];
 }
 
@@ -266,20 +280,21 @@ void CInput::MouseUpdate()
         if (hr != S_OK)
             return;
         hr = pMouse->GetDeviceData(sizeof(DIDEVICEOBJECTDATA), &od[0], &dwElements, 0);
-        if (hr != S_OK)
-            return;
-    };
+    }
+    if (FAILED(hr))
+        return;
     BOOL mouse_prev[COUNT_MOUSE_BUTTONS];
 
     for (int i = 0; i < COUNT_MOUSE_BUTTONS; i++)
         mouse_prev[i] = mouseState[i];
 
+    const u32 now = Device.TimerAsync_MMT();
     auto processMouseButton = [&](int i, bool state) {
         if (state)
         {
+            if (!mouseState[i])
+                mouseTime[i] = now;
             mouseState[i] = TRUE;
-            if (mouseTime[i] == 0)
-                mouseTime[i] = dwCurTime;
             cbStack.back()->IR_OnMousePress(i);
         }
         else
@@ -361,10 +376,8 @@ void CInput::MouseUpdate()
     }
     //-Giperion
 
-    const u32 dwCurTime = Device.dwTimeGlobal;
-
     auto isButtonOnHold = [&](int i) {
-        if (mouseState[i] && mouse_prev[i] && dwCurTime - mouseTime[i] >= MOUSE_HOLD_TIME)
+        if (mouseState[i] && mouse_prev[i] && now - mouseTime[i] >= MOUSE_HOLD_TIME)
             cbStack.back()->IR_OnMouseHold(i);
     };
 
@@ -382,9 +395,9 @@ void CInput::MouseUpdate()
     }
     else
     {
-        if (timeStamp[1] && ((dwCurTime - timeStamp[1]) >= mouse_property.mouse_dt))
+        if (timeStamp[1] && ((now - timeStamp[1]) >= mouse_property.mouse_dt))
             cbStack.back()->IR_OnMouseStop(DIMOFS_Y, timeStamp[1] = 0);
-        if (timeStamp[0] && ((dwCurTime - timeStamp[0]) >= mouse_property.mouse_dt))
+        if (timeStamp[0] && ((now - timeStamp[0]) >= mouse_property.mouse_dt))
             cbStack.back()->IR_OnMouseStop(DIMOFS_X, timeStamp[0] = 0);
     }
 
@@ -557,6 +570,8 @@ void CInput::clip_cursor(bool clip)
     // which needs it for its menus, panels and the viewport gizmos.
     {
         extern bool g_ed_embedded;
+        if (BackgroundRun())
+            return;
         if (g_ed_embedded)
             clip = false;
     }
@@ -598,3 +613,37 @@ void CInput::clip_cursor(bool clip)
         ClipCursor(nullptr);
     }
 }
+
+#else
+
+// No DirectInput device layer on this platform yet -- a real subsystem
+// replacement (SDL2 is already written standalone as xr_input_sdl.h/.cpp,
+// see platform-seam-step3-input-keys), not something a compile shim can
+// stand in for. Every method below is an inert stub so CInput links and
+// the rest of the engine (which only ever touches CInput through pInput)
+// compiles; none of it is reachable yet since nothing constructs a CInput
+// on this platform.
+CInput::CInput(bool bExclusive, int) : is_exclusive_mode(bExclusive) {}
+CInput::~CInput(void) {}
+HRESULT CInput::CreateInputDevice(LPDIRECTINPUTDEVICE8*, GUID, const DIDATAFORMAT*, u32, u32) const { return -1; }
+void CInput::SetAllAcquire(BOOL) const {}
+void CInput::exclusive_mode(const bool exclusive) { is_exclusive_mode = exclusive; }
+void CInput::KeyUpdate() {}
+bool CInput::get_dik_name(int, LPSTR dest_str, int dest_sz) const { if (dest_sz > 0) dest_str[0] = 0; return false; }
+BOOL CInput::iGetAsyncKeyState(int, bool) const { return FALSE; }
+BOOL CInput::iGetAsyncBtnState(int, bool) const { return FALSE; }
+void CInput::MouseUpdate() {}
+void CInput::iCapture(IInputReceiver* p) { if (!cbStack.empty()) cbStack.back()->IR_OnDeactivate(); cbStack.push_back(p); cbStack.back()->IR_OnActivate(); }
+void CInput::iRelease(IInputReceiver* p)
+{
+    for (u32 cnt = cbStack.size(); cnt > 0; --cnt)
+        if (cbStack[cnt - 1] == p) { cbStack.erase(cbStack.begin() + (cnt - 1)); break; }
+}
+void CInput::OnAppActivate(void) {}
+void CInput::OnAppDeactivate(void) {}
+void CInput::OnFrame(void) {}
+IInputReceiver* CInput::CurrentIR() const { return cbStack.empty() ? nullptr : cbStack.back(); }
+u16 CInput::DikToChar(const int, const bool) const { return 0; }
+void CInput::clip_cursor(bool) {}
+
+#endif // _MSC_VER

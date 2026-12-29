@@ -73,7 +73,6 @@ public:
 //
 class ENGINE_API CEffect_Thunderbolt
 {
-    friend class dxThunderboltRender;
     friend class vkThunderboltRender;
 
 protected:
@@ -100,26 +99,16 @@ private:
     Fvector lightning_center;
     float lightning_size{};
     float lightning_phase{};
+    // The colour this bolt is currently ADDING to the env (the animated flash, 0
+    // when idle). Published so the renderer can light the sky with it instead of
+    // following the fake sun the bolt installs in sun_dir — see Flash().
+    Fvector current_flash{};
 
     float life_time;
     float current_time{};
     float next_lightning_time;
     BOOL bEnabled;
 
-    // The colour this bolt is currently ADDING to the env (the animated flash, 0
-    // when idle). Published so the renderer can light the sky with it instead of
-    // following the fake sun the bolt installs in sun_dir -- see Flash().
-    Fvector current_flash{};
-
-    // params
-    //	Fvector2					p_var_alt;
-    //	float						p_var_long;
-    //	float						p_min_dist;
-    //	float						p_tilt;
-    //	float						p_second_prop;
-    //	float						p_sky_color;
-    //	float						p_sun_color;
-    //	float						p_fog_color;
 private:
     BOOL RayPick(const Fvector& s, const Fvector& d, float& range);
     void Bolt(shared_str id, float period, float life_time);
@@ -138,7 +127,7 @@ public:
 
     // Flash colour being added this frame (0,0,0 when no bolt). A real lightning
     // strike is a huge, very distant area light: it lifts the whole sky, it does
-    // not put a second sun in it. The engine's own trick does the opposite --
+    // not put a second sun in it. The engine's own trick does the opposite —
     // sun_dir is swung at the strike, so everything that draws AT the sun (sky
     // disc, volumetric sun beam) sprouts a duplicate sun with god rays fanning out
     // of it, one per bolt in the clap. The renderer holds the real sun direction

@@ -11,9 +11,8 @@
 #include "inventory_space.h"
 #include "hit_immunity.h"
 #include "attachable_item.h"
-#include "ui\UIIconParams.h"
+#include "ui/UIIconParams.h"
 
-class CUIInventoryCellItem;
 
 enum EHandDependence
 {
@@ -39,10 +38,6 @@ struct SHit;
 
 class CInventoryItem : public CAttachableItem,
                        public CHitImmunity
-#ifdef DEBUG
-    ,
-                       public pureRender
-#endif
 {
     friend class CInventoryScript;
 
@@ -139,7 +134,6 @@ public:
     u32 m_cost;
     float m_weight;
     shared_str m_Description;
-    CUIInventoryCellItem* m_cell_item;
 
     shared_str m_name;
     shared_str m_nameShort;
@@ -229,9 +223,6 @@ public:
     virtual CInventoryItem* can_make_killing(const CInventory* inventory) const;
     virtual bool ready_to_kill() const;
     IC bool useful_for_NPC() const;
-#ifdef DEBUG
-    virtual void OnRender();
-#endif
 
 public:
     virtual DLL_Pure* _construct();

@@ -6,26 +6,49 @@
 //	Description : Script action planner action wrapper
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "script_action_planner_action_wrapper.h"
 #include "script_game_object.h"
+#include "goap_stats.h"
+const char* GoapStats_LuaClass(const luabind::wrap_base* w); // script_property_evaluator_wrapper.cpp
 
-void CScriptActionPlannerActionWrapper::setup(CScriptGameObject* object, CPropertyStorage* storage) { luabind::call_member<void>(this, "setup", object, storage); }
+// see CScriptActionWrapper::setup: the Lua round trip only when a script defines setup
+void CScriptActionPlannerActionWrapper::setup(CScriptGameObject* object, CPropertyStorage* storage)
+{
+    if (!has_lua_override("setup"))
+        return CScriptActionPlannerAction::setup(object, storage);
+    luabind::call_member<void>(this, "setup", object, storage);
+}
 
 void CScriptActionPlannerActionWrapper::setup_static(CScriptActionPlannerAction* planner, CScriptGameObject* object, CPropertyStorage* storage)
 {
     planner->CScriptActionPlannerAction::setup(object, storage);
 }
 
-void CScriptActionPlannerActionWrapper::initialize() { luabind::call_member<void>(this, "initialize"); }
+void CScriptActionPlannerActionWrapper::initialize()
+{
+    if (GoapStats::enabled >= 2)
+        GoapStats::SetLabel(GoapStats::PK_INIT, GoapStats_LuaClass(this));
+    luabind::call_member<void>(this, "initialize");
+}
 
 void CScriptActionPlannerActionWrapper::initialize_static(CScriptActionPlannerAction* action) { action->CScriptActionPlannerAction::initialize(); }
 
-void CScriptActionPlannerActionWrapper::execute() { luabind::call_member<void>(this, "execute"); }
+void CScriptActionPlannerActionWrapper::execute()
+{
+    if (GoapStats::enabled >= 2)
+        GoapStats::SetLabel(GoapStats::PK_EXEC, GoapStats_LuaClass(this));
+    luabind::call_member<void>(this, "execute");
+}
 
 void CScriptActionPlannerActionWrapper::execute_static(CScriptActionPlannerAction* action) { action->CScriptActionPlannerAction::execute(); }
 
-void CScriptActionPlannerActionWrapper::finalize() { luabind::call_member<void>(this, "finalize"); }
+void CScriptActionPlannerActionWrapper::finalize()
+{
+    if (GoapStats::enabled >= 2)
+        GoapStats::SetLabel(GoapStats::PK_INIT, GoapStats_LuaClass(this));
+    luabind::call_member<void>(this, "finalize");
+}
 
 void CScriptActionPlannerActionWrapper::finalize_static(CScriptActionPlannerAction* action) { action->CScriptActionPlannerAction::finalize(); }
 

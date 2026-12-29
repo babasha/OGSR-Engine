@@ -78,6 +78,16 @@ IC void CTradeParameters::process(_action_type type, CInifile& ini_file, const s
     CTradeActionParameters& _action = action(type);
     _action.clear();
 
+    // 📏08-10-2026 Switch: trade_manager.update (buy_condition + sell_condition) 1.0-1.4 ms for every NPC coming online --
+    // the same few hundred lines of the same section parsed again for each one. The parsed table is shared (read-only,
+    // copied before a write). An ini without a file name (made by a script from text) is parsed every time.
+    std::shared_ptr<const CTradeFactorParameters::Data>* cached = trade_section_cache(ini_file.fname(), section);
+    if (cached && *cached)
+    {
+        _action.share(*cached);
+        return;
+    }
+
     CInifile::Sect& S = ini_file.r_section(section);
     for (auto I = S.Ordered_Data.begin(); I != S.Ordered_Data.end(); ++I)
     {
@@ -98,6 +108,8 @@ IC void CTradeParameters::process(_action_type type, CInifile& ini_file, const s
         }
         _action.enable((*I).first, CTradeFactors((float)atof(_GetItem(*(*I).second, 0, temp0)), (float)atof(_GetItem(*(*I).second, 1, temp1)), min_condition, false));
     }
+    if (cached)
+        *cached = _action.shared();
 }
 
 template <typename _action_type>

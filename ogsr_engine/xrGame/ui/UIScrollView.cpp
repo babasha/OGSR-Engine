@@ -1,9 +1,9 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "UIScrollView.h"
 #include "UIScrollBar.h"
 #include "../ui_base.h"
 #include "../UICursor.h"
-#include "..\..\xr_3da\xr_input.h"
+#include "../../xr_3da/xr_input.h"
 
 CUIScrollView::CUIScrollView()
 {

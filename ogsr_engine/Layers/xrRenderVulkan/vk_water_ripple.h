@@ -12,7 +12,7 @@
 // sines does not propagate, does not reflect, does not interfere, and — the
 // point — has nowhere for a footstep or a bullet to write. This field does.
 //
-// Ping-pong RG16F (r = height in metres, g = velocity), stepped once per frame
+// Ping-pong RG16F (r = height in metres, g = velocity), stepped at 60 Hz
 // by water_ripple.comp. The tile origin snaps to whole texels so scrolling is
 // an exact integer shift with no resampling blur, and the border band absorbs
 // so the moving window never rings off its own edge.
@@ -27,9 +27,9 @@
 
 namespace VK { namespace WaterRipple {
 
-// Queue a disturbance for this frame's step (world XZ, radius in metres,
+// Queue a disturbance for the next simulation step (world XZ, radius in metres,
 // strength in metres — negative dips, positive humps). Cheap and lossy: excess
-// splats past the per-frame cap are dropped.
+// splats past the per-step cap are dropped.
 //
 // `srcY` is the SOURCE's own height, checked against the water surface the step
 // finds at that texel. Pass kNoHeightTest for sources that land on whatever is
@@ -60,6 +60,9 @@ VkImage     LidImage();
 VkImageView LidView();
 float       LidNoneValue();
 void        SetMaskValid(bool);
+// PREPARE phase (main thread): cast the lid/depth rays for the mask snapshot the record side has finished reading
+// back. ObjectSpace reads the live level, so the rays cannot run inside Dispatch on the render thread.
+void        LidExtract();
 
 // LIVE SURFACE + GROUND (RG32F on the same tile), written by the pool-mask pass
 // and read by the step's contact test:

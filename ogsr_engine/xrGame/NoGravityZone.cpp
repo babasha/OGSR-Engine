@@ -1,9 +1,9 @@
-#include "stdafx.h"
-#include "nogravityzone.h"
-#include "physicsshell.h"
+#include "StdAfx.h"
+#include "NoGravityZone.h"
+#include "PhysicsShell.h"
 #include "entity_alive.h"
 #include "PHMovementControl.h"
-#include "PhWorld.h"
+#include "PHWorld.h"
 #include "CharacterPhysicsSupport.h"
 extern CPHWorld* ph_world;
 void CNoGravityZone::enter_Zone(SZoneObjectInfo& io)

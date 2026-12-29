@@ -20,6 +20,7 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE
 // OR OTHER DEALINGS IN THE SOFTWARE.
 #include "stdafx.h"
+#include "xr_platform_seh.h"
 
 #include <luabind/luabind.hpp>
 #include <luabind/detail/find_best_match.hpp>
@@ -132,12 +133,12 @@ namespace luabind { namespace detail { namespace free_functions {
             lua_error(L);
         }
 #endif
-		__try
+		XR_SEH_TRY
 		{
 			overload_rep const& ov_rep = rep->overloads()[match_index];
 			return ov_rep.call(L, ov_rep.fun);
 		}
-		__except(ExceptStackTrace("[luabind::detail::free_functions::function_dispatcher] stack trace:\n"))
+		XR_SEH_EXCEPT(ExceptStackTrace("[luabind::detail::free_functions::function_dispatcher] stack trace:\n"))
 		{
 			lua_pushstring(L, "[luabind::detail::free_functions::function_dispatcher] Caught unhandled exception!");
 		}

@@ -1,5 +1,5 @@
 #pragma once
-#include "../BaseMonster/base_monster.h"
+#include "../basemonster/base_monster.h"
 #include "../telekinesis.h"
 #include "../energy_holder.h"
 #include "script_export_space.h"
@@ -62,7 +62,6 @@ public:
     virtual void UpdateCL();
     virtual void shedule_Update(u32 dt);
 
-    void set_actor_ignore(bool const actor_ignore) { m_actor_ignore = actor_ignore; }
     bool get_actor_ignore() const { return m_actor_ignore; }
 
     virtual void Die(CObject* who);
@@ -87,10 +86,6 @@ public:
 
     IC bool is_hidden() { return state_invisible; }
 
-    // Poltergeist ability
-    void PhysicalImpulse(const Fvector& position);
-    void StrangeSounds(const Fvector& position);
-
     ref_sound m_strange_sound;
 
     // Movement
@@ -105,7 +100,6 @@ public:
     // Invisibility
 
     void EnableHide() { m_disable_hide = false; }
-    void DisableHide() { m_disable_hide = true; }
 
 public:
     virtual bool run_home_point_when_enemy_inaccessible() const { return false; }
@@ -138,9 +132,6 @@ private:
     float get_post_process_factor() const;
 
 public:
-#ifdef DEBUG
-    virtual CBaseMonster::SDebugInfo show_debug_info();
-#endif
 
     friend class CPolterFlame;
     DECLARE_SCRIPT_REGISTER_FUNCTION

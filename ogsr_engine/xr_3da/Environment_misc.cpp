@@ -3,10 +3,10 @@
 #include "Environment.h"
 #include "xr_efflensflare.h"
 #include "thunderbolt.h"
-#include "rain.h"
+#include "Rain.h"
 
 #include "IGame_Level.h"
-#include "igame_persistent.h"
+#include "IGame_Persistent.h"
 
 #include "../COMMON_AI/object_broker.h"
 #include "../COMMON_AI/LevelGameDef.h"
@@ -597,10 +597,16 @@ void CEnvDescriptorMixer::lerp(CEnvironment* env, CEnvDescriptor& A, CEnvDescrip
     sky_rotation = (fi * A.sky_rotation + f * B.sky_rotation);
 
     //.	far_plane				=	(fi*A.far_plane + f*B.far_plane + Mdf.far_plane)*psVisDistance*modif_power;
+    // ⚠ psVisDistance NO LONGER SCALES THE GAMEPLAY far_plane. It used to, and with the
+    // old 1.1 ceiling that was harmless; once the ceiling was lifted to 20 it would have
+    // stretched the actor's visibility frustum and the crosshair ray to kilometres along
+    // with the view. The multiplier now lands on far_plane_render, which only the
+    // projection matrices read.
     if (Mdf.use_flags.test(eViewDist))
-        far_plane = (fi * A.far_plane + f * B.far_plane + Mdf.far_plane) * psVisDistance * modif_power;
+        far_plane = (fi * A.far_plane + f * B.far_plane + Mdf.far_plane) * modif_power;
     else
-        far_plane = (fi * A.far_plane + f * B.far_plane) * psVisDistance;
+        far_plane = (fi * A.far_plane + f * B.far_plane);
+    far_plane_render = far_plane * psVisDistance;
 
     //.	fog_color.lerp			(A.fog_color,B.fog_color,f).add(Mdf.fog_color).mul(modif_power);
     fog_color.lerp(A.fog_color, B.fog_color, f);
@@ -615,19 +621,45 @@ void CEnvDescriptorMixer::lerp(CEnvironment* env, CEnvDescriptor& A, CEnvDescrip
         fog_density *= modif_power;
     }
 
+    // Authoritative fog beats the cycle, and it has to land HERE: fog_near below is
+    // derived from the density, so an override applied after the mix would light the
+    // scene with a near plane belonging to the density we just replaced.
+    if (env->HasWeatherOverride(eWeatherFog))
+        fog_density = env->GetWeatherOverride(eWeatherFog);
+
     fog_distance = (fi * A.fog_distance + f * B.fog_distance);
-    clamp(fog_distance, 1.f, far_plane - 10);
+    clamp(fog_distance, 1.f, far_plane_render - 10);   // fog follows what is DRAWN, not what gameplay sees
     fog_near = (1.0f - fog_density) * 0.85f * fog_distance;
     fog_far = 0.99f * fog_distance;
 
     rain_density = fi * A.rain_density + f * B.rain_density;
+    // Same for rain, and for the same reason: this sits BEFORE the wetness/puddle
+    // accumulator further down (and before every consumer, all of which read this
+    // mixed value), so forced rain also wets the ground and drives the particles --
+    // an override applied after the mix would rain on dry asphalt. rain_color stays
+    // the cycle's: the strength is a world fact the server owns, the tint is local
+    // content.
+    if (env->HasWeatherOverride(eWeatherRain))
+        rain_density = env->GetWeatherOverride(eWeatherRain);
     rain_color.lerp(A.rain_color, B.rain_color, f);
+
     bolt_period = fi * A.bolt_period + f * B.bolt_period;
     bolt_duration = fi * A.bolt_duration + f * B.bolt_duration;
+    // Lightning: the override is the PERIOD between strikes, in the cycle's own
+    // units. Zero means "no lightning" to an operator, but NOT to the effect --
+    // CEffect_Thunderbolt keys off the bolt ID and treats a zero period as "strike
+    // now", every frame. Switching it off is therefore done by withholding the ID in
+    // CEnvironment::OnFrame; the value written here is only the cadence.
+    if (env->HasWeatherOverride(eWeatherThunder))
+        bolt_period = env->GetWeatherOverride(eWeatherThunder);
 
     // wind
     wind_velocity_old = wind_velocity;
     wind_velocity = fi * A.wind_velocity + f * B.wind_velocity;
+    // Wind drives grass, trees, the rain slant and the rain's ambient volume, so a
+    // shared world cannot leave it to each client's own cycle position.
+    if (env->HasWeatherOverride(eWeatherWind))
+        wind_velocity = env->GetWeatherOverride(eWeatherWind);
 
     wind_direction_old = wind_direction;
     wind_direction = fi * A.wind_direction + f * B.wind_direction;
@@ -771,8 +803,6 @@ void CEnvironment::mods_load()
     if (USED_COP_WEATHER)
         load_level_specific_ambients();
 }
-
-void CEnvironment::mods_unload() { Modifiers.clear(); }
 
 void CEnvironment::load_level_specific_ambients()
 {
@@ -1023,6 +1053,13 @@ void CEnvironment::unload()
     xr_delete(eff_Thunderbolt);
     CurrentWeather = nullptr;
     CurrentWeatherName = nullptr;
+    // Release the authoritative hold with the cycles it referred to. Cycle names are
+    // per-level; carrying a lock on 'default_np_clear' into a level that has no such
+    // cycle would refuse every weather change there and freeze the sky - the exact
+    // failure this lock exists to diagnose, self-inflicted. A server re-asserts after
+    // the level loads, same as it must for game time.
+    m_weather_locked = false;
+    m_weather_lock_name = nullptr;
     CurrentEnv->clear();
 
     Invalidate();

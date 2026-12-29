@@ -57,14 +57,23 @@
     <ClInclude Include="SoundRender_TargetA.h">
       <Filter>Target</Filter>
     </ClInclude>
+    <ClInclude Include="SoundRender_TargetNX.h">
+      <Filter>Target</Filter>
+    </ClInclude>
+    <ClInclude Include="SoundRender_CoreNX.h">
+      <Filter>Core</Filter>
+    </ClInclude>
+    <ClInclude Include="SoundRender_NxAudren.h">
+      <Filter>Core</Filter>
+    </ClInclude>
+    <ClInclude Include="SoundRender_Adpcm.h">
+      <Filter>Source</Filter>
+    </ClInclude>
     <ClInclude Include="SoundRender_Environment.h">
       <Filter>Environment</Filter>
     </ClInclude>
     <ClInclude Include="SoundRender_Cache.h">
       <Filter>Cache</Filter>
-    </ClInclude>
-    <ClInclude Include="NotificationClient.h">
-      <Filter>Core</Filter>
     </ClInclude>
   </ItemGroup>
   <ItemGroup>
@@ -119,14 +128,23 @@
     <ClCompile Include="SoundRender_TargetA.cpp">
       <Filter>Target</Filter>
     </ClCompile>
+    <ClCompile Include="SoundRender_TargetNX.cpp">
+      <Filter>Target</Filter>
+    </ClCompile>
+    <ClCompile Include="SoundRender_CoreNX.cpp">
+      <Filter>Core</Filter>
+    </ClCompile>
+    <ClCompile Include="SoundRender_NxAudren.cpp">
+      <Filter>Core</Filter>
+    </ClCompile>
+    <ClCompile Include="SoundRender_Adpcm.cpp">
+      <Filter>Source</Filter>
+    </ClCompile>
     <ClCompile Include="SoundRender_Environment.cpp">
       <Filter>Environment</Filter>
     </ClCompile>
     <ClCompile Include="SoundRender_Cache.cpp">
       <Filter>Cache</Filter>
-    </ClCompile>
-    <ClCompile Include="NotificationClient.cpp">
-      <Filter>Core</Filter>
     </ClCompile>
   </ItemGroup>
 </Project>

@@ -1,4 +1,4 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "UIListWnd.h"
 #include "UIListItemEx.h"
 #include "UISpinText.h"

@@ -1,12 +1,15 @@
 #include "stdafx.h"
 #include "cpuid.h"
+#include "xr_platform_time.h"
 #include "GameFont.h"
-#include "../xrcdb/ISpatial.h"
+#include "../xrCDB/ISpatial.h"
 #include "IGame_Persistent.h"
-#include "render.h"
+#include "Render.h"
 #include "xr_object.h"
+#ifdef _MSC_VER
 #include <psapi.h>
-#include <mmsystem.h>
+#include <mmsystem.h> // unused in this file (grepped) -- dead include
+#endif
 
 #include "../Include/xrRender/DrawUtils.h"
 
@@ -247,55 +250,6 @@ void CStats::Show()
 
             pFont->OnRender();
         }
-
-#ifdef DEBUG
-        //////////////////////////////////////////////////////////////////////////
-        // PERF ALERT
-        if (!g_bDisableRedText)
-        {
-            CGameFont& F = *((CGameFont*)pFont);
-            F.SetColor(color_rgba(255, 16, 16, 255));
-            F.OutSet(300, 300);
-            F.SetHeightI(f_base_size * 2);
-            if (fFPS < 30)
-                F.OutNext("FPS       < 30:   %3.1f", fFPS);
-
-            m_pRender->GuardVerts(F);
-
-            if (psDeviceFlags.test(rsStatistic))
-            {
-                m_pRender->GuardDrawCalls(F);
-                if (RenderDUMP_DT_Count > 1000)
-                    F.OutNext("DT_count  > 1000: %u", RenderDUMP_DT_Count);
-                F.OutSkip();
-
-                if (Sheduler.result > 3.f)
-                    F.OutNext("Update     > 3ms:	%3.1f", Sheduler.result);
-                if (UpdateClient.result > 3.f)
-                    F.OutNext("UpdateCL   > 3ms: %3.1f", UpdateClient.result);
-                if (Physics.result > 5.f)
-                    F.OutNext("Physics    > 5ms: %3.1f", Physics.result);
-            }
-        }
-
-        //////////////////////////////////////////////////////////////////////////
-        // Show errors
-        if (!g_bDisableRedText && errors.size())
-        {
-            CGameFont& F = *((CGameFont*)pFont);
-            F.SetColor(color_rgba(255, 16, 16, 191));
-            F.OutSet(200, 0);
-            F.SetHeightI(f_base_size);
-#if 0
-		for (u32 it=0; it<errors.size(); it++)
-			F.OutNext("%s",errors[it].c_str());
-#else
-            for (u32 it = (u32)_max(int(0), (int)errors.size() - g_ErrorLineCount); it < errors.size(); it++)
-                F.OutNext("%s", errors[it].c_str());
-#endif
-            F.OnRender();
-        }
-#endif
         }   // if (pFont) — end of the on-screen text (see the guard above)
 
         {
@@ -351,7 +305,7 @@ void CStats::Show_HW()
     if (psDeviceFlags.test(rsHWInfo))
     {
         static DWORD dwLastFrameTime = 0;
-        DWORD dwCurrentTime = timeGetTime();
+        DWORD dwCurrentTime = xrPlatform::TickCount();
         if (dwCurrentTime - dwLastFrameTime > 500) //Апдейт раз в полсекунды
         {
             dwLastFrameTime = dwCurrentTime;

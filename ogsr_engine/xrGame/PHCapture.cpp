@@ -1,13 +1,13 @@
 /////////////////////////////////////////////////////////////////////////////////////////////////
 #include "StdAfx.h"
-#include "phcharacter.h"
+#include "PHCharacter.h"
 #include "Physics.h"
 #include "ExtendedGeom.h"
 #include "PHCapture.h"
 #include "entity_alive.h"
-#include "phmovementcontrol.h"
+#include "PHMovementControl.h"
 #include "../Include/xrRender/Kinematics.h"
-#include "characterphysicssupport.h"
+#include "CharacterPhysicsSupport.h"
 #include "Actor.h"
 ///////////////////////////////////////////////////////////////////////////////////
 ///////////////////////////////////////////////////////////////////////////////////
@@ -204,6 +204,28 @@ void CPHCapture::CapturedUpdate()
     {
         Release();
         return;
+    }
+
+    // A body snagged on something (13-10-2026, Switch: a bandit dragging a corpse at the campfire, xr_kamp): hard mode never
+    // lets go on force, so the joint went on pulling the held bone through the fence while the rest stayed behind -- a leg
+    // stretched to 4 m, the ragdoll shaking for the script's 30 s. A whole human is under 2 m from any bone to any other;
+    // past 2.5 m from the held one it is being torn apart, not carried.
+    if (CPhysicsShell* shell = m_taget_object ? m_taget_object->PPhysicsShell() : nullptr)
+    {
+        constexpr float kMaxSpan = 2.5f;
+        Fvector held;
+        m_taget_element->GetGlobalPositionDynamic(&held);
+        for (u16 i = 0, n = shell->get_ElementsNumber(); i < n; ++i)
+        {
+            Fvector p;
+            shell->get_ElementByStoreOrder(i)->GetGlobalPositionDynamic(&p);
+            if (p.distance_to_sqr(held) > kMaxSpan * kMaxSpan)
+            {
+                Msg("~ [ph_capture] '%s' let go: element %u is %.1f m from the held one (snagged)", m_taget_object->cName().c_str(), u32(i), p.distance_to(held));
+                Release();
+                return;
+            }
+        }
     }
 
     float mag = dSqrt(dDOT(m_joint_feedback.f1, m_joint_feedback.f1));

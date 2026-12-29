@@ -1,10 +1,10 @@
 #include "stdafx.h"
 
-#include "render.h"
+#include "Render.h"
 
 #include "Environment.h"
 #include "xr_efflensflare.h"
-#include "rain.h"
+#include "Rain.h"
 #include "thunderbolt.h"
 #include "xrHemisphere.h"
 #include "perlin.h"
@@ -15,8 +15,8 @@
 
 #include "IGame_Level.h"
 
-//#include "D3DUtils.h"
-#include "../xrcore/xrCore.h"
+#include "../xrCore/xrCore.h"
+#include "../xrCore/crc32.h" // weather cycles are addressed by name digest over the wire
 
 #include "../Include/xrRender/EnvironmentRender.h"
 #include "../Include/xrRender/LensFlareRender.h"
@@ -26,10 +26,19 @@
 //////////////////////////////////////////////////////////////////////
 // Construction/Destruction
 //////////////////////////////////////////////////////////////////////
-ENGINE_API float psVisDistance = 1.0f;
+// rs_vis_distance — multiplier on the RENDER far plane (far_plane_render). Default 8,
+// i.e. ~3.2 km of drawn world against the weather's own ~400 m.
+// 📏Measured 25-08 from a rooftop in Pripyat: x8 costs NOTHING (78 -> 82 fps; the frame
+// even got lighter, distant geometry being cheaper than near), and the horizon band of
+// the image changed by a mean of 9-13/255 while the sky stayed identical at 0.2 — that
+// is the haze lifting off the distant treeline, which is the whole point.
+// ⚠ It does NOT reveal more world: +6 trees drawn. Past the level's own extent there is
+// simply no content — that part is an asset problem, not a renderer one.
+// ⚠ There is no reversed-Z in this engine (LESS_OR_EQUAL, near 0.2 m, D32F), so very
+// large values will eventually z-fight. 8 was clean where it was measured; the cvar
+// allows up to 20, and that is where to look first if distant surfaces start shimmering.
+ENGINE_API float psVisDistance = 8.0f;
 static const float MAX_NOISE_FREQ = 0.03f;
-
-//#define WEATHER_LOGGING
 
 // real WEATHER->WFX transition time
 #define WFX_TRANS_TIME 5.f
@@ -196,12 +205,25 @@ float CEnvironment::TimeWeight(float val, float min_t, float max_t)
     return weight;
 }
 
-void CEnvironment::ChangeGameTime(float game_time) { fGameTime = NormalizeTime(fGameTime + game_time); };
-
 void CEnvironment::SetGameTime(float game_time, float time_factor)
 {
     if (b_wfx)
-        wfx_time -= TimeDiff(fGameTime, game_time);
+    {
+        // ⚠️TimeDiff reads prev > cur as "the clock wrapped past midnight" and returns
+        // nearly a whole day. That is right for a wrap and catastrophic for a small
+        // step BACKWARDS: it takes ~86400 seconds off the effect's countdown, the
+        // mixer then ends the effect for being over, and nothing says why.
+        // A single-process game never stepped back, so this never showed. A network
+        // client takes its time of day from the update header, where ordinary sync
+        // jitter moves it back by milliseconds constantly -- there, a storm died on
+        // its first jitter and (with the server still reporting one) restarted, over
+        // and over. Small step back = no elapsed time; a real wrap is a whole day
+        // away from that.
+        const float back = fGameTime - game_time;
+        const bool jitter_back = (back > 0.f) && (back < 60.f);
+        if (!jitter_back)
+            wfx_time -= TimeDiff(fGameTime, game_time);
+    }
 
     fGameTime = game_time;
     fTimeFactor = time_factor;
@@ -217,17 +239,248 @@ float CEnvironment::NormalizeTime(float tm)
         return tm;
 }
 
+// The gate compares by VALUE, not by interned pointer: names arrive from Lua, from the
+// console and from our own members, and a rejected weather change must not depend on
+// which of those minted the string.
+static inline bool weather_name_eq(const shared_str& a, const shared_str& b)
+{
+    return a.size() && b.size() && 0 == xr_strcmp(a.c_str(), b.c_str());
+}
+
+void CEnvironment::SetWeatherAuthoritative(shared_str name)
+{
+    // Take the lock BEFORE applying, and scope the pass to the name being applied.
+    // SetWeather(forced) -> SelectEnvs -> OnChangeCurrentWeather -> Lua forecast ->
+    // set_weather(its own cycle) all runs synchronously inside the call below. The old
+    // boolean pass let that answer through: CurrentWeather (the cycle vector every later
+    // hour-section step reads) went back to the script's cycle while Current[0]/Current[1]
+    // stayed the descriptors we had just selected. The sky looked forced — and quietly
+    // reverted at the next section, with nothing in the log to say so.
+    // Never take the lock on a name this level does not have: SetWeather would refuse
+    // it, and the hold would then refuse everything else too - a frozen sky with no
+    // weather running at all. The console validates first; a server call may not.
+    if (WeatherCycles.find(name) == WeatherCycles.end())
+    {
+        Msg("! weather: cannot lock to '%s' - no such cycle on this level", name.c_str());
+        return;
+    }
+    m_weather_locked = true;
+    m_weather_lock_name = name;
+    SetWeather(name, true);
+    Msg("~ weather: LOCKED to '%s' - script forecast can no longer change it", name.c_str());
+}
+
+LPCSTR CEnvironment::WeatherChannelName(EWeatherChannel ch)
+{
+    switch (ch)
+    {
+    case eWeatherRain: return "rain";
+    case eWeatherFog: return "fog";
+    case eWeatherWind: return "wind";
+    case eWeatherThunder: return "thunder";
+    default: return "?";
+    }
+}
+
+void CEnvironment::SetWeatherOverride(EWeatherChannel ch, float value)
+{
+    if (ch < 0 || ch >= eWeatherChannelCount)
+        return;
+
+    // Only the 0..1 channels are clamped here. Wind is in cycle units and lightning
+    // is a period in seconds -- clamping those to 1 would silently gut them.
+    if (ch == eWeatherRain || ch == eWeatherFog)
+        clamp(value, 0.f, 1.f);
+    else if (value < 0.f)
+        value = 0.f;
+
+    SAuthWeatherChannel& c = m_auth_weather[ch];
+    const bool was = c.held;
+    const float prev = c.value;
+    c.held = true;
+    c.value = value;
+
+    // Logging discipline, learned the hard way: on a streaming client this runs
+    // twenty times a second, wind DRIFTS continuously (it is a lerp across the day),
+    // and every Msg costs a disk flush (log.cpp). A plain "value changed" test filled
+    // 1249 lines and 1.7 MB in one two-minute run -- a stall every 50 ms, not a log.
+    // So: always announce taking the channel over, then only substantial moves, and
+    // never more than one line per channel per few seconds.
+    static u32 s_last_log[eWeatherChannelCount] = {};
+    if (!was)
+    {
+        s_last_log[ch] = Device.dwTimeGlobal;
+        Msg("~ weather: %s is now authoritative (%.2f)", WeatherChannelName(ch), value);
+        return;
+    }
+
+    // Relative, because the channels live on different scales: 0.05 is a third of a
+    // fog density and a rounding error in wind's hundreds.
+    const bool moved = _abs(value - prev) > 0.05f * _max(1.f, _abs(value));
+    if (moved && (Device.dwTimeGlobal - s_last_log[ch]) > 3000)
+    {
+        s_last_log[ch] = Device.dwTimeGlobal;
+        Msg("~ weather: authoritative %s=%.2f", WeatherChannelName(ch), value);
+    }
+}
+
+void CEnvironment::ClearWeatherOverride(EWeatherChannel ch)
+{
+    if (ch < 0 || ch >= eWeatherChannelCount)
+        return;
+    if (!m_auth_weather[ch].held)
+        return;
+    m_auth_weather[ch].held = false;
+    m_auth_weather[ch].value = 0.f;
+    Msg("~ weather: %s released to the cycle", WeatherChannelName(ch));
+}
+
+float CEnvironment::GetWeatherLive(EWeatherChannel ch) const
+{
+    if (ch < 0 || ch >= eWeatherChannelCount)
+        return 0.f;
+    if (m_auth_weather[ch].held)
+        return m_auth_weather[ch].value;
+
+    // CurrentEnv is degenerate until the first mix (level still loading).
+    if (!CurrentEnv)
+        return 0.f;
+
+    switch (ch)
+    {
+    case eWeatherRain: return CurrentEnv->rain_density;
+    case eWeatherFog: return CurrentEnv->fog_density;
+    case eWeatherWind: return CurrentEnv->wind_velocity;
+    case eWeatherThunder: return CurrentEnv->bolt_period;
+    default: return 0.f;
+    }
+}
+
+u32 CEnvironment::WeatherNameCrc(LPCSTR name)
+{
+    // 0 is reserved on the wire for "the host is not dictating a cycle", so a real
+    // name must never digest to it. Cheap and stable: bump into 1.
+    if (!name || !name[0])
+        return 0;
+    const u32 crc = crc32_fast(name, xr_strlen(name));
+    return crc ? crc : 1u;
+}
+
+// Deliberately the CYCLE name (CurrentName), not the playing one: a weather effect
+// overwrites CurrentWeatherName while it runs, and a client resolving that digest
+// would look for an effect among the cycles and find nothing.
+u32 CEnvironment::GetWeatherCrc() const { return WeatherNameCrc(CurrentName.c_str()); }
+
+shared_str CEnvironment::FindWeatherByCrc(u32 crc) const
+{
+    if (!crc)
+        return shared_str{};
+
+    for (const auto& it : WeatherCycles)
+        if (WeatherNameCrc(it.first.c_str()) == crc)
+            return it.first;
+
+    return shared_str{};
+}
+
+u32 CEnvironment::GetWeatherFXCrc() const { return b_wfx ? WeatherNameCrc(CurrentWeatherName.c_str()) : 0u; }
+
+shared_str CEnvironment::FindWeatherFXByCrc(u32 crc) const
+{
+    if (!crc)
+        return shared_str{};
+
+    for (const auto& it : WeatherFXs)
+        if (WeatherNameCrc(it.first.c_str()) == crc)
+            return it.first;
+
+    return shared_str{};
+}
+
+bool CEnvironment::StartWeatherFXAuthoritative(shared_str name, float time_left)
+{
+    // Guarded rather than trusting: SetWeatherFX asserts on an unknown name, and this
+    // is reached from the network, where the name arrives as a digest resolved against
+    // possibly-drifted content.
+    if (WeatherFXs.find(name) == WeatherFXs.end())
+    {
+        Msg("! weather: cannot start effect '%s' - this level has no such effect", name.c_str());
+        return false;
+    }
+
+    if (!SetWeatherFX(name))
+        return false; // already playing one
+
+    // SetWeatherFX always starts from the beginning; move the end to where the server
+    // says it is so both sides stop together. Clamped to something positive: a
+    // non-positive wfx_time ends the effect on the very next mix, which for a client
+    // that joined a second before the storm ends is the right answer anyway.
+    if (time_left > 0.f)
+        wfx_time = time_left;
+
+    Msg("~ weather: effect '%s' started from the server (%.1fs left)", name.c_str(), wfx_time);
+    return true;
+}
+
+void CEnvironment::LockWeather(bool on)
+{
+    m_weather_locked = on;
+    // Hold the cycle that is actually RUNNING. The engine re-asserts it by name from
+    // inside SelectEnvs and when a weather effect ends; pinning the name here is what
+    // keeps those alive while everything else is refused.
+    m_weather_lock_name = on ? CurrentWeatherName : shared_str{};
+    Msg("~ weather: lock %s (current '%s')", on ? "ON" : "OFF", CurrentWeatherName.c_str());
+}
+
 void CEnvironment::SetWeather(shared_str name, bool forced)
 {
     //.	static BOOL bAlready = FALSE;
     //.	if(bAlready)	return;
+    // Authoritative hold: the Lua forecast re-asserts itself on every weather change,
+    // so without this a console/server request survives about a second. Refusals are
+    // logged once per requested name — silence here is what made the frozen-sky bug
+    // so hard to see. The held name always passes (that is how the holder writes, and
+    // how the engine re-arms the same cycle from inside SelectEnvs); every other name
+    // is refused no matter who asks or when — including the forecast answering our own
+    // apply from inside it.
+    if (m_weather_locked && !weather_name_eq(name, m_weather_lock_name))
+    {
+        static shared_str s_lastRefused;
+        if (!weather_name_eq(name, s_lastRefused))
+        {
+            s_lastRefused = name;
+            Msg("~ weather: request '%s' IGNORED (locked on '%s')", name.c_str(), CurrentWeatherName.c_str());
+        }
+        return;
+    }
     if (!name.empty())
     {
         //.		bAlready = TRUE;
         EnvsMapIt it = WeatherCycles.find(name);
         if (it == WeatherCycles.end())
         {
+            // A rejected name leaves the PREVIOUS cycle running, silently — the request
+            // simply does not happen. That is indistinguishable from "the weather is
+            // stuck" unless you know which names actually exist, so print them once.
             Msg("! Invalid weather name: %s", name.c_str());
+            static bool s_listed = false;
+            if (!s_listed)
+            {
+                s_listed = true;
+                string4096 line;
+                xr_strcpy(line, "! available weather cycles:");
+                for (const auto& c : WeatherCycles)
+                {
+                    if (xr_strlen(line) + xr_strlen(c.first.c_str()) + 2 >= sizeof(line) - 8)
+                    {
+                        Msg("%s ...", line);
+                        xr_strcpy(line, "!  ...");
+                    }
+                    xr_strcat(line, " ");
+                    xr_strcat(line, c.first.c_str());
+                }
+                Msg("%s", line);
+            }
             return;
         }
         R_ASSERT(it != WeatherCycles.end(), "Invalid weather name.", *name);
@@ -247,9 +500,6 @@ void CEnvironment::SetWeather(shared_str name, bool forced)
         {
             SelectEnvs(fGameTime);
         }
-#ifdef WEATHER_LOGGING
-        Msg("Starting Cycle: %s [%s] @ [%.6f]", *name, forced ? "forced" : "deferred", fGameTime);
-#endif
     }
     else
     {
@@ -306,11 +556,6 @@ bool CEnvironment::SetWeatherFX(shared_str name)
 
         Current[0] = C0;
         Current[1] = C1;
-#ifdef WEATHER_LOGGING
-        Msg("Starting WFX: '%s' - %3.2f sec. GameTime: %3.2f", *name, wfx_time, fGameTime);
-        for (EnvIt l_it = CurrentWeather->begin(); l_it != CurrentWeather->end(); l_it++)
-            Msg(". Env: '%s' Tm: %3.2f", (*l_it)->m_identifier.c_str(), (*l_it)->exec_time);
-#endif
     }
     else
     {
@@ -328,11 +573,6 @@ bool CEnvironment::SetWeatherFXFromTime(shared_str name, float time)
     if (!res)
         return false;
     wfx_time -= time;
-#ifdef WEATHER_LOGGING
-    Msg("Started WFX from time[%3.2f]: '%s' - %3.2f sec", time, *name, wfx_time);
-    for (EnvIt l_it = CurrentWeather->begin(); l_it != CurrentWeather->end(); l_it++)
-        Msg(". Env: '%s' Tm: %3.2f", (*l_it)->m_identifier.c_str(), (*l_it)->exec_time);
-#endif
     return true;
 }
 
@@ -343,9 +583,6 @@ void CEnvironment::StopWeatherFX()
     SetWeather(CurrentName, false);
     Current[0] = wfx_end_desc[0];
     Current[1] = wfx_end_desc[1];
-#ifdef WEATHER_LOGGING
-    Msg("WFX - end. Weather: '%s' Desc: '%s'/'%s' GameTime: %3.2f", CurrentWeatherName.c_str(), Current[0]->m_identifier.c_str(), Current[1]->m_identifier.c_str(), fGameTime);
-#endif
 }
 
 IC bool lb_env_pred(const CEnvDescriptor* x, float val) { return x->exec_time < val; }
@@ -388,14 +625,8 @@ void CEnvironment::SelectEnvs(EnvVec* envs, CEnvDescriptor*& e0, CEnvDescriptor*
 void CEnvironment::SelectEnvs(float gt)
 {
     VERIFY(CurrentWeather);
-#ifdef WEATHER_LOGGING
-    Msg("CEnvironment::SelectEnvs called gt [%.6f]",gt);
-#endif
     if ((Current[0] == Current[1]) && (Current[0] == nullptr))
     {
-#ifdef WEATHER_LOGGING
-        Msg("CEnvironment::SelectEnvs Current[0] == nullptr");
-#endif
         VERIFY(!bWFX);
         // first or forced start
         SelectEnvs(CurrentWeather, Current[0], Current[1], gt);
@@ -405,10 +636,6 @@ void CEnvironment::SelectEnvs(float gt)
     }
     else
     {
-#ifdef WEATHER_LOGGING
-        Msg("CEnvironment::SelectEnvs [0] <%s> [1] <%s> [0]->exec_time [%.6f] [1]->exec_time [%.6f]", Current[0]->m_identifier.c_str(),
-            Current[1]->m_identifier.c_str(), Current[0]->exec_time, Current[1]->exec_time);
-#endif
         bool bSelect;
 
         if (Current[0]->exec_time > gt && Current[1]->exec_time > gt)
@@ -438,9 +665,6 @@ void CEnvironment::SelectEnvs(float gt)
             m_last_weather_shift = Device.dwFrame;
             if (g_pGameLevel) // null in the -vk_editor viewport (no level)
                 g_pGameLevel->OnChangeCurrentWeather(Current[0]->m_identifier.c_str());
-#ifdef WEATHER_LOGGING
-            Msg("Weather: '%s' Desc: '%s' Time: %3.2f/%3.2f", CurrentWeatherName.c_str(), Current[1]->m_identifier.c_str(), Current[1]->exec_time, fGameTime);
-#endif
         }
     }
 }
@@ -528,6 +752,12 @@ void CEnvironment::OnFrame()
     eff_LensFlare->OnFrame(l_id);
 
     shared_str t_id = (current_weight < 0.5f) ? Current[0]->tb_id : Current[1]->tb_id;
+    // Authoritative "no lightning" (sv_thunder 0). It has to be done by withholding
+    // the bolt ID: the effect enables itself on the ID and reads a zero period as
+    // "strike now", so zeroing the period alone would give a permanent strobe --
+    // the exact opposite of what the operator asked for.
+    if (HasWeatherOverride(eWeatherThunder) && GetWeatherOverride(eWeatherThunder) <= EPS_S)
+        t_id = shared_str{};
     eff_Thunderbolt->OnFrame(t_id, CurrentEnv->bolt_period, CurrentEnv->bolt_duration);
 
     eff_Rain->OnFrame();
@@ -691,9 +921,6 @@ SThunderboltCollection* CEnvironment::thunderbolt_collection(xr_vector<SThunderb
             return (*i);
 
     NODEFAULT;
-#ifdef DEBUG
-    return (0);
-#endif // #ifdef DEBUG
 }
 
 CLensFlareDescriptor* CEnvironment::add_flare(xr_vector<CLensFlareDescriptor*>& collection, shared_str const& id)
@@ -715,6 +942,19 @@ CLensFlareDescriptor* CEnvironment::add_flare(xr_vector<CLensFlareDescriptor*>& 
 
 void CEnvironment::SetWeatherNext(shared_str name)
 {
+    // Gated by the same lock: the forecast steers the sky through Current[1] as much
+    // as through the current cycle, so leaving this open would let a locked weather
+    // drift into the next one anyway.
+    if (m_weather_locked && !weather_name_eq(name, m_weather_lock_name))
+    {
+        static shared_str s_lastRefusedNext;
+        if (!weather_name_eq(name, s_lastRefusedNext))
+        {
+            s_lastRefusedNext = name;
+            Msg("~ weather: next '%s' IGNORED (locked on '%s')", name.c_str(), CurrentWeatherName.c_str());
+        }
+        return;
+    }
     ASSERT_FMT(name.size(), "empty weather name");
     EnvsMapIt it = WeatherCycles.find(name);
     if (it == WeatherCycles.end())

@@ -2,9 +2,17 @@
 
 #include "noise.h"
 
+// Быстрое усечение float->int (труncation, не floor -- но вызывающий код
+// прибавляет 10000.f перед вызовом, так что значение всегда положительное и
+// усечение совпадает с floor). На MSVC -- сама SSE-инструкция CVTTSS2SI; вне
+// MSVC обычное `(int)x` определено стандартом C++ как то же самое усечение
+// к нулю -- численно тождественно при том же диапазоне входа.
+#ifdef _MSC_VER
 #include <xmmintrin.h>
-
 __forceinline int iFloor_SSE(float const x) { return _mm_cvtt_ss2si(_mm_set_ss(x)); }
+#else
+__forceinline int iFloor_SSE(float const x) { return (int)x; }
+#endif
 
 //==============================================================================
 // Perlin's noise from Texturing and Modeling...
@@ -146,28 +154,6 @@ float fractalsum3(const Fvector& v, float freq, int octaves)
     for (i = 0; i < octaves; i++)
     {
         sum += noise3(v_) / freq;
-        freq *= 2.059f;
-        v_[0] = v[0] * freq;
-        v_[1] = v[1] * freq;
-        v_[2] = v[2] * freq;
-    }
-    return sum * boost;
-}
-
-//--------------------------------------------------------------------
-float turbulence3(const Fvector& v, float freq, int octaves)
-{
-    int i;
-    float sum = 0.0;
-    Fvector v_;
-    float boost = freq;
-    v_[0] = v[0] * freq;
-    v_[1] = v[1] * freq;
-    v_[2] = v[2] * freq;
-
-    for (i = 0; i < octaves; i++)
-    {
-        sum += _abs(noise3(v_)) / freq;
         freq *= 2.059f;
         v_[0] = v[0] * freq;
         v_[1] = v[1] * freq;

@@ -8,14 +8,14 @@
 //					время
 //////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 
-#include "gravizone.h"
+#include "GraviZone.h"
 
 #include "PhysicsShell.h"
 #include "entity_alive.h"
-#include "phmovementcontrol.h"
-#include "xrmessages.h"
+#include "PHMovementControl.h"
+#include "xrMessages.h"
 #include "PhysicsShellHolder.h"
 #include "Level.h"
 #include "CharacterPhysicsSupport.h"
@@ -89,18 +89,6 @@ bool CBaseGraviZone ::IdleState()
                     StopTeleParticles(GO);
             }
             Telekinesis().deactivate();
-            /*
-                        for(OBJECT_INFO_VEC_IT it = m_ObjectInfoMap.begin(); m_ObjectInfoMap.end() != it; ++it)
-                        {
-                            CPhysicsShellHolder * GO = smart_cast<CPhysicsShellHolder *>( (*it).object );
-
-                            if(GO && GO->PPhysicsShell() && Telekinesis().is_active_object(GO))
-                            {
-                                Telekinesis().deactivate(GO);
-                                StopTeleParticles(GO);
-                            }
-                        }
-            */
         }
         if (m_dwTeleTime > m_dwTimeToTele + m_dwTelePause)
         {
@@ -208,14 +196,6 @@ void CBaseGraviZone ::AffectThrow(SZoneObjectInfo* O, CPhysicsShellHolder* GO, c
 
     float power = Power(dist); // Power(GO->Position().distance_to(zone_center));
     float impulse = m_fHitImpulseScale * power * GO->GetMass();
-
-    // if(fis_zero(dist))
-    //{
-    //	impulse = 0.f;
-    //	throw_in_dir.set(0,1,0);
-    // }
-    // else
-    //	throw_in_dir.normalize();
 
     //статистика по объекту
     O->total_damage += power;

@@ -1,4 +1,4 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "bloodsucker.h"
 
 #include "luabind/luabind.hpp"

@@ -14,8 +14,6 @@
 #include "space_restriction_abstract.h"
 #include "ai_space.h"
 
-//#define USE_FREE_IN_RESTRICTIONS
-
 class CSpaceRestrictionManager;
 
 class CSpaceRestriction : public RestrictionSpace::CTimeIntrusiveBase, public CSpaceRestrictionAbstract
@@ -23,28 +21,13 @@ class CSpaceRestriction : public RestrictionSpace::CTimeIntrusiveBase, public CS
 private:
     typedef CSpaceRestrictionAbstract inherited;
 
-    friend struct CRemoveMergedFreeInRestrictions;
     friend class CLevelGraph;
 
 private:
     typedef SpaceRestrictionHolder::CBaseRestrictionPtr CBaseRestrictionPtr;
 
 private:
-    struct CFreeInRestriction
-    {
-        CBaseRestrictionPtr m_restriction;
-        bool m_enabled;
-
-        IC CFreeInRestriction(CBaseRestrictionPtr restriction, bool enabled)
-        {
-            m_restriction = restriction;
-            m_enabled = enabled;
-        }
-    };
-
-private:
     typedef xr_vector<CBaseRestrictionPtr> RESTRICTIONS;
-    typedef xr_vector<CFreeInRestriction> FREE_IN_RESTRICTIONS;
 
 protected:
     bool m_applied;
@@ -54,16 +37,12 @@ protected:
     CSpaceRestrictionManager* m_space_restriction_manager;
     CBaseRestrictionPtr m_out_space_restriction{};
     CBaseRestrictionPtr m_in_space_restriction{};
-#ifdef USE_FREE_IN_RESTRICTIONS
-    FREE_IN_RESTRICTIONS m_free_in_restrictions;
-#endif
 
 private:
     IC bool intersects(CBaseRestrictionPtr bridge);
     IC bool intersects(SpaceRestrictionHolder::CBaseRestrictionPtr bridge0, SpaceRestrictionHolder::CBaseRestrictionPtr bridge1);
     CBaseRestrictionPtr merge(CBaseRestrictionPtr bridge, const RESTRICTIONS& temp_restrictions) const;
     void merge_in_out_restrictions();
-    void merge_free_in_retrictions();
 
 protected:
     IC bool initialized() const;

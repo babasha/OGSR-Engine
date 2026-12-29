@@ -1,5 +1,5 @@
 #pragma once
-#include "UIbutton.h"
+#include "UIButton.h"
 
 class CUIListItem : public CUIButton
 {
@@ -28,7 +28,6 @@ public:
     void SetValue(int value) { m_iValue = value; }
 
     int GetGroupID() { return m_iGroupID; }
-    void SetGroupID(int ID) { m_iGroupID = ID; }
 
     virtual void MarkSelected(bool b){};
     // переопределяем критерий подсвечивания текста

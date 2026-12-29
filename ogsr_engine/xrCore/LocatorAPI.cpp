@@ -5,7 +5,9 @@
 #include "stdafx.h"
 
 #pragma warning(disable : 4995)
-#include <direct.h>
+#ifdef _MSC_VER
+#include <direct.h> // ⚠мёртвый include -- грепом подтверждено, ни один _mkdir/_getcwd/_chdir не вызывается в этом файле
+#endif // _MSC_VER
 #include <fcntl.h>
 #include <sys/stat.h>
 #pragma warning(default : 4995)
@@ -19,7 +21,9 @@ namespace sqfs
 #include <sqfs/super.h>
 }
 
-#include "FS_internal.h"
+#include "fs_internal.h"
+#include "fs_ready_cache.h"   // files a background reader already has in memory (SpawnPrefetch)
+#include "fs_load_prefetch.h"   // a level load's opens, recorded and replayed ahead of the next one
 #include "stream_reader.h"
 #include "file_stream_reader.h"
 
@@ -712,12 +716,7 @@ void CLocatorAPI::_initialize(u32 flags, LPCSTR fs_name)
 
             FS_Path* P = xr_new<FS_Path>((p_it != pathes.end()) ? p_it->second->m_Path : root, lp_add, lp_def, fl);
             bool bNoRecurse = !(fl & FS_Path::flRecurse);
-#ifdef RESTRICT_GAMEDATA
-            if (!strcmp(id, "$app_data_root$") || !strcmp(id, "$game_saves$") || !strcmp(id, "$logs$") || !strcmp(id, "$screenshots$"))
-                RecurseScanPhysicalPath(P->m_Path);
-#else
             RecurseScanPhysicalPath(P->m_Path, true, bNoRecurse);
-#endif
 
             std::pair<PathPairIt, bool> I;
             I = pathes.emplace(xr_strdup(id), P);
@@ -727,7 +726,6 @@ void CLocatorAPI::_initialize(u32 flags, LPCSTR fs_name)
         R_ASSERT(path_exist(fsgame::app_data_root));
     }
 
-#ifndef RESTRICT_GAMEDATA
     string_path base_path;
     strconcat(sizeof(_path), base_path, FS.get_path(fsgame::fs_root)->m_Path, "gamedata");
 
@@ -759,7 +757,6 @@ void CLocatorAPI::_initialize(u32 flags, LPCSTR fs_name)
             rescan_physical_path(P->m_Path, P->m_Flags.is(FS_Path::flRecurse));
         }
     }
-#endif
 
     u32 M2 = Memory.mem_usage();
     Msg("FS: %d files cached, %dKb memory used.", files.size(), (M2 - M1) / 1024);
@@ -1134,7 +1131,57 @@ T* CLocatorAPI::r_open_impl(LPCSTR path, LPCSTR _fname)
 
 CStreamReader* CLocatorAPI::rs_open(LPCSTR path, LPCSTR _fname) { return (r_open_impl<CStreamReader>(path, _fname)); } // only for ".geom", ".geomx", ".ogm"
 
-IReader* CLocatorAPI::r_open(LPCSTR path, LPCSTR _fname) { return (r_open_impl<IReader>(path, _fname)); }
+IReader* CLocatorAPI::r_open(LPCSTR path, LPCSTR _fname)
+{
+    // A file a prefetcher has already read: hand its reader over (see
+    // fs_ready_cache.h). One relaxed load when the cache is empty. A level load
+    // also records the order of its opens (fs_load_prefetch.h).
+    const bool note = LoadPrefetch::Wants();
+    if (note || FSReadyCache::st().count.load(std::memory_order_relaxed) || FSReadyCache::st().inflightCount.load(std::memory_order_relaxed))
+    {
+        string_path full;
+        if (path && path[0])
+            update_path(full, path, _fname);
+        else
+            xr_strcpy(full, _fname);
+        const std::string key = FSReadyCache::Key(full);
+        if (note)
+            LoadPrefetch::NoteOpen(full, key);
+        // a prefetcher reading this very file now: wait for it rather than read it a second time (bounded)
+        if (IReader* R = FSReadyCache::TakeOrWait(key, 1500))
+            return R;
+    }
+    return (r_open_impl<IReader>(path, _fname));
+}
+
+// 📏08-10-2026 Switch v223 sampler: a hit on the player = AddEffector -> r_open of
+// the cam .anm and the .ppe, from the SD archive, on every hit (ev.hit 10-16 ms).
+// The bytes are kept for the session; files over 256 KB are not (an ordinary r_open).
+IReader* CLocatorAPI::r_open_cached(LPCSTR full_path)
+{
+    static std::mutex s_mx;
+    static xr_map<xr_string, xr_vector<u8>> s_files;
+    static size_t s_total = 0;
+    constexpr size_t k_max_file = 256 * 1024, k_max_total = 8 * 1024 * 1024;
+
+    std::lock_guard<std::mutex> lk(s_mx);
+    auto it = s_files.find(full_path);
+    if (it == s_files.end())
+    {
+        IReader* F = r_open(full_path);
+        if (!F)
+            return nullptr;
+        if (F->length() > k_max_file || s_total + F->length() > k_max_total)
+            return F;
+        xr_vector<u8> bytes(F->length());
+        if (!bytes.empty())
+            std::memcpy(bytes.data(), F->pointer(), bytes.size());
+        r_close(F);
+        s_total += bytes.size();
+        it = s_files.emplace(full_path, std::move(bytes)).first;
+    }
+    return xr_new<IReader>(it->second.data(), it->second.size());
+}
 
 void CLocatorAPI::r_close(IReader*& fs)
 {
@@ -1187,10 +1234,19 @@ void CLocatorAPI::w_close(IWriter*& S)
         if (bReg)
         {
             struct _stat st;
-            _stat(fname, &st);
+            _stat(XR_OSPATH(fname), &st);
             Register(fname, VFS_STANDARD_FILE, 0, st.st_size, st.st_size, (u32)st.st_mtime);
         }
     }
+}
+
+void CLocatorAPI::file_find_prefix(LPCSTR full_prefix, xr_vector<LPCSTR>& out)
+{
+    const size_t n = xr_strlen(full_prefix);
+    file desc_f;
+    desc_f.name = full_prefix;
+    for (files_it it = files.lower_bound(desc_f); it != files.end() && !strncmp(it->name, full_prefix, n); ++it)
+        out.push_back(it->name);
 }
 
 CLocatorAPI::files_it CLocatorAPI::file_find_it(LPCSTR fname)

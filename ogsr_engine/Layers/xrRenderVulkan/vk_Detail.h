@@ -42,6 +42,7 @@ public:
     // Geometry — uploaded device-local at Load() time, immutable afterwards.
     VK::CVulkanBuffer* m_VertexBuffer = nullptr;
     VK::CVulkanBuffer* m_IndexBuffer  = nullptr;
+    bool               m_HasLeafUV = false;  // any packed leaf vertex (detail_leaf.glsl)
     u32                m_VertexCount  = 0;
     u32                m_IndexCount   = 0;
     u32                m_VertexStride = sizeof(Vertex);
@@ -55,6 +56,14 @@ public:
     // per-instance frustum culling on the compute side.
     Fsphere    bv_sphere{};
     Fbox       bv_bb{};
+
+    // Use the same mean scaled height for ground coverage and blade AO.
+    // Flat debris in level.details should receive neither tuft effect.
+    float GrassAOWeight() const
+    {
+        const float h = (bv_bb.max.y - bv_bb.min.y) * (0.25f * m_MinScale + 0.45f * m_MaxScale);
+        return _min(1.f, _max(0.f, (h - 0.06f) / 0.35f));
+    }
 
     // Texture / shader names parsed from the file. Texture loading is
     // deferred — Session B's render pipeline binds the DDS at draw time.

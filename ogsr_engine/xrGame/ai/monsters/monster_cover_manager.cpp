@@ -1,14 +1,13 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "monster_cover_manager.h"
-#include "BaseMonster/base_monster.h"
+#include "basemonster/base_monster.h"
 #include "../../cover_evaluators.h"
 #include "cover_point.h"
 #include "../../ai_space.h"
 #include "level_graph.h"
 #include "game_graph.h"
 #include "game_level_cross_table.h"
-#include "../../level.h"
-#include "../../level_debug.h"
+#include "../../Level.h"
 #include "../../cover_manager.h"
 #include "../../ai_object_location.h"
 #include "ai_monster_squad.h"
@@ -93,20 +92,10 @@ void CCoverEvaluator::initialize(const Fvector& start_position)
 {
     inherited::initialize(start_position);
     m_current_distance = m_start_position.distance_to(m_dest_position);
-    /*
-    #ifdef DEBUG
-        DBG().level_info(this).clear();
-    #endif
-    */
 }
 
 void CCoverEvaluator::evaluate(const CCoverPoint* cover_point, float weight)
 {
-    /*
-    #ifdef DEBUG
-        //DBG().level_info(this).add_item(cover_point->position(), D3DCOLOR_XRGB(0,255,0));
-    #endif
-    */
     CMonsterSquad* squad = monster_squad().get_squad(m_object);
     if (squad->is_locked_cover(cover_point->level_vertex_id()))
         return;

@@ -157,9 +157,6 @@
     <ClInclude Include="luabind\class.hpp" />
     <ClInclude Include="luabind\class_info.hpp" />
     <ClInclude Include="luabind\config.hpp" />
-    <ClInclude Include="luabind\copy_policy.hpp" />
-    <ClInclude Include="luabind\dependency_policy.hpp" />
-    <ClInclude Include="luabind\discard_result_policy.hpp" />
     <ClInclude Include="luabind\error.hpp" />
     <ClInclude Include="luabind\function.hpp" />
     <ClInclude Include="luabind\functor.hpp" />
@@ -210,7 +207,6 @@
     <ClInclude Include="luabind\detail\overload_rep.hpp" />
     <ClInclude Include="luabind\detail\overload_rep_base.hpp" />
     <ClInclude Include="luabind\detail\pcall.hpp" />
-    <ClInclude Include="luabind\detail\pointee_sizeof.hpp" />
     <ClInclude Include="luabind\detail\pointee_typeid.hpp" />
     <ClInclude Include="luabind\detail\policy.hpp" />
     <ClInclude Include="luabind\detail\primitives.hpp" />

@@ -7,16 +7,23 @@
 
 // xrRenderVulkan — shared per-frame environment lighting UBO. See vk_env_light.h.
 #include "stdafx.h"
+#include "vk_env_snapshot.h"
+#include "vk_render_view.h"
+#include "CRender_Vulkan.h"
+#include "vk_DetailManager.h"
 #include "vk_env_light.h"
 #include "vk_color_space.h"                 // ColorSpace::Linearize* — sRGB→linear on upload (r_linear_color)
 #include "vk_buffer.h"                     // CVulkanBuffer
 #include "vk_descriptors.h"                // VK::DescriptorWriter / TDescriptorWriter
 #include "vk_command_buffer.h"             // CVulkanCommandManager::FRAMES_IN_FLIGHT
 #include "vk_shadow.h"                     // ShadowMap (binding 1 = shadow map, sun_vp)
+#include "vk_lamp_rays.h"
+#include "vk_surface_rays.h"               // records of the mirroring pixels (bindings 43/44)
 #include "vk_pass_shadow.h"                // SpotShadow_TileOfLight — spot-pool tile per light
 #include "vk_vsm.h"                        // VSM receivers (bindings 14-16: atlas, page table, clipmap UBO)
 #include "vk_clustered.h"                  // Clustered forward (bindings 17-19: lights, grid, indices)
 #include "vk_profiler.h"                    // VK::Prof::NameSet — TEMP VUID-hunt instrumentation
+#include "vk_compute_util.h"                // MakePipelineLayout / CreateComputePipeline (window_lamp.comp)
 #include "vk_water_sim.h"                  // WaterSim (binding 11 = water depth)
 #include "vk_water_ripple.h"               // WaterRipple (binding 32 = shore wetness)
 #include "vk_pass_water.h"                 // Water_LevelMap* (binding 33 = level water height)
@@ -24,38 +31,51 @@
 #include "vk_pass_skinned.h"               // Skinned_CollectFeet (snow footprint deformation)
 #include "vk_texture.h"                    // CVulkanTexture (fallback ambient cube)
 #include "vk_texture_stream.h"             // TextureStreamer feedback SSBO (binding 30)
+
 #include "vk_pass_sky.h"                   // SkyPass::AcquireAmbientCubes (hemisphere sky ambient)
 #include "vk_ibl.h"                        // Sky specular IBL (binding 26 = prefiltered cube)
 #include "vk_volumetrics.h"                // integrated froxel volume (binding 27 = sun-beam ground deposit)
 #include "vk_terrain_cache.h"              // terrain composite cache (bindings 28/29 + tcache UBO params)
 #include "vk_pass_ssao.h"                  // GTAO result (binding 8, white fallback until ready)
 #include "vk_pipeline_cache.h"             // PipelineCache::SetFrameSpecMask (Inc 1 world uber-FS variant bits)
+#include "vk_ddgi.h"                       // DDGI probe volume (bindings 34/35/36 + ddgi_params)
+#include "vk_glass_backdrop.h"             // scene + depth behind the glass (bindings 40, 41)
+#include "vk_pass_gather.h"                // final gather (binding 37 + ddgi_params.z)
+#include "vk_wrc.h"                        // WRC::Wanted — is the measured sky occlusion live (see ddgi_params[1])
 
+extern int ps_r_gi_balance;
+extern int ps_r_gi_debug;
 extern int ps_r_txstream;                  // texture streaming master toggle — gates the WS_FEEDBACK cadence bit
-#include "../../xr_3da/IGame_Persistent.h" // g_pGamePersistent->Environment()
+#include "../../xr_3da/IGame_Persistent.h" // ES()
 #include "../../xr_3da/IGame_Level.h"      // g_pGameLevel->name() — per-level terrain channel offsets
 #include "../../xr_3da/Environment.h"      // CEnvDescriptorMixer (sun_dir/sun_color/hemi/ambient)
-#include "../../xr_3da/device.h"           // Device.vCameraPosition (light collection)
+#include "../../xr_3da/device.h"           // RV().vCameraPosition (light collection)
 #include "vk_pass_context.h"               // FrameContext — scene render extent (ao_params, DLSS mip bias)
 
+#include <atomic>
 #include <cstring>
 #include <cmath>    // log2f — DLSS texture mip bias
+extern int ps_r_sun_vis_probe;   // r_sun_vis_probe (vk_console_min.cpp): r_sun_shadows 0 -> characters use the sun-visibility probe
 
 extern VK::FrameContext g_FrameCtx;   // CRender_Vulkan.cpp — scene render / display extents
 
 extern int   ps_r_ssao_debug;     // r_ssao_debug — draw the raw AO map (vk_console_min.cpp)
+extern int   ps_r_ssil_enable;    // r_ssil — SSIL master gate (crown variant mask: no IL ⇒ ssilBoost is a no-op)
 extern float ps_r_ssao_strength;  // r_ssao_strength — live AO depth knob
 extern float ps_r_dlss_bias;      // r_dlss_bias — scale of the DLSS mip-LOD bias (1 = full NVIDIA log2(render/display), 0 = off)
-extern float ps_r_sun_boost;      // r_sun_boost — global sun multiplier (was ×1.25 literals in 5 shaders)
 extern float ps_r_sun_beam;       // r_sun_beam — surface beam-gap recovery strength (0 = off)
 extern float ps_r_sun_beam_dist;  // r_sun_beam_dist — max recovery distance (m)
 extern float ps_r_sun_beam_boost; // r_sun_beam_boost — extra sun in the recovered gap (splash)
 extern float ps_r_sun_beam_bias;  // r_sun_beam_bias — atlas self-bias (m along the sun ray)
-extern float ps_r_sun_beam_ground;     // r_sun_beam_ground — forward sun-beam GROUND deposit strength (0 = off)
-extern float ps_r_sun_beam_ground_thr; // r_sun_beam_ground_thr — in-scatter luminance threshold for the deposit
-extern int   ps_r_vol;                 // r_vol — volumetric fog master (the deposit needs the volume)
 extern float ps_r_ambient_floor;  // r_ambient_floor — flat ambient lift (was +0.05 literals in 4 shaders)
-extern float ps_r_ambient_sky_gate; // r_ambient_sky_gate — gate the flat sky ambient by sky visibility (no indoor leak)
+extern float ps_r_ddgi_light;       // r_ddgi_light — how much of the sky-hemisphere fill the DDGI probe field replaces (0 = the analytic path)
+extern float ps_r_ddgi_light_bake;  // r_ddgi_light_bake — how strongly the baked lightmap still multiplies the probe answer (crowns are not in the BVH)
+extern int   ps_r_gather_sh;         // r_gather_sh — the gather as a 2-band SH (binding 38)
+extern float ps_r_gather_sh_k;       // r_gather_sh_k — strength of its directional term
+extern float ps_r_ao_gi;             // r_ao_gi — AO weight on the traced ambient share (gather_params.w)
+extern float ps_r_wrc;              // r_wrc — the world cache master weight (0 below r_gi 3): named in the warning below
+extern int   ps_r_wrc_skyvis;       // r_wrc_skyvis — hemisphere rays per cache cell; >0 means the occlusion is MEASURED, so the baked multiplier stands down
+extern int   ps_r_wrc_sky_field;    // r_wrc_sky_field — the cell reads the probe field instead (occlusion measured BY THE PROBES; same stand-down)
 extern float ps_r_wet_darken;     // r_wet_darken — wet albedo darkening strength (0..1)
 extern float ps_r_wet_refl;       // r_wet_refl — wet sky-reflection strength
 extern int   ps_r_wet_debug;      // r_wet_debug — draw the wet mask (negative darken = flag)
@@ -69,9 +89,12 @@ extern float ps_r_pom_shadow;     // r_pom_shadow — POM groove self-shadow str
 extern float ps_r_pom_ao;         // r_pom_ao — POM view-independent contact AO strength
 extern int   ps_r_pom_debug;      // r_pom_debug — draw the POM AO×self-shadow mask
 extern int   ps_r_rain_enable;    // r_rain — master rain on/off (forces wetness 0 when off)
+extern float ps_r_wet_force;      // r_wet_force (NoSave): -1 = the accumulator; 0..1 = the wetness the shaders get
 extern int   ps_r_ao_flat;        // r_ao_flat — debug: neutralize all ambient occlusion
 extern int   ps_r_shade_debug;    // r_shade_debug — lighting-component isolation views (world shaders)
 extern float ps_r_fog_dist;       // r_fog_dist — forward distance-fog range scale (0 = off)
+extern float ps_r_sky_fog_horizon; // r_sky_fog_horizon — the sky draw's horizon band in the fog colour
+extern int   ps_r_fog_sky;         // r_fog_sky — the fog fades into the sky along the view ray (nx_fog.glsl)
 extern float ps_r_pom_ceil;       // r_pom_ceil — POM strength on down-facing surfaces (ceilings)
 extern float ps_r_pom_floor;      // r_pom_floor — POM strength on up-facing surfaces (floors)
 extern int   ps_r_pom_terrain;    // r_pom_terrain — terrain POM enable (experimental, default off)
@@ -81,6 +104,7 @@ extern float ps_r_terrain_normal; // r_terrain_normal — terrain detail normal-
 extern float ps_r_terrain_ao;     // r_terrain_ao — terrain micro contact AO strength
 extern int   ps_r_terrain_debug;  // r_terrain_debug — terrain debug view (0..3)
 extern float ps_r_terrain_gloss;  // r_terrain_gloss — terrain dry sun-gloss strength
+extern float ps_r_glass_refr;     // r_glass_refr — how far glass shifts what is behind it
 extern float ps_r_glass_opacity;  // r_glass_opacity — glass opacity ceiling (frag glass branches)
 extern int   ps_r_puddle_debug;   // r_puddle_debug — draw the geometric puddle mask
 extern int   ps_r_water_sim;      // r_water_sim — water flow sim enable (puddles from the sim)
@@ -88,11 +112,12 @@ extern float ps_r_water_murk;     // r_water_murk — volumetric absorption per 
 extern float ps_r_water_refract;  // r_water_refract — bottom refraction strength
 extern float ps_r_spec_occ;       // r_spec_occ — bent-normal specular occlusion of wet reflections
 extern int   ps_r_clustered;      // r_clustered — clustered forward light culling (vk_clustered)
+extern int   ps_r_profiler;       // r_profiler — 2+ adds the Env/WinLamp zone
 extern int   ps_r_clustered_debug; // r_clustered_debug — per-cluster light-count heatmap
-extern int   ps_r_light_occ;      // r_light_occ — dynamic-light terrain/static occlusion (ground map march)
 extern int   ps_r_puddle_sss;     // r_puddle_sss — SSS per-pixel puddles (default source)
 extern float ps_r_puddle_level;   // r_puddle_level — water rise level vs micro-height
 extern float ps_r_puddle_scale;   // r_puddle_scale — macro puddle-body size (procedural mask freq)
+extern int   ps_r_sun_shadows;   // r_sun_shadows (vk_console_min.cpp)
 extern float ps_r_puddle_geo;     // r_puddle_geo — puddles follow REAL ground dips (Surface Field concavity)
 extern float ps_r_wet_dist;       // r_wet_dist — range (m) wet shading survives to
 extern float ps_r_terrain_detail_dist; // r_terrain_detail_dist — range (m) terrain detail normal/AO/gloss survive to
@@ -105,6 +130,7 @@ extern int   ps_r_wtr_sim;        // ripple sim master (the wetness tile rides o
 extern float ps_r_wtr_wet;        // shore wetness strength (0 = off)
 extern float ps_r_wtr_wet_lift;   // capillary rise above the line the water touched
 extern float ps_r_wtr_wet_dry;    // seconds from soaked to dry — also the foam clock
+extern int ps_r_rt_reflection_quality;
 extern float ps_r_wtr_foam_land;  // foam the backwash leaves on bared ground
 extern float ps_r_wtr_foam_life;  // ...and how many seconds it lasts
 extern int   ps_r_sf;             // r_sf — Surface Field master enable (consumers later)
@@ -115,12 +141,17 @@ extern float ps_r_snow_rate;      // r_snow_rate — snow accumulate/melt speed 
 extern int   ps_r_snow_deform;        // r_snow_deform — footprint deformation enable
 extern float ps_r_snow_deform_depth;  // r_snow_deform_depth — print press depth (m)
 extern float ps_r_snow_deform_radius; // r_snow_deform_radius — print radius (m)
+namespace VK { extern bool reliefMeshEnabled; }
+namespace VK::HDDecor { extern bool streetActive; extern u32 habitatBounds; }
+extern float ps_r_hd_indirect;
 extern float ps_r_snow_deform_time;   // r_snow_deform_time — print lifetime (sec, time-decay)
 extern int   ps_r_snow_deform_tex;    // r_snow_deform_tex — use the dense deform texture (vk_deform)
 extern float ps_r_mud_deform;         // r_mud_deform — mud footprints on soft terrain (same deform texture, no snow needed)
 extern float ps_r_mud_depth;          // r_mud_depth — mud print POM carve depth (fraction of the detail height range)
 extern int   ps_r_snow_mesh;          // r_snow_mesh — dense snow surface mesh (VHM-style)
 extern int   ps_r_spot_grass;         // r_spot_grass — grass casters into the spot beam map
+extern int   ps_r_spot_pcf;           // r_spot_pcf — 0 = the spot receivers' one-gather PCF
+extern int   ps_r_flash_mask;         // r_flash_mask — the torch shadow x cookie via the sun mask for the R1 receivers
 extern float ps_r_spot_grass_shadow;  // r_spot_grass_shadow — grass shadow strength on SURFACES (0..1)
 extern float ps_r_flashlight_grass;   // r_flashlight_grass — FULL grass shadow for flashlight tiles (night wow)
 extern int   ps_r_point_debug;        // r_point_debug — point-shadow coverage overlay
@@ -140,6 +171,17 @@ extern int   ps_r_sky_sh;             // r_sky_sh — diffuse sky irradiance via
 extern float ps_r_sky_sh_ground;      // r_sky_sh_ground — below-horizon (ground bounce) weight in the projection
 
 namespace VK { namespace EnvLight {
+// nfs18: see SkyAmbientUpCPU in the header. Written by Update(), read by the tree pass of the same frame.
+static Fvector s_skyUpCPU{};
+static bool    s_skyUpValid = false;
+static Daylight s_daylight;
+Daylight DaylightCPU() { return s_daylight; }
+bool SkyAmbientUpCPU(Fvector& out)
+{
+    if (!s_skyUpValid) return false;
+    out = s_skyUpCPU;
+    return true;
+}
 
 namespace {
     constexpr u32 kFramesInFlight = CVulkanCommandManager::FRAMES_IN_FLIGHT;
@@ -154,11 +196,22 @@ namespace {
     bool                  s_failed     = false;
     VkDescriptorSetLayout s_setLayout  = VK_NULL_HANDLE;
     VkDescriptorPool      s_pool       = VK_NULL_HANDLE;
+    VkDescriptorSetLayout s_blockLayout = VK_NULL_HANDLE;   // GetBlockSet: the UBO alone
+    VkDescriptorSet       s_blockSet[kFramesInFlight] = {};
     VkDescriptorSet       s_set[kFramesInFlight] = {};
     CVulkanBuffer         s_ubo;
     CVulkanBuffer         s_dummyBuf;   // valid SSBO/UBO placeholder for VSM bindings 15/16 before VSM inits
     u8*                   s_mapped     = nullptr;
     VkDescriptorSet       s_current    = VK_NULL_HANDLE;
+
+    // WINDOW LAMP FACTORS (binding 39, window_lamp.comp): the lamp-only half of the
+    // window-light terms, once per collected light per frame (window_spill.glsl,
+    // windowLampSide). 16 x vec4 per in-flight slot, device-local, written on the
+    // GPU right after this frame's UBO is filled, read by every surface pass.
+    constexpr VkDeviceSize kWinSlot = 16 * 16;   // 256: also any minStorageBufferOffsetAlignment
+    CVulkanBuffer         s_winBuf;
+    VkPipelineLayout      s_winLayout  = VK_NULL_HANDLE;
+    VkPipeline            s_winPipe    = VK_NULL_HANDLE;
 
     // Hemisphere sky ambient: bindings 6/7 hold the two weather sky cubes
     // (owned by SkyPass). EnvLight owns a trilinear cube sampler + a 1×1×6
@@ -170,6 +223,13 @@ namespace {
     VkImageView           s_boundCube0[kFramesInFlight] = {};
     VkImageView           s_boundCube1[kFramesInFlight] = {};
 
+    // Crown ubershader variant bits for THIS frame (tree_variants.glsl / TreeSpec).
+    // Stamped at the end of Update() from the same UBO the shader reads; the tree
+    // pass turns it into a pipeline. Defaults to "every term present" so a frame
+    // before the first Update() draws the full shader rather than a lean one built
+    // on a mask nobody computed.
+    u32                   s_treeSpecMask = 0xFFF;
+
     // GTAO (binding 8): white 1×1 fallback until the SSAO pass produced a
     // frame (SSAOPass::Init runs after us, and the prepass may be off).
     CVulkanTexture*       s_fallbackWhite = nullptr;
@@ -179,6 +239,7 @@ namespace {
     // (no bounce) until the GTAO+IL pass has a frame / r_ssil is on.
     CVulkanTexture*       s_fallbackBlack = nullptr;
     VkImageView           s_boundIL[kFramesInFlight] = {};
+    u32                   s_boundGlass[kFramesInFlight] = {};   // GlassBackdrop generation in the set
 
     // Sky specular IBL (binding 26): grey cube fallback until vk_ibl prefilters the
     // real sky; Update() swaps in IBL::GetSpecView() once ready (gated by ibl_params.x).
@@ -188,9 +249,28 @@ namespace {
     VkImageView           s_boundTCacheH[kFramesInFlight] = {}; // binding 28: terrain composite cache height
     VkImageView           s_boundTCacheW[kFramesInFlight] = {}; // binding 29: terrain composite cache weights
 
+    // DDGI probe volume (bindings 34/35/36): the constants UBO of THIS slot plus the
+    // two atlases. All three move together — the atlases are reallocated as one when
+    // the grid is resized — so one tracked triple is enough to decide a rebind.
+    struct BoundDDGI { VkBuffer consts; VkImageView irr, dep; u64 gen = 0; };
+    BoundDDGI             s_boundDDGI[kFramesInFlight] = {};
+
+    // Final gather (binding 37, vk_pass_gather): the per-pixel ambient the probe
+    // lookup falls back to. ⚠ Its view PING-PONGS every frame (the resolve writes
+    // one image while reading the other as history), so unlike every other lazy
+    // bind here this one genuinely changes each frame — which is safe because the
+    // slot's previous frame has retired on the fence before this set is rewritten.
+    VkImageView           s_boundGather[kFramesInFlight] = {};
+    VkImageView           s_boundGatherSH[kFramesInFlight] = {};
+
     // Spot light cookie (flashlight beam texture, binding 10): loaded once per
     // texture name (Torch config "spot_texture"), per-slot bound-view tracking.
     VkImageView           s_boundCookie[kFramesInFlight] = {};
+    // Lamp rays: the beam patterns of all spots at once (binding 42, uBeams).
+    constexpr u32         kBeams = 8;
+    struct BeamSlot { shared_str name; VkImageView view = VK_NULL_HANDLE; u32 seen = 0; };
+    BeamSlot              s_beams[kBeams];
+    VkImageView           s_boundBeams[kFramesInFlight][kBeams] = {};
     xr_map<shared_str, CVulkanTexture*> s_cookieCache;
 
     // Water depth (sim, binding 11): per-slot bound-view tracking. Swapped from
@@ -235,6 +315,38 @@ namespace {
         else   Msg("![VK Light] spot cookie not found: '%s'", name.c_str());
         s_cookieCache.emplace(name, t);
         return t ? t->GetView() : VK_NULL_HANDLE;
+    }
+
+    // Every spot of the frame gets its own pattern. The projection is the one the
+    // shadow map of a patterned spot uses (ShadowMap::SpotMapFov), a bit wider than the cone.
+    void AssignBeams(const Lights::FrameLights& fl, u32 slot, Clustered::Beam* out)
+    {
+        const u32 now = RV().frameIndex;
+        for (u32 i = 0; i < fl.count; ++i) {
+            const shared_str& name = fl.srcTexture[i];
+            if (!name.size()) continue;
+            BeamSlot* pick = nullptr;
+            for (auto& b : s_beams) if (b.view && b.name == name) { pick = &b; break; }
+            if (!pick) {
+                const VkImageView view = GetCookieView(name);
+                if (!view) continue;
+                for (auto& b : s_beams)
+                    if (b.seen != now && (!pick || b.seen < pick->seen)) pick = &b;
+                if (!pick) continue;   // more patterns than slots: this spot stays plain
+                pick->name = name; pick->view = view;
+            }
+            pick->seen = now;
+            out[i][0] = tanf(0.5f * _min(fl.srcCone[i] * 1.1f + 0.1f, deg2rad(170.f)));
+            out[i][1] = float(1 + (pick - s_beams));
+        }
+        VK::TDescriptorWriter<kBeams> dw(s_set[slot]);
+        for (u32 k = 0; k < kBeams; ++k) {
+            const VkImageView view = s_beams[k].view;
+            if (!view || view == s_boundBeams[slot][k]) continue;
+            dw.Image(42, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, { s_cubeSampler, view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL }, k);
+            s_boundBeams[slot][k] = view;
+        }
+        dw.Flush();
     }
 
     // 2.6 was LDR-era compensation (pre-HDR/auto-exposure) — with the tonemap
@@ -301,8 +413,18 @@ namespace {
     }
 }
 
+float                 AmbientScale() { return kAmbientScale; }
 VkDescriptorSetLayout GetSetLayout() { return s_setLayout; }
+static bool s_wetGround = false;
+bool HasWetGround() { return s_wetGround; }
 VkDescriptorSet       GetCurrentSet() { return s_current; }
+VkDescriptorSetLayout GetBlockSetLayout() { return s_blockLayout; }
+VkDescriptorSet       GetBlockSet() { return s_blockSet[CommandManager.GetCurrentFrame() % kFramesInFlight]; }
+// 10-09: a lamp has a map or cookie this frame -- the skinned pipelines keep the LAMPSH lookups even when the world
+// takes the torch from the sun mask (r_flash_mask): NPCs are not in the prepass the mask is built from.
+static bool s_skinnedLampSh = false;
+bool SkinnedLampShadows() { return s_skinnedLampSh; }
+u32                   TreeSpecMask()   { return s_treeSpecMask; }
 
 bool Init()
 {
@@ -320,13 +442,19 @@ bool Init()
     // water-sim (r_water_sim, off by default); the SSS puddle path doesn't use them
     // but they stay bound (harmless) so the sim can be switched on without relayout.
     // All FRAGMENT.
-    VkDescriptorSetLayoutBinding b[34]{};
-    b[0].binding = 0; b[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+    VkDescriptorSetLayoutBinding b[46]{};
+    // DYNAMIC (vk_dyn_sets.h): the only UBO type pre-Turing NVK puts in the constant bank in
+    // EVERY stage -- the R1 crowns/grass read it per vertex, tree_gi/grass gen per thread. The
+    // descriptor keeps the per-slot offset; binds pass a zero dynamic offset via the wrapper.
+    b[0].binding = 0; b[0].descriptorType = VK::DynSets::UboType();
     // Also visible to VS/TES: snow geometric displacement reads sf_params.w (coverage).
     b[0].descriptorCount = 1; b[0].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT | VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT;
     for (u32 i = 1; i < 14; ++i) {
         b[i].binding = i; b[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
         b[i].descriptorCount = 1; b[i].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+        // nfs43: the R1 crowns/grass take the sun shadow per vertex -> far map (1) and cascades (4, 5) for the VS too.
+        // 10-10: + the sky cubes (6, 7): the R1 crowns/grass fade their fog into the sky per vertex (nx_fog.glsl).
+        if (i == 1 || i == 4 || i == 5 || i == 6 || i == 7) b[i].stageFlags |= VK_SHADER_STAGE_VERTEX_BIT;
     }
     // VSM receivers (Phase 1C): 14 = atlas sampler, 15 = page table SSBO, 16 = clipmap UBO.
     b[14].binding = 14; b[14].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; b[14].descriptorCount = 1; b[14].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
@@ -337,7 +465,7 @@ bool Init()
     // cluster_params.w (r_clustered) is set; bound to the dummy buffer otherwise.
     for (u32 i = 17; i < 20; ++i) {
         b[i].binding = i; b[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-        b[i].descriptorCount = 1; b[i].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+        b[i].descriptorCount = 1; b[i].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_VERTEX_BIT;   // VERTEX: lit smoke
     }
     // Snow deform press field (vk_deform): 20 = press texture. Read by the terrain
     // tessellation eval (broad groove) + fragment (sharp dimple).
@@ -399,11 +527,21 @@ bool Init()
     // + deform field (20) to place + displace its dense grid -> need VERTEX visibility.
     b[9].stageFlags  |= VK_SHADER_STAGE_VERTEX_BIT;
     b[13].stageFlags |= VK_SHADER_STAGE_VERTEX_BIT;
+    // window_lamp.comp taps the RAIN map (9) once per lamp per frame (binding 39).
+    b[9].stageFlags  |= VK_SHADER_STAGE_COMPUTE_BIT;
     // The water TESE samples the RAIN map too (9): wind waves need sky, so the
     // stage that DISPLACES the surface has to know about a roof for the same
     // reason the stage that shades it does — otherwise the two disagree about
     // where the wave is (see water_common.glsl, waterShelter).
     b[9].stageFlags  |= VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT;
+    // ⭐ COMPUTE on the UBO and the two probe atlases: tree_gi.comp samples the probe
+    // field ONCE PER TREE instead of once per vertex (r_tree_gi_inst). Measured cause,
+    // not tidiness — vk_pipestats showed ddgiFieldWeighted was four fifths of the crown
+    // VERTEX shader (56 -> 32 registers, 20224 -> 5376 B once the FS stopped consuming
+    // its output). Widening stage flags cannot break an existing user: it only adds a
+    // stage that may read the same descriptor.
+    if (VK::reliefMeshEnabled) b[0].stageFlags |= VK_SHADER_STAGE_MESH_BIT_EXT;
+    b[0].stageFlags  |= VK_SHADER_STAGE_COMPUTE_BIT;   // the Lighting UBO (eye_pos, ddgi_params)
     VkDescriptorSetLayoutCreateInfo slci{};
     slci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
     // SHORE WETNESS (binding 32, vk_water_ripple): RG16F on the ripple tile —
@@ -417,19 +555,84 @@ bool Init()
     // fact of where water is. Wetness needs both — one dries, the other does not.
     b[33].binding = 33; b[33].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; b[33].descriptorCount = 1;
     b[33].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
-    slci.bindingCount = 34; slci.pBindings = b;
+    // DDGI PROBE VOLUME (bindings 34/35/36, vk_ddgi): the constants block that
+    // describes where the toroidal window currently is, plus the two octahedral
+    // atlases (irradiance and distance moments). The world/terrain receivers sample
+    // them through ddgiAmbient() when r_ddgi_light is up.
+    // ⚠ Both atlases live PERMANENTLY in VK_IMAGE_LAYOUT_GENERAL — they are storage
+    // images to the blend dispatches and sampled images to everything else, and a
+    // per-frame round trip between layouts would buy nothing. The descriptor must
+    // therefore declare GENERAL, not SHADER_READ_ONLY_OPTIMAL.
+    // ⚠ VERTEX TOO, and the reason is a measurement: foliage cannot afford this
+    // lookup per fragment. Canopies are alpha-tested cards with heavy overdraw, and
+    // 16 atlas taps per fragment took the `Trees` pass 2.2 -> 11.9 ms (the frame
+    // 10 -> 22.5). tree.vert samples the field per VERTEX instead (ddgi_field.glsl),
+    // which is also where the interpolator hands the crown its vertical gradient for
+    // free. Binding 37 (the screen-space gather) stays fragment-only — it is read
+    // through gl_FragCoord and costs ONE tap there.
+    // ⭐ COMPUTE joins FRAGMENT|VERTEX here, and it must be set HERE rather than
+    // OR-ed in earlier: b[34..36].stageFlags are ASSIGNED (not OR-ed) on the lines
+    // below, so anything added before this point is silently overwritten.
+    // tree_gi.comp samples the field once per TREE instead of once per vertex
+    // (r_tree_gi_inst) — vk_pipestats showed ddgiFieldWeighted was four fifths of the
+    // crown VERTEX shader (56 -> 32 registers once the FS stopped consuming vGI.rgb).
+    const VkShaderStageFlags ddgiStages = VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_VERTEX_BIT
+                                        | VK_SHADER_STAGE_COMPUTE_BIT;
+    b[34].binding = 34; b[34].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;         b[34].descriptorCount = 1;
+    b[34].stageFlags = ddgiStages;
+    b[35].binding = 35; b[35].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; b[35].descriptorCount = 1;
+    b[35].stageFlags = ddgiStages;
+    b[36].binding = 36; b[36].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; b[36].descriptorCount = 1;
+    b[36].stageFlags = ddgiStages;
+    // FINAL GATHER (binding 37, vk_pass_gather): the same ambient answer as the
+    // probe lookup at binding 35/36, but resolved PER PIXEL by a traced ray instead
+    // of interpolated off a 3 m lattice. ddgiAmbient() blends the two by
+    // L.ddgi_params.z, so the probe path stays the fallback and the A/B lives
+    // inside one run. ⚠ GENERAL, like the atlases and for the same reason (storage
+    // image to the resolve dispatch, sampled image here).
+    b[37].binding = 37; b[37].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; b[37].descriptorCount = 1;
+    b[37].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    // THE GATHER'S 2-BAND SH (binding 38, r_gather_sh): the L1 that goes with the
+    // radiance at 37, three tiles stacked vertically (R, G, B channel). With it the
+    // receiver stops reading ONE colour for the flat surface the depth buffer holds
+    // and re-evaluates the gather for the normal it actually shades — which is the
+    // only way normal-mapped detail can survive an ambient term. ⚠ GENERAL, and
+    // fragment-only: the vertex path (foliage) has no per-pixel normal to spend it on.
+    b[38].binding = 38; b[38].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; b[38].descriptorCount = 1;
+    b[38].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    // WINDOW LAMP FACTORS (binding 39): written by window_lamp.comp (COMPUTE), read by
+    // light_shade.glsl / foliage_shadow.glsl (FRAGMENT). See s_winBuf.
+    b[39].binding = 39; b[39].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER; b[39].descriptorCount = 1;
+    b[39].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
+    // 40, 41: the scene and depth behind the glass (vk_glass_backdrop.h, glass.glsl).
+    for (u32 i = 40; i < 42; ++i) {
+        b[i].binding = i; b[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        b[i].descriptorCount = 1; b[i].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    }
+    b[42].binding = 42; b[42].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; b[42].descriptorCount = kBeams;
+    b[42].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    // 43, 44: what bare metal and glaze leave for the reflection rays (vk_surface_rays).
+    for (u32 i = 43; i < 45; ++i) {
+        b[i].binding = i; b[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        b[i].descriptorCount = 1; b[i].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    }
+    // Voxel foliage also samples the direct shadow in the vertex stage.
+    for (u32 i : {15u, 16u, 23u, 24u, 25u}) b[i].stageFlags |= VK_SHADER_STAGE_VERTEX_BIT;
+    b[45] = b[25]; b[45].binding = 45;   // sun field, rebound every frame
+    slci.bindingCount = 46; slci.pBindings = b;
     if (vkCreateDescriptorSetLayout(VulkanHW.m_Device, &slci, nullptr, &s_setLayout) != VK_SUCCESS) {
         Msg("![VK EnvLight] set layout create failed"); s_failed = true; return false;
     }
 
-    VkDescriptorPoolSize ps[3]{
-        { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,         kFramesInFlight * 2 },    // LightUBO + VSM clipmap UBO
-        { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kFramesInFlight * 26 },   // 13 shadow/sky/ao + VSM mask + deform + SSIL + spot beam + VSM static/dyn atlases (grass) + IBL spec cube + froxel volume + shore wetness
-        { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,         kFramesInFlight * 7 },    // VSM static+dyn page tables + 3 cluster SSBOs + tex-stream feedback + sky SH9
+    VkDescriptorPoolSize ps[4]{
+        { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,         kFramesInFlight * 4 },    // LightUBO (when not dynamic) + VSM clipmap UBO + DDGI consts + the block set
+        { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kFramesInFlight * (32 + kBeams) },   // 13 shadow/sky/ao + VSM mask + deform + SSIL + spot beam + VSM static/dyn atlases (grass) + IBL spec cube + froxel volume + shore wetness + 2 DDGI atlases + the final gather + its 2-band SH
+        { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,         kFramesInFlight * 11 },   // Sun field + VSM static+dyn page tables + 3 cluster SSBOs + tex-stream feedback + sky SH9 + window lamp factors + mirror records
+        { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, kFramesInFlight * 1 },    // LightUBO (vk_dyn_sets.h)
     };
     VkDescriptorPoolCreateInfo pci{};
     pci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-    pci.maxSets = kFramesInFlight; pci.poolSizeCount = 3; pci.pPoolSizes = ps;
+    pci.maxSets = kFramesInFlight * 2; pci.poolSizeCount = 4; pci.pPoolSizes = ps;
     if (vkCreateDescriptorPool(VulkanHW.m_Device, &pci, nullptr, &s_pool) != VK_SUCCESS) {
         Msg("![VK EnvLight] pool create failed"); s_failed = true; return false;
     }
@@ -444,16 +647,44 @@ bool Init()
     }
     for (u32 i = 0; i < kFramesInFlight; ++i) VK::Prof::NameSet(s_set[i], "EnvLight.WorldSet1");   // TEMP diag: VUID hunt
 
+    {
+        const VkDescriptorSetLayoutBinding block{ 0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT, nullptr };
+        VkDescriptorSetLayoutCreateInfo bci{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
+        bci.bindingCount = 1; bci.pBindings = &block;
+        if (vkCreateDescriptorSetLayout(VulkanHW.m_Device, &bci, nullptr, &s_blockLayout) != VK_SUCCESS) {
+            Msg("![VK EnvLight] block set layout create failed"); s_failed = true; return false;
+        }
+        for (u32 i = 0; i < kFramesInFlight; ++i) layouts[i] = s_blockLayout;
+        if (vkAllocateDescriptorSets(VulkanHW.m_Device, &dai, s_blockSet) != VK_SUCCESS) {
+            Msg("![VK EnvLight] alloc block sets failed"); s_failed = true; return false;
+        }
+    }
+
     // Host-visible UBO, one aligned LightUBO region per in-flight slot; each set
     // bound to its slice at an alignment-safe offset.
     s_ubo.Create(kSlotStride * kFramesInFlight,
                  VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, VMA_MEMORY_USAGE_AUTO_PREFER_HOST);
     s_mapped = static_cast<u8*>(s_ubo.Map());
     if (!s_mapped) { Msg("![VK EnvLight] UBO map failed"); s_failed = true; return false; }
+    for (u32 i = 0; i < kFramesInFlight; ++i)
+        VK::TDescriptorWriter<1>(s_blockSet[i]).Buffer(0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+                                                       { s_ubo.GetHandle(), kSlotStride * i, sizeof(LightUBO) }).Flush();
+
+    // Window lamp factors: zeroed at birth (0 = "no window term", what a frame
+    // without the dispatch would mean anyway).
+    s_winBuf.Create(kWinSlot * kFramesInFlight, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                    VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE, true);
+    if (s_winBuf.GetHandle() == VK_NULL_HANDLE) { Msg("![VK EnvLight] window lamp buffer failed"); s_failed = true; return false; }
+    {
+        u8 zero[kWinSlot * kFramesInFlight] = {};
+        s_winBuf.Upload(zero, sizeof(zero));
+    }
 
     // Tiny valid SSBO/UBO bound to VSM bindings 15/16 until VSM initialises (lazy on
     // first r_vsm). Receivers gate VSM sampling on shadow_params.w, so it's never read.
-    s_dummyBuf.Create(256, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
+    // ⚠ Also the DDGI constants stand-in (binding 34, VK_WHOLE_SIZE), so it must be
+    // at least DDGIConstsBlock including the virtual page tags (10672 bytes).
+    s_dummyBuf.Create(16384, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
                       VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE, true);
 
     // Trilinear cube sampler (mips → blurred sky = diffuse irradiance) + a
@@ -534,6 +765,7 @@ bool Init()
         // Binding 21: SSIL — black fallback (ssilBoost=1); Update() swaps in the real IL view.
         VkDescriptorImageInfo ilI{ s_cubeSampler, fbBlack, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
         s_boundIL[i] = fbBlack;
+        s_boundGlass[i] = 0;
 
         // Binding 10: spot cookie — white until the flashlight's texture loads
         // (shadow_params.z gates sampling anyway).
@@ -561,8 +793,12 @@ bool Init()
         // hand-counted array silently overflowed when bindings 32/33 were added
         // (the validator saw "dstBinding 31, dstArrayElement 32758" and the process
         // died during init with nothing in the log). 34 bindings, room to grow.
-        VK::TDescriptorWriter<40> dw(s_set[i]);
-        dw.UniformBuffer(0, s_ubo.GetHandle(), sizeof(LightUBO), kSlotStride * i);
+        VK::TDescriptorWriter<44 + kBeams> dw(s_set[i]);
+        for (u32 k = 0; k < kBeams; ++k) {
+            dw.Image(42, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, white, k);
+            s_boundBeams[i][k] = fbWhite;
+        }
+        dw.Buffer(0, VK::DynSets::UboType(), { s_ubo.GetHandle(), kSlotStride * i, sizeof(LightUBO) });
 
         // Shadow maps (sun/spot/point/cascades) — ShadowMap::Init ran above, views exist.
         for (u32 m = 0; m < 5; ++m)
@@ -582,7 +818,9 @@ bool Init()
           .Image(33, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, white)             // level water map
           .Image(20, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, white)             // snow deform
           .Image(28, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, white)             // terrain cache H
-          .Image(29, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, white);            // terrain cache W
+          .Image(29, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, white)             // terrain cache W
+          .Image(40, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, white)             // behind glass: colour
+          .Image(41, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, white);            // behind glass: depth
         if (beamI.imageView != VK_NULL_HANDLE)
             dw.Image(22, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, beamI);        // spot BEAM map
         // Clustered forward (17/18/19): valid SSBO placeholder until vk_clustered
@@ -597,7 +835,8 @@ bool Init()
           .Buffer(16, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,         dummy)
           .Image (23, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, white)
           .Image (24, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, white)
-          .Buffer(25, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,         dummy);
+          .Buffer(25, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,         dummy)
+            .Buffer(45, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,         dummy);
         // Texture-streaming GPU feedback SSBO (binding 30). The streamer creates it
         // on this first call; on failure the dummy keeps the binding defined (world
         // FS skips the write for streamID >= kFeedbackSlots, and no real slots are
@@ -607,15 +846,41 @@ bool Init()
         // Sky SH9 (31): dummy for now — IBL::Init() runs AFTER this block, so the real
         // buffer does not exist yet. Update() swaps it in lazily per slot.
         dw.Buffer(31, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, dummy);
+        // DDGI (34/35/36): the volume is off by default and its atlases are created
+        // on the first frame it runs, so all three start on placeholders. Never
+        // actually read — ddgi_params.x gates the lookup — but an unwritten
+        // descriptor is undefined behaviour even for a shader that never samples it.
+        dw.Buffer(34, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, dummy)
+          .Image (35, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, white)
+          .Image (36, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, white)
+        // Final gather (37) and its 2-band SH (38): same deal — the targets do not
+        // exist until the first frame r_gather is up, and ddgi_params.z /
+        // gather_params.y gate the two samples.
+          .Image (37, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, white)
+          .Image (38, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, white);
+        s_boundDDGI[i] = BoundDDGI{};
+        s_boundGather[i] = VK_NULL_HANDLE;
+        s_boundGatherSH[i] = VK_NULL_HANDLE;
+        dw.Buffer(43, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, dummy).Buffer(44, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, dummy);
+        dw.StorageBuffer(39, s_winBuf.GetHandle(), kWinSlot, kWinSlot * i);   // window lamp factors, this slot
         dw.Flush();
+        if (VK::DynSets::Enabled()) VK::DynSets::Register(s_set[i], 1);   // binding 0 -- before anything binds it
     }
 
     // Sky specular IBL prefilter module (owns the RGBA16F reflection cube at
     // binding 26). Self-guards if the compute .spv is missing → binding stays grey.
     IBL::Init();
 
+    // window_lamp.comp: the EnvLight set alone, as set 0. Without it binding 39 stays
+    // zero, which switches the window terms OFF -- so say it loudly.
+    s_winLayout = VK::MakePipelineLayout({ s_setLayout }, 0);
+    if (s_winLayout != VK_NULL_HANDLE)
+        s_winPipe = VK::CreateComputePipeline("window_lamp.comp.spv", s_winLayout, "EnvLight.WinLamp");
+    if (s_winPipe == VK_NULL_HANDLE) Msg("![VK EnvLight] window_lamp.comp.spv missing -- window light terms are OFF");
+
     s_current = s_set[0];
-    Msg("[VK EnvLight] init OK (UBO %u bytes x %u slots)", (u32)sizeof(LightUBO), kFramesInFlight);
+    Msg("[VK EnvLight] init OK (UBO %u bytes x %u slots, %s)", (u32)sizeof(LightUBO), kFramesInFlight,
+        VK::DynSets::Enabled() ? "dynamic: cbuf in every stage" : "plain: -no_dyn_ubo");
     return true;
 }
 
@@ -650,6 +915,82 @@ const float* TerrainChOff()
     return s_chOff;
 }
 
+// Written once per Update, read by every pass that shades with the sun.
+static std::atomic<float> s_beamScale{1.f};
+
+// How far the hour is day: 0 at night, 1 between 6:00 and 19:00, an hour of crossfade at either end.
+static float DayShare(float hour) { return clampr(_min(hour - 5.f, 20.f - hour), 0.f, 1.f); }
+
+// skyAmbient(vec3(0,1,0)) through the SH path, on the CPU -- sky_sh.glsl SH_IRRADIANCE_EVAL with x = z = 0, y = 1:
+// E = c4*C0 + 2*c2*C1 - c5*C6 - c1*C8, /pi, max 0.
+static Fvector SkyUpFromSH(const float (&sh)[9][4])
+{
+    const float c1 = 0.429043f, c2 = 0.511664f, c4 = 0.886227f, c5 = 0.247708f;
+    float e[3];
+    for (int ch = 0; ch < 3; ++ch)
+    {
+        const float E = c4 * sh[0][ch] + 2.f * c2 * sh[1][ch] - c5 * sh[6][ch] - c1 * sh[8][ch];
+        e[ch] = _max(E * (1.f / 3.14159265f), 0.f);
+    }
+    Fvector up;
+    up.set(e[0], e[1], e[2]);
+    return up;
+}
+
+// Horizontal energy split. Haurwitz (1945): G_clear = 1098 mu exp(-.059/mu).
+// Kasten & Czeplak (1980): G/G_clear = 1 - .75 N^3.4. N estimates obscuration from the
+// strongest authored channel relative to clear normal transmission. Unlike
+// luminance this retains the red beam at low elevation. This is a proxy.
+// Erbs, Klein & Duffie (1982), hourly diffuse fraction, doi:10.1016/0038-092X(82)90302-4.
+// Anchor diffuse horizontal illuminance to the unchanged sky SH.
+// At night the directional emitter supplies its own energy budget.
+static float PartitionSky(const Fvector3& beam, const Fvector3& sky, float mu,
+                         const Fvector3& authored, float hour)
+{
+    const auto Y = [](const Fvector3& c) { return c.x*.2126f + c.y*.7152f + c.z*.0722f; };
+    const float b = Y(beam), d = Y(sky) * kAmbientScale;
+    const float peak = _max(authored.x, _max(authored.y, authored.z));
+    if (!(mu > 0.f && b > 0.f && peak > 0.f && d > 0.f)) return 0.f;
+    const float transmission = expf(-.059f / mu);
+    const float openness = clampr(peak / _max(transmission, 1e-6f), 0.f, 1.f);
+    const float cover = 1.f - openness;
+    const float k = (1098.f / 1361.f) * transmission
+                  * (1.f - .75f * powf(cover, 3.4f));
+    const float f = k <= .22f ? 1.f - .09f*k : k > .8f ? .165f :
+        .9511f + k*(-.1604f + k*(4.388f + k*(-16.638f + k*12.336f)));
+    // Fade continuously as the emitter goes out, including a black keyframe.
+    const float fade = openness * openness * (3.f - 2.f * openness);
+    const float direct = d * (1.f - f) / f * fade;
+    // The weather timeline reuses the sun vector for the moon. Crossfade
+    // over the adjacent hourly keys instead of introducing a hard switch.
+    const float day = DayShare(hour);
+    const float moon = _min(b*mu, direct);
+    return (moon + day * (direct - moon)) / (b*mu);
+}
+
+// The authored beam before the sky decides its strength.
+static Fvector3 AuthoredSun(const Fvector3& toSun, Fvector3 envRGB)
+{
+    // Weather is authored in sRGB. Atmospheric transmission is already linear.
+    if (ps_r_sky_proc && ps_r_sky_sun_from_atmo && toSun.square_magnitude() > 1e-8f) {
+        Fvector3 dir = toSun;
+        dir.normalize();
+        envRGB = AtmoSunTransmittance(dir, ps_r_sky_turbidity);
+        envRGB.mul(ps_r_sky_sun_scale);
+    } else {
+        ColorSpace::Linearize(envRGB);
+    }
+    envRGB.mul(3.3125f); // linear calibration of the RT preset, sets the moon's strength
+    return envRGB;
+}
+
+Fvector3 SunRadiance(const Fvector3& toSun, Fvector3 envRGB)
+{
+    envRGB = AuthoredSun(toSun, envRGB);
+    envRGB.mul(s_beamScale.load(std::memory_order_relaxed));
+    return envRGB;
+}
+
 // ---- Visual sun direction: LATCHED for the duration of a thunderbolt ----------
 // CEffect_Thunderbolt overwrites CurrentEnv->sun_dir with the strike direction while
 // a bolt flashes (thunderbolt.cpp) — a 2000s trick that buys dramatic light for free.
@@ -663,23 +1004,50 @@ const float* TerrainChOff()
 // spent as sky/ambient light in Update() instead.
 const Fvector& SunDirVisual()
 {
-    static Fvector s_dir{0.f, -1.f, 0.f};
-    if (g_pGamePersistent) {
-        auto& env = g_pGamePersistent->Environment();
-        if (const auto* E = env.CurrentEnv)
-            if (!env.IsThunderboltActive())
-                s_dir = E->sun_dir;
-    }
-    return s_dir;
+    // Two-slot pipeline: the held direction is part of the frame's environment snapshot (EnvSnapshot::Capture keeps the
+    // latch), not a static two threads would write.
+    return ES().sunDirVisual;
 }
 
-void Update(u32 slot, VkCommandBuffer cmd)
+Fvector3 AuxiliarySunRadiance(float r, float g, float b)
 {
-    if (s_failed || !s_mapped) return;
-    if (slot >= kFramesInFlight) slot = 0;
+    Fvector3 rgb, toSun;
+    rgb.set(r, g, b);
+    // Zero direction selects authored weather for legacy passes and startup.
+    toSun.set(0.f, 0.f, 0.f);
+    if (g_pGamePersistent && ES().CurrentEnv) {
+        const Fvector& dir = SunDirVisual();
+        toSun.set(-dir.x, -dir.y, -dir.z);
+    }
+    return SunRadiance(toSun, rgb);
+}
 
-    // Neutral fallback when env isn't up yet (e.g. main menu before a level).
-    LightUBO ub{};
+// The camera's sun visibility probe (see Update). Same cadence (every 6th frame) and same direction as before:
+// ub.sun_dir is SunDirVisual() whenever the environment exists, so it is derived here from the same function.
+static std::atomic<float> s_sunProbeTarget{1.f};   // main (ExtractSunProbe) writes, the render thread (Update) smooths toward it: a one-frame-late scalar
+static u32   s_sunProbeFrame  = 0;
+void ExtractSunProbe()
+{
+    if (!(ps_r_sun_vis_probe && ps_r_sun_shadows == 0 && !VK::VSM::MaskReady() && g_pGameLevel && ES().CurrentEnv)) return;
+    if (RV().frameIndex - s_sunProbeFrame < 6) return;
+    s_sunProbeFrame = RV().frameIndex;
+    const Fvector& sd = SunDirVisual();
+    Fvector toSun{ -sd.x, -sd.y, -sd.z };
+    s_sunProbeTarget = 0.f;
+    if (toSun.magnitude() > 1e-4f) {
+        toSun.normalize();
+        Fvector from = RV().vCameraPosition; from.mad(toSun, 0.3f);
+        if (toSun.y > 0.05f && !g_pGameLevel->ObjectSpace.RayTest(from, toSun, 30.f, collide::rqtStatic, nullptr, nullptr))
+            s_sunProbeTarget = 1.f;
+    }
+}
+
+static void ReadWeatherLighting(LightUBO& ub)
+{
+    if (RImplementation.Details)
+        RImplementation.Details->CopyInteractors(ub.grass_actors);
+
+    ub.sun_dir[3]=0.f;
     ub.sun_dir[0]=0.f; ub.sun_dir[1]=-1.f; ub.sun_dir[2]=0.f;
     ub.sun_color[0]=ub.sun_color[1]=ub.sun_color[2]=0.6f;
     ub.hemi_color[0]=ub.hemi_color[1]=ub.hemi_color[2]=0.45f;
@@ -687,9 +1055,14 @@ void Update(u32 slot, VkCommandBuffer cmd)
     // Fog fallback: pushed far away → effectively no fog before a level loads.
     ub.fog_params[0]=0.f; ub.fog_params[1]=1e6f; ub.fog_params[2]=1e6f; ub.fog_params[3]=0.f;
     if (g_pGamePersistent) {
-        if (auto* E = g_pGamePersistent->Environment().CurrentEnv) {
+        if (auto* E = ES().CurrentEnv) {
             const Fvector& sunD = SunDirVisual();   // held steady through a bolt (no second sun)
             ub.sun_dir[0]=sunD.x;  ub.sun_dir[1]=sunD.y;  ub.sun_dir[2]=sunD.z;
+            // The engine also uses a directional moon. Gate the gain by clock,
+            // with one-hour ramps at sunrise and sunset, instead of moon elevation.
+            const float hourHD = E->exec_time / 3600.f;
+            const float dayHD = std::clamp(std::min(hourHD - 6.f, 19.f - hourHD),0.f,1.f);
+            ub.sun_dir[3] = (ps_r_hd_indirect-1.f)*dayHD*dayHD*(3.f-2.f*dayHD);
             ub.sun_color[0]=E->sun_color.x; ub.sun_color[1]=E->sun_color.y; ub.sun_color[2]=E->sun_color.z;
             ub.hemi_color[0]=E->hemi_color.x; ub.hemi_color[1]=E->hemi_color.y; ub.hemi_color[2]=E->hemi_color.z; ub.hemi_color[3]=E->hemi_color.w;
             ub.ambient[0]=E->ambient.x; ub.ambient[1]=E->ambient.y; ub.ambient[2]=E->ambient.z;
@@ -700,7 +1073,7 @@ void Update(u32 slot, VkCommandBuffer cmd)
             // light, so it belongs in the HEMISPHERE term — the whole world brightens
             // for an instant, no disc, no rays. fog_color/sky_color stay boosted by the
             // engine, so the sky and the distance haze flash on their own.
-            const Fvector& flash = g_pGamePersistent->Environment().ThunderboltFlash();
+            const Fvector& flash = ES().ThunderboltFlash();
             if (ps_r_bolt_flash > 0.f && (flash.x + flash.y + flash.z) > 0.001f) {
                 ub.hemi_color[0] += flash.x * ps_r_bolt_flash;
                 ub.hemi_color[1] += flash.y * ps_r_bolt_flash;
@@ -735,81 +1108,28 @@ void Update(u32 slot, VkCommandBuffer cmd)
             }
         }
     }
-    // LINEARISE BEFORE THE KNOBS (r_linear_color; no-op in the gamma pipeline).
-    // Placed here so it covers BOTH the real env values above and the neutral
-    // fallbacks — one conversion point instead of two that can drift apart.
-    //
-    // Order matters and this order is the physical one: r_sun_boost is a radiance
-    // SCALE and r_ambient_floor a radiance OFFSET, so they must act on linear values.
-    // Applying them before the decode would put them on the wrong side of a pow(2.4)
-    // and quietly change what the knobs mean — a boost of 1.25 in gamma space is not
-    // a boost of 1.25 in light.
-    //
-    // .w riders survive untouched by construction: hemi_color[3] is the "R2
-    // correction" factor and ambient[3] the sky gate, neither of which is colour.
-    ColorSpace::LinearizeRGB(ub.sun_color);
-    ColorSpace::LinearizeRGB(ub.hemi_color);
-    ColorSpace::LinearizeRGB(ub.ambient);
-    ColorSpace::LinearizeRGB(ub.fog_color);
+}
 
-    // Sun colour from the atmosphere model (r_sky_sun_from_atmo). Applied AFTER the
-    // linearisation block on purpose: transmittance is a physical, already-linear
-    // quantity, so pushing it through an sRGB decode would be a second, bogus
-    // conversion. The boost below still applies — it stays a user knob.
-    if (ps_r_sky_proc && ps_r_sky_sun_from_atmo) {
-        Fvector3 toSun; toSun.set(-ub.sun_dir[0], -ub.sun_dir[1], -ub.sun_dir[2]);
-        const float len = toSun.magnitude();
-        if (len > 1e-4f) {
-            toSun.div(len);
-            const Fvector3 tr = AtmoSunTransmittance(toSun, ps_r_sky_turbidity);
-            ub.sun_color[0] = tr.x * ps_r_sky_sun_scale;
-            ub.sun_color[1] = tr.y * ps_r_sky_sun_scale;
-            ub.sun_color[2] = tr.z * ps_r_sky_sun_scale;
-        }
-    }
-
-    // LDR-era brightness hacks, centralized: the sun boost (was a ×1.25 literal
-    // in five shaders) and the ambient floor (was +0.05 in four) apply ONCE
-    // here, so every receiver consumes FINAL values. Live knobs r_sun_boost /
-    // r_ambient_floor; 1.0/0.0 = raw env values. The grass/tree sun pushes get
-    // the same boost in their managers (they bypass this UBO); sunshafts
-    // kDensity is retuned ÷1.25 to keep shaft brightness unchanged.
-    //
-    // r_ambient_floor is DECODED, r_sun_boost is NOT — and the asymmetry is the point.
-    // A multiplier is unitless: ×1.25 means the same thing in either space, so boosting
-    // linear radiance directly is right. An ADDITIVE floor is not: the 0.05 was dialled
-    // in by eye against the screen, so it is a display-space quantity like every other
-    // authored colour in this pipeline. Adding it raw to linear radiance and then
-    // encoding for output turns it into 0.05^(1/2.2) ≈ 0.26 on screen — five times the
-    // intended lift, and precisely in the black end, which is why it read as "night is
-    // too bright" while daylight looked fine (there it drowns in the sun).
-    //
-    // Decoding it keeps the knob's number meaning exactly what it has always meant to
-    // the person turning it, in BOTH pipelines. Same rule as the env colours above:
-    // authored by eye ⇒ sRGB ⇒ decode on the way in.
-    const float ambFloor = ColorSpace::Active() ? ColorSpace::SrgbToLinear(ps_r_ambient_floor)
-                                                : ps_r_ambient_floor;
-    for (int c = 0; c < 3; ++c) {
-        ub.sun_color[c] *= ps_r_sun_boost;
-        ub.ambient[c]   += ambFloor;
-    }
-    // Sky-visibility gate for the flat ambient (env_common skyAmbientGate): the
-    // sky-coloured fill leaks indoors, so houses/basements read as sky-lit. .w = how
-    // much covered surfaces (rainVis) lose it. 0 = old ungated look. Surfaces only.
-    ub.ambient[3] = _min(_max(ps_r_ambient_sky_gate, 0.f), 1.f);
-
-    // Sun light view·proj for the shadow lookup (Pass_SunShadow ran earlier this
-    // frame and stored it). Fmatrix is 16 floats row-major → straight copy.
-    memcpy(ub.sun_vp, &ShadowMap::GetLightVP(), sizeof(ub.sun_vp));
-
-    // Dynamic point/spot lights (STEP 3): nearest active ones around the camera.
-    // Same per-frame result Pass_SunShadow used to render the dynamic shadow maps,
-    // so the shadowed indices match the array the shaders iterate.
-    const auto& FL = Lights::CollectFrame(Device.vCameraPosition);
+static u32 FillLocalLights(LightUBO& ub, u32 slot, const Lights::FrameLights& FL)
+{
     memcpy(ub.lights, FL.gpu, sizeof(ub.lights));   // first kMaxGpuLights → UBO (foliage + non-clustered fallback)
     // counts.x drives the UBO lights[16] loop — clamp it so a >16-light frame
     // never reads past the UBO array (the clustered path reads the SSBO instead).
     ub.counts[0] = float(_min(FL.count, kMaxGpuLights));
+    // Spare lanes, no layout change. Reflections use the same weather as waves.
+    ub.counts[1] = 0.f; ub.counts[2] = 1.f; ub.counts[3] = 0.f;
+    if (g_pGamePersistent && ES().CurrentEnv) {
+        const float angle = ES().CurrentEnv->wind_direction;
+        ub.counts[1] = sinf(angle);
+        ub.counts[2] = cosf(angle);
+        ub.counts[3] = clampr(ES().CurrentEnv->wind_velocity * 0.001f, 0.f, 1.f);
+    }
+    // Lamps the terrain leaves out (dynLightsTerrain): another sector than the ground above.
+    ub.lamp_terrain[0] = float(FL.offTerrainMask & 0xFFFFu);
+    ub.lamp_terrain[3] = 0.f;
+    if (VK::HDDecor::streetActive)
+        memcpy(&ub.lamp_terrain[3], &VK::HDDecor::habitatBounds, sizeof(u32));
+    ub.lamp_terrain[1] = ub.lamp_terrain[2] = 0.f;   // [2]: world_terrain.frag sub-experiment selector, 0 = shipping
     // Spot shadow POOL: per-light tile assignment (+1, 0 = none) and the
     // per-tile view·proj matrices (Pass_SunShadow rendered them earlier).
     u32 flashTileMask = 0;   // bit t set → pooled tile t's owner is a handheld torch
@@ -831,14 +1151,16 @@ void Update(u32 slot, VkCommandBuffer cmd)
     // also lazily inits the module on the first frame it's switched on.
     const bool clusterActive = (ps_r_clustered || ps_r_clustered_debug);
     if (clusterActive) {
-        Clustered::UploadLights(FL, slot);
+        Clustered::Beam beams[Lights::kMaxClusterLights] = {};
+        if (LampRays::Active()) AssignBeams(FL, slot, beams);
+        Clustered::UploadLights(FL, beams, slot);
         // Diag (throttled ~3 s, only with r_clustered_debug): the shadowed picks'
         // range + distance-to-eye — to see why a near light might not bin.
         if (ps_r_clustered_debug) {
             static u32 s_clDiagCd = 0;
             if (s_clDiagCd == 0) {
                 s_clDiagCd = 180;
-                const Fvector& e = Device.vCameraPosition;
+                const Fvector& e = RV().vCameraPosition;
                 auto logL = [&](const char* tag, int idx) {
                     if (idx < 0 || idx >= int(FL.count)) { Msg("[VK Clustered] %s: none", tag); return; }
                     const auto& g = FL.gpu[idx];
@@ -860,7 +1182,7 @@ void Update(u32 slot, VkCommandBuffer cmd)
     // SAME spot_vp the shadow lookup uses).
     {
         VkImageView cookie = VK_NULL_HANDLE;
-        if (FL.spotIdx >= 0 && FL.spotTexture.size())
+        if (FL.spotIdx >= 0 && FL.spotTexture.size() && !LampRays::Active())   // rays: uBeams
             cookie = GetCookieView(FL.spotTexture);
         ub.shadow_params[2] = (cookie != VK_NULL_HANDLE) ? 1.f : 0.f;
         VkImageView want = cookie ? cookie
@@ -877,10 +1199,15 @@ void Update(u32 slot, VkCommandBuffer cmd)
     memcpy(ub.sun_c1_vp,   &ShadowMap::GetCascadeVP(1), sizeof(ub.sun_c1_vp));
 
     // Camera world position — receivers compute fog distance = length(wp - eye).
-    ub.eye_pos[0] = Device.vCameraPosition.x;
-    ub.eye_pos[1] = Device.vCameraPosition.y;
-    ub.eye_pos[2] = Device.vCameraPosition.z;
+    ub.eye_pos[0] = RV().vCameraPosition.x;
+    ub.eye_pos[1] = RV().vCameraPosition.y;
+    ub.eye_pos[2] = RV().vCameraPosition.z;
+    return flashTileMask;
+}
 
+static void UpdateSkyLighting(LightUBO& ub, u32 slot, VkCommandBuffer cmd,
+    const Fvector3& sunDir, const Fvector3& weatherSun, const Fvector3& resolvedSun)
+{
     // Hemisphere sky ambient (R4 hmodel): fetch the current weather cubes from
     // SkyPass and rebind this slot's bindings 6/7 if they changed (fence-safe —
     // Begin waited this slot's fence). Weight cross-fades the two cubes.
@@ -900,7 +1227,7 @@ void Update(u32 slot, VkCommandBuffer cmd)
     float skyRot = 0.f;
     float skyTint[3] = { 1.f, 1.f, 1.f };
     if (g_pGamePersistent)
-        if (auto* mixEnv = g_pGamePersistent->Environment().CurrentEnv) {
+        if (auto* mixEnv = ES().CurrentEnv) {
             skyRot     = mixEnv->sky_rotation;
             skyTint[0] = mixEnv->sky_color.x;
             skyTint[1] = mixEnv->sky_color.y;
@@ -957,7 +1284,7 @@ void Update(u32 slot, VkCommandBuffer cmd)
     ub.sky_params[2] = kAmbientLod;
     // Animation clock for the wet-surface ripples (wrapped to keep float sin()
     // precision; 1000×2π → a re-phase only every ~1.7 h).
-    ub.sky_params[3] = fmodf(Device.fTimeGlobal, 6283.185f);
+    ub.sky_params[3] = fmodf(RV().fTimeGlobal, 6283.185f);
 
     // Sky specular IBL (binding 26): swap the grey fallback for the prefiltered
     // reflection cube once vk_ibl has content (lazy, per slot). ibl_params gates
@@ -974,7 +1301,7 @@ void Update(u32 slot, VkCommandBuffer cmd)
         // Fade-in (~1 s) when the probe first becomes ready → hides the reflection
         // "pop" the user saw when the first prefilter completes at load. x = enable×fade.
         static float s_iblFade = 0.f;
-        const float dtF = (Device.fTimeDelta < 0.1f) ? Device.fTimeDelta : 0.1f;
+        const float dtF = (RV().fTimeDelta < 0.1f) ? RV().fTimeDelta : 0.1f;
         if (iblReady) { s_iblFade += dtF; if (s_iblFade > 1.f) s_iblFade = 1.f; }
         else            s_iblFade = 0.f;
         ub.ibl_params[0] = s_iblFade;                         // enable × fade-in (0..1)
@@ -1002,13 +1329,47 @@ void Update(u32 slot, VkCommandBuffer cmd)
         // projection lands mid-load.
         const bool shBound = shReady && (s_boundSH[slot] == IBL::GetSHBuffer());
         static float s_shFade = 0.f;
-        const float dtS = (Device.fTimeDelta < 0.1f) ? Device.fTimeDelta : 0.1f;
+        const float dtS = (RV().fTimeDelta < 0.1f) ? RV().fTimeDelta : 0.1f;
         if (shBound) { s_shFade += dtS; if (s_shFade > 1.f) s_shFade = 1.f; }
         else           s_shFade = 0.f;
         ub.sh_params[0] = s_shFade;
         ub.sh_params[1] = skyRot;                        // raw-cube fallback needs to undo the spin
         ub.sh_params[2] = float(IBL::GetMaxMip());       // fallback diffuse LOD = roughest probe mip
         ub.sh_params[3] = 0.f;
+        // .w = 1: the coefficients also ride in ub.sky_sh (vk_ibl's host mirror) and skyAmbient() reads them there.
+        if (shBound && IBL::ReadSHMirror(&ub.sky_sh[0][0]))
+            ub.sh_params[3] = 1.f;
+        // nfs18: SkyUpFromSH * sh_params.x. Same coefficients (ub.sky_sh, filled just above), same fade; only valid on
+        // the path the shader itself takes from the UBO.
+        s_skyUpValid = false;
+        if (ub.sh_params[0] > 0.001f && ub.sh_params[3] > 0.5f)
+        {
+            s_skyUpCPU = SkyUpFromSH(ub.sky_sh);
+            s_skyUpCPU.mul(ub.sh_params[0]);
+            s_skyUpValid = true;
+        }
+
+        if (g_pGamePersistent && ES().CurrentEnv) {
+            Fvector3 diffuse;
+            diffuse.set(ub.hemi_color[0], ub.hemi_color[1], ub.hemi_color[2]);
+            if (s_skyUpValid) diffuse = s_skyUpCPU;
+            const float scale = PartitionSky(resolvedSun, diffuse, sunDir.y, weatherSun, ES().CurrentEnv->exec_time / 3600.f);
+            s_beamScale.store(scale, std::memory_order_relaxed);
+            for (int ch = 0; ch < 3; ++ch) ub.sun_color[ch] *= scale;
+        }
+        {
+            const auto Y = [](const float r, const float g, const float b) { return .2126f * r + .7152f * g + .0722f * b; };
+            // Its own copy of the coefficients: s_skyUpCPU is empty on PC, where the shaders read them on the GPU, and
+            // filling it there would also change the sun's strength (PartitionSky) and the trees.
+            float sh[9][4];
+            s_daylight.light = 0.f;
+            if (shBound && IBL::ReadSHMeter(&sh[0][0])) {
+                const Fvector up = SkyUpFromSH(sh);
+                s_daylight.light = Y(up.x, up.y, up.z) * AmbientScale()
+                                 + Y(ub.sun_color[0], ub.sun_color[1], ub.sun_color[2]) * _max(sunDir.y, 0.f);
+            }
+            s_daylight.day = g_pGamePersistent && ES().CurrentEnv ? DayShare(ES().CurrentEnv->exec_time / 3600.f) : 0.f;
+        }
 
         // Companion to the [VK SH] dump: the SH azimuth is only meaningful next to
         // the sun's, and the DIRECTIONAL sky term is only meaningful next to the FLAT
@@ -1017,7 +1378,7 @@ void Update(u32 slot, VkCommandBuffer cmd)
         // balance, not the irradiance. Throttled to ~2 s.
         if (ps_r_sky_sh_debug) {
             static float s_dbgT = 0.f;
-            s_dbgT += (Device.fTimeDelta < 0.1f) ? Device.fTimeDelta : 0.1f;
+            s_dbgT += (RV().fTimeDelta < 0.1f) ? RV().fTimeDelta : 0.1f;
             if (s_dbgT > 2.f) {
                 s_dbgT = 0.f;
                 const float sunAz = atan2f(-ub.sun_dir[2], -ub.sun_dir[0]) * 57.2957795f;   // to-sun = -sun_dir
@@ -1028,11 +1389,199 @@ void Update(u32 slot, VkCommandBuffer cmd)
                     0.2126f * ub.sun_color[0] + 0.7152f * ub.sun_color[1] + 0.0722f * ub.sun_color[2],
                     ub.ambient[0], ub.ambient[1], ub.ambient[2],
                     0.2126f * ub.ambient[0] + 0.7152f * ub.ambient[1] + 0.0722f * ub.ambient[2],
-                    kAmbientScale, ub.sh_params[0]);
+                    AmbientScale(), ub.sh_params[0]);
             }
         }
     }
+}
 
+static void BindIndirectLighting(LightUBO& ub, u32 slot)
+{
+    // DDGI PROBE FIELD IN THE AMBIENT (bindings 34/35/36 + ddgi_params).
+    //
+    // Ordering is not incidental: the DDGI pass is registered EARLY in the frame
+    // (right after PreSkin, because its dispatches cannot sit inside a rendering
+    // scope), and this runs from Pass_World — so by now the volume has already
+    // placed this frame's window, filled this slot's constants buffer and blended
+    // both atlases. Binding last frame's constants would put the window one cell
+    // out of step with the atlas content whenever the player is moving, which is
+    // exactly the case the toroidal addressing exists to get right.
+    {
+        // ⚠⚠THE FIELD IS ALSO BOUND FOR A GATHER-ONLY CONFIGURATION. The gather
+        // raises the GI term by itself (giWeight below), and the receivers sample
+        // the ATLASES the moment that term is up — for the texels the gather does
+        // not cover and for the blend itself. Gating this bind on r_ddgi_light
+        // alone made `r_gather 1; r_gather_light 1` bind nothing, leave ddgi_params
+        // all-zero and look like the pass did nothing.
+        const float gRaw = GatherPass::Weight();   // 0 unless the pass produced a result AND r_gather_light is up
+        const bool live = (ps_r_ddgi_light > 0.f || gRaw > 0.f) && DDGI::Enabled();
+        const BoundDDGI want{
+            live ? DDGI::ConstsBuffer() : s_dummyBuf.GetHandle(),
+            live ? DDGI::IrradianceView() : (s_fallbackWhite ? s_fallbackWhite->GetView() : VK_NULL_HANDLE),
+            live ? DDGI::DistanceView()   : (s_fallbackWhite ? s_fallbackWhite->GetView() : VK_NULL_HANDLE),
+            live ? DDGI::Generation() : 0u };   // new atlases may get the address of the old ones
+        if (want.consts != VK_NULL_HANDLE && want.irr != VK_NULL_HANDLE && want.dep != VK_NULL_HANDLE
+            && memcmp(&want, &s_boundDDGI[slot], sizeof(want)) != 0) {
+            // ⚠ The atlases never leave VK_IMAGE_LAYOUT_GENERAL (storage write +
+            // sampled read), so the descriptor has to say GENERAL. The fallback
+            // texture is an ordinary sampled image and says SHADER_READ_ONLY.
+            const VkImageLayout lay = live ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            const VkSampler     smp = live ? DDGI::GetSampler() : s_cubeSampler;
+            VK::DescriptorWriter(s_set[slot])
+                .Buffer(34, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+                        VkDescriptorBufferInfo{ want.consts, 0, VK_WHOLE_SIZE })
+                .ImageSampler(35, want.irr, smp, lay)
+                .ImageSampler(36, want.dep, smp, lay)
+                .Flush();
+            s_boundDDGI[slot] = want;
+        }
+        // The gate the shader reads. It carries "is the field actually there" as
+        // well as the strength, so a volume that is still building its bubble (or
+        // a level with no cform at all) falls back to the analytic sky fill rather
+        // than sampling an atlas full of zeros and painting the world black.
+        const bool bound = live && (s_boundDDGI[slot].irr == DDGI::IrradianceView());
+
+        // FINAL GATHER (binding 37 + ddgi_params.z). The gather answers the SAME
+        // question as the probe lookup — cosine-weighted mean radiance arriving at
+        // this surface — only resolved per pixel by a traced ray, so ddgiAmbient
+        // blends one into the other instead of adding.
+        const float gWeight  = bound ? gRaw : 0.f;
+        const bool  gLive    = gWeight > 0.f && GatherPass::ResultView() != VK_NULL_HANDLE;
+        const VkImageView gv = gLive ? GatherPass::ResultView()
+                                     : (s_fallbackBlack ? s_fallbackBlack->GetView() : VK_NULL_HANDLE);
+        // A driver can reuse the handle of a destroyed image view.
+        // Rebind each buffered set on the first use of a new target generation.
+        static u32 lastGatherGen[kFramesInFlight] = {};
+        if (lastGatherGen[slot] != GatherPass::Generation()) {
+            lastGatherGen[slot] = GatherPass::Generation();
+            s_boundGather[slot] = VK_NULL_HANDLE;
+            s_boundGatherSH[slot] = VK_NULL_HANDLE;
+        }
+        if (gv != VK_NULL_HANDLE && s_boundGather[slot] != gv) {
+            VK::DescriptorWriter(s_set[slot])
+                .ImageSampler(37, gv, gLive ? GatherPass::GetSampler() : s_cubeSampler,
+                              gLive ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
+                .Flush();
+            s_boundGather[slot] = gv;
+        }
+
+        // The SH half of the same estimate (binding 38). Its own view, its own
+        // liveness: the pass only publishes one when r_gather_sh was up at the time
+        // its targets were built, so this can be absent for a frame or two after the
+        // console changes while the radiance at 37 keeps working normally.
+        const VkImageView gsv    = GatherPass::SHResultView();
+        const bool  shLive       = gLive && gsv != VK_NULL_HANDLE;
+        const VkImageView gsBind = shLive ? gsv
+                                          : (s_fallbackBlack ? s_fallbackBlack->GetView() : VK_NULL_HANDLE);
+        if (gsBind != VK_NULL_HANDLE && s_boundGatherSH[slot] != gsBind) {
+            VK::DescriptorWriter(s_set[slot])
+                .ImageSampler(38, gsBind, shLive ? GatherPass::GetSampler() : s_cubeSampler,
+                              shLive ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
+                .Flush();
+            s_boundGatherSH[slot] = gsBind;
+        }
+
+        // ⭐ONE KNOB. r_gather_light also RAISES the replacement itself: the gather
+        // is a source for the GI term, and leaving it behind a second gate
+        // (r_ddgi_light) would mean turning the gather up alone changed nothing —
+        // the producer/consumer trap this arc has already walked into twice.
+        const float giWeight = _max(ps_r_ddgi_light, gLive ? gWeight : 0.f);
+        ub.ddgi_params[0] = bound ? giWeight : 0.f;
+        // ⚠⚠⚠ THE BAKED MULTIPLIER MUST STAND DOWN WHERE THE OCCLUSION IS MEASURED,
+        // AND IT IS A MULTIPLY BY ZERO IF IT DOES NOT. r_ddgi_light_bake re-applies
+        // the lightmap on top of the probe answer, because the BVH has no tree crowns
+        // and a probe under a canopy reports a meadow. Fine outdoors. Indoors it is
+        // fatal: an interior lightmap is BLACK, bakeSky is 0, and the receiver's
+        // `gi *= mix(1.0, bakeSky, this)` annihilates the field outright — measured
+        // on Dark Valley 22-08, where r_gi 0 and r_gi 3 produced a bit-identical
+        // ambient and the feature read as dead.
+        //
+        // The multiplier only ever existed because nothing MEASURED sky occlusion.
+        // The world cache does now (r_wrc_skyvis, and since 22-08 as a directional
+        // integral, not a scalar), and it sees the crowns too — they are in the
+        // cutout BLAS. So when the cache is answering, the baked term is not a second
+        // opinion, it is the same occlusion counted twice. Fading it out on that
+        // condition stops the interior from being multiplied away.
+        // ⚠⚠⚠ THE CONVERSE IS THE TRAP THAT SHIPPED (06-09-2026): anything that turns
+        // the cache off brings the multiply-by-zero BACK. `r_gi 2` does exactly that
+        // (levels below 3 zero r_wrc), and rspec_vk_default.ltx carried `r_gi 2` for
+        // twelve days — every room in every session read "outside bright, inside
+        // black, no light through the windows" while every GI cvar looked healthy.
+        // The [VK GI] line below now says so out loud when it happens.
+        // r_wrc_sky_field measures the same occlusion one storey up (the probes'
+        // own rays feed the field the cell reads), so it stands the bake down for
+        // the same reason — leaving it up would re-create the multiply-by-zero
+        // this comment exists to prevent, just behind a different cvar.
+        const bool  svLive   = VK::WRC::Wanted() && (ps_r_wrc_skyvis > 0 || ps_r_wrc_sky_field != 0);
+        const float bakeMul  = svLive ? 0.f : 1.f;
+        ub.ddgi_params[1] = _max(0.f, _min(1.f, ps_r_ddgi_light_bake)) * bakeMul;
+        ub.ddgi_params[2] = (gLive && s_boundGather[slot] == GatherPass::ResultView()) ? gWeight : 0.f;
+        // How much of the weather's FLAT ambient the field displaces: all of it.
+        // Rides the same weight as the GI itself, so it can never fade a fill that
+        // nothing is replacing — and stays 0 whenever the field is not bound.
+        ub.ddgi_params[3] = bound ? giWeight : 0.f;
+        // Bilateral upsample of the half-res gather. Gated on the SAME condition as
+        // the gather blend above: with no image bound its alpha channel is not ours
+        // and the depth weights would be read from whatever is there.
+        ub.gather_params[0] = (ub.ddgi_params[2] > 0.f) ? 1.f : 0.f;
+        // The 2-band SH. Gated on the SAME "is it actually bound" test as the
+        // radiance, plus the pass having published one: the reconstruction reads
+        // three tiles out of that image by texel index, and pointed at the 1x1
+        // placeholder it would fetch the same texel three times and call the result
+        // a direction.
+        const bool shBound = ub.ddgi_params[2] > 0.f && ps_r_gather_sh != 0
+                          && s_boundGatherSH[slot] == GatherPass::SHResultView()
+                          && GatherPass::SHResultView() != VK_NULL_HANDLE;
+        ub.gather_params[1] = shBound ? 1.f : 0.f;
+        // ⭐1 is the CALIBRATED value — the reconstruction is exact for a linear
+        // field there. Above it the term is deliberately exaggerated, which is only
+        // for looking at, and it is the one setting that can move the frame's mean
+        // (the receiver's positivity clamp starts to bite).
+        ub.gather_params[2] = shBound ? _max(0.f, _min(4.f, ps_r_gather_sh_k)) : 0.f;
+        // r_ao_gi: how much of the screen/RT AO still multiplies the TRACED share of
+        // the ambient (ddgiAmbientAO in ddgi_receiver.glsl). 1 = the old full
+        // product; the traced term carries its own visibility, so the default keeps
+        // only the contact half.
+        ub.gather_params[3] = _max(0.f, _min(1.f, ps_r_ao_gi));
+
+        // ⭐⭐⭐ SAY THE WEIGHTS OUT LOUD WHEN THEY CHANGE. Everything above is the
+        // GI's contract with the pixel — how much of the answer is used (x), how
+        // much baked occlusion is re-applied on top (y), how much of it comes from
+        // the gather (z), how much flat weather fill it displaces (w) — and none of
+        // it was observable. A session spent typing r_gi 2, r_gi 3, r_ddgi_light_bake
+        // 0, r_gi_flat 1 and getting a bit-identical frame each time cannot tell
+        // "the field is weak here" from "the field is not bound at all", and those
+        // two need opposite work. The passes each print their own health; this is
+        // the one number that says whether any of it reaches a surface.
+        // ⚠ `bound` is the part to read first: 0 means the receivers are on their
+        // analytic sky fill and every GI cvar in the console is inert.
+        {
+            static float s_lastGI[5] = { -1.f, -1.f, -1.f, -1.f, -1.f };
+            const float now[5] = { ub.ddgi_params[0], ub.ddgi_params[1], ub.ddgi_params[2],
+                                   ub.ddgi_params[3], bound ? 1.f : 0.f };
+            bool moved = false;
+            for (u32 i = 0; i < 5; ++i) if (_abs(now[i] - s_lastGI[i]) > 0.001f) moved = true;
+            if (moved) {
+                for (u32 i = 0; i < 5; ++i) s_lastGI[i] = now[i];
+                Msg("[VK GI] what reaches the surfaces: field bound %s | weight %.2f | baked mult %.2f "
+                    "| gather %.2f | flat-fill displaced %.2f",
+                    bound ? "YES" : "NO", now[0], now[1], now[2], now[3]);
+                // The one combination that is a bug, not a setting: the field reaches
+                // the pixel AND the baked lightmap still multiplies it. Interior
+                // lightmaps are black, so this is "rooms have no GI" — and it looks
+                // exactly like a weak field. Name it, with the two ways out.
+                if (bound && now[0] > 0.f && now[1] > 0.f)
+                    Msg("! [VK GI] baked multiplier is LIVE on the probe answer (world cache off: r_wrc %.2f, "
+                        "skyvis %d, sky_field %d) — interiors will be multiplied to black. "
+                        "`r_gi 3` (measured occlusion) or `r_ddgi_light_bake 0` (no multiplier).",
+                        ps_r_wrc, ps_r_wrc_skyvis, ps_r_wrc_sky_field);
+            }
+        }
+    }
+}
+
+static void BindSurfaceLighting(LightUBO& ub, u32 slot, VkCommandBuffer cmd)
+{
     // [PARKED 2026-07-06 — r_sun_beam_ground default 0, so beam2.z stays 0 and the forward
     //  deposit is skipped; binding 27 is still written (cheap, one descriptor) but unused.
     //  Kept as scaffolding. See the PARKED note in vk_console_min.cpp.]
@@ -1073,14 +1622,13 @@ void Update(u32 slot, VkCommandBuffer cmd)
                                   ? (TerrainCache::HorizonLive() ? 2.f : 1.f) : 0.f;
         ub.tcache_params[2] = tof[0]; ub.tcache_params[3] = tof[1];
         // beam2 = { froxel nearZ, log2(far/near), deposit strength, in-scatter threshold }.
-        // Strength 0 unless r_vol is on AND the volume is ready (else the froxel data is
-        // stale/garbage). Same exp-Z terms the tonemap composite uses (single source).
+        // The forward sun-beam GROUND deposit is parked off (strength 0). Same exp-Z
+        // terms the tonemap composite uses (single source).
         const Vol::GridZParams gz = Vol::GetGridZ();
-        const bool volLive = (ps_r_vol != 0) && Vol::Ready();
         ub.beam2[0] = gz.nearZ;
         ub.beam2[1] = gz.logFarNear;
-        ub.beam2[2] = volLive ? ps_r_sun_beam_ground : 0.f;
-        ub.beam2[3] = ps_r_sun_beam_ground_thr;
+        ub.beam2[2] = 0.f;
+        ub.beam2[3] = 0.f;
     }
 
     // Sun-beam ground recovery (r_sun_beam): let surfaces re-open the thin sun gaps
@@ -1091,6 +1639,15 @@ void Update(u32 slot, VkCommandBuffer cmd)
     ub.beam_params[2] = ps_r_sun_beam_boost;  // extra-sun kick in the recovered gap
     ub.beam_params[3] = ps_r_sun_beam_bias;   // atlas self-bias (m)
 
+    // The records of the mirrors. SurfaceRays::Begin has made both buffers by now.
+    {
+        static u32 s_boundRays[kFramesInFlight] = {};
+        if (s_boundRays[slot] != SurfaceRays::Generation() && SurfaceRays::Tiles() && SurfaceRays::Records()) {
+            VK::DescriptorWriter(s_set[slot]).StorageBuffer(43, SurfaceRays::Tiles()).StorageBuffer(44, SurfaceRays::Records()).Flush();
+            s_boundRays[slot] = SurfaceRays::Generation();
+        }
+    }
+
     // GTAO (binding 8): swap the real AO view in when the pass has one, back to
     // the white fallback when it doesn't (prepass off / not rendered yet).
     // Strength 0 keeps the receivers' mix() on 1.0 either way.
@@ -1100,6 +1657,14 @@ void Update(u32 slot, VkCommandBuffer cmd)
         if (ao == VK_NULL_HANDLE || aoSamp == VK_NULL_HANDLE) {
             ao = s_fallbackWhite ? s_fallbackWhite->GetView() : VK_NULL_HANDLE;
             aoSamp = s_cubeSampler;
+        }
+        // A driver can reuse the handle of a destroyed image view.
+        // Rebind each buffered set on the first use of a new target generation.
+        static u32 lastAOGen[kFramesInFlight] = {};
+        if (lastAOGen[slot] != SSAOPass::Generation()) {
+            lastAOGen[slot] = SSAOPass::Generation();
+            s_boundAO[slot] = VK_NULL_HANDLE;
+            s_boundIL[slot] = VK_NULL_HANDLE;
         }
         if (ao != VK_NULL_HANDLE && ao != s_boundAO[slot]) {
             VK::DescriptorWriter(s_set[slot]).ImageSampler(8, ao, aoSamp).Flush();
@@ -1125,6 +1690,7 @@ void Update(u32 slot, VkCommandBuffer cmd)
     // has a result, back to the BLACK fallback otherwise (ssilBoost → 1.0 = no-op).
     {
         VkImageView il   = SSAOPass::GetILResultView();
+        if (il == VK_NULL_HANDLE) il = SSAOPass::GetMovingAOView();
         VkSampler   ilSp = SSAOPass::GetSampler();
         if (il == VK_NULL_HANDLE || ilSp == VK_NULL_HANDLE) {
             il = s_fallbackBlack ? s_fallbackBlack->GetView() : VK_NULL_HANDLE;
@@ -1133,6 +1699,18 @@ void Update(u32 slot, VkCommandBuffer cmd)
         if (il != VK_NULL_HANDLE && il != s_boundIL[slot]) {
             VK::DescriptorWriter(s_set[slot]).ImageSampler(21, il, ilSp).Flush();
             s_boundIL[slot] = il;
+        }
+    }
+
+    // Bindings 40/41: what is behind the glass. New images whenever the render
+    // size changes, so compare generations, not view handles.
+    {
+        GlassBackdrop::Prepare(cmd);
+        VkImageView scene = VK_NULL_HANDLE, depth = VK_NULL_HANDLE;
+        VkSampler   sceneSp = VK_NULL_HANDLE, depthSp = VK_NULL_HANDLE;
+        if (s_boundGlass[slot] != GlassBackdrop::Generation() && GlassBackdrop::Views(scene, depth, sceneSp, depthSp)) {
+            VK::DescriptorWriter(s_set[slot]).ImageSampler(40, scene, sceneSp).ImageSampler(41, depth, depthSp).Flush();
+            s_boundGlass[slot] = GlassBackdrop::Generation();
         }
     }
 
@@ -1198,22 +1776,32 @@ void Update(u32 slot, VkCommandBuffer cmd)
     // 1/screen must be the SCENE RENDER resolution, not the window: gl_FragCoord in
     // the scene passes runs over the render extent, and every screen-space consumer
     // (uVsmMask, uAO, uIL, cluster lookup) maps fragcoord*ao_params.xy → [0,1]. With
-    // DLSS render<display upscaling those differ — Device.dwWidth here displaced all
+    // DLSS render<display upscaling those differ — RV().dwWidth here displaced all
     // shadows/AO ("тени слетают со своих мест"). Fall back to the window before the
     // first CRender::Begin has published the frame extent.
-    const u32 sceneW = g_FrameCtx.extent.width  ? g_FrameCtx.extent.width  : Device.dwWidth;
-    const u32 sceneH = g_FrameCtx.extent.height ? g_FrameCtx.extent.height : Device.dwHeight;
+    const u32 sceneW = g_FrameCtx.extent.width  ? g_FrameCtx.extent.width  : RV().dwWidth;
+    const u32 sceneH = g_FrameCtx.extent.height ? g_FrameCtx.extent.height : RV().dwHeight;
     ub.ao_params[0] = sceneW ? 1.f / float(sceneW) : 0.f;
     ub.ao_params[1] = sceneH ? 1.f / float(sceneH) : 0.f;
     ub.ao_params[2] = SSAOPass::Strength() * ps_r_ssao_strength;
-    ub.ao_params[3] = (SSAOPass::Strength() > 0.f && ps_r_ssao_debug) ? 1.f : 0.f;
+    // ⚠One cvar, one job. This used to also require Strength() > 0, so `r_ssao 0`
+    // silently DROPPED you out of the debug view back into the shaded scene — and
+    // that reads in-game as "r_ssao toggles the debug", which is what it was
+    // reported as. Now r_ssao_debug owns the VIEW and r_ssao owns the PASS: with
+    // the pass off the overlay goes white, because ao_params[2] (strength) is 0
+    // too and gtaoVis() degenerates to pow(white, 0) = 1 = "nothing occludes".
+    // Honest reading, and the r_ssao 0/1 visual A/B belongs at r_ssao_debug 0.
+    ub.ao_params[3] = ps_r_ssao_debug ? 1.f : 0.f;
+}
 
+static void FillRainAndMaterialParams(LightUBO& ub)
+{
     // Rain wetness: the engine accumulates wetness_factor from rain_density
     // (Environment_misc.cpp) — surfaces stay wet a while after the rain stops.
     // The rain map VP comes from Pass_SunShadow earlier this frame.
     memcpy(ub.rain_vp, &ShadowMap::GetRainVP(), sizeof(ub.rain_vp));
     if (g_pGamePersistent && ps_r_rain_enable) {
-        const auto& env = g_pGamePersistent->Environment();
+        const auto& env = ES();
         const float density = env.CurrentEnv ? env.CurrentEnv->rain_density : 0.f;
         ub.rain_params[0] = density;
         // OWN wetness accumulator: the engine's env.wetness_factor is freely
@@ -1222,7 +1810,14 @@ void Update(u32 slot, VkCommandBuffer cmd)
         // The engine value still contributes via max() if a script drives it
         // ABOVE ours (e.g. level designer forces wet ground).
         static float s_wet = 0.f;
-        const float dt = clampr(Device.fTimeDelta, 0.f, 0.1f);
+        // A load starts the soak over (x_ray.cpp LoadBegin): it carried a past rain into a save in clear weather.
+        static u32 s_wet_gen = 0;
+        if (s_wet_gen != env.loadGeneration)
+        {
+            s_wet_gen = env.loadGeneration;
+            s_wet = 0.f;
+        }
+        const float dt = clampr(RV().fTimeDelta, 0.f, 0.1f);
         if (density > 0.001f) s_wet += density * dt / 45.f;
         else                  s_wet -= dt / 180.f;
         clamp(s_wet, 0.f, 1.f);
@@ -1238,14 +1833,16 @@ void Update(u32 slot, VkCommandBuffer cmd)
     }
     // Debug flag rides as a NEGATIVE darken (z) — shaders early-out on z<0 and
     // draw the wet mask grayscale; no extra UBO slot needed.
+    if (ps_r_wet_force >= 0.f)   // r_wet_force: the wetness the shaders get, for an A/B or a look (-1 = the accumulator above)
+        ub.rain_params[1] = clampr(ps_r_wet_force, 0.f, 1.f);
     ub.rain_params[2] = ps_r_wet_debug ? -1.f : ps_r_wet_darken;
     ub.rain_params[3] = ps_r_wet_refl;
 
     // Scene camera for the tonemap SSR puddles: depth→world reconstruction
     // (frustum-ray basis) + world→uv projection for the ray march.
-    memcpy(ub.scene_vp, &Device.mFullTransform, sizeof(ub.scene_vp));
+    memcpy(ub.scene_vp, &RV().mFullTransform, sizeof(ub.scene_vp));
     {
-        const ProjTerms pt = DeriveProjTerms(Device.mFullTransform);
+        const ProjTerms pt = DeriveProjTerms(RV().mFullTransform);
         ub.cam_dir[0] = pt.dir.x;   ub.cam_dir[1] = pt.dir.y;   ub.cam_dir[2] = pt.dir.z;   ub.cam_dir[3] = pt.p33;
         ub.cam_rightT[0] = pt.right.x * pt.tanX; ub.cam_rightT[1] = pt.right.y * pt.tanX;
         ub.cam_rightT[2] = pt.right.z * pt.tanX; ub.cam_rightT[3] = pt.p43;
@@ -1261,20 +1858,12 @@ void Update(u32 slot, VkCommandBuffer cmd)
         ub.cluster_params[1]  = gz.sliceBias;
         ub.cluster_params[2]  = gz.nearZ;
         // 0 = off, 1 = on, 2 = on + debug heatmap (receivers branch on >0.5 / >1.5).
-        ub.cluster_params[3]  = clusterOn ? (ps_r_clustered_debug ? 2.f : 1.f) : 0.f;
+        ub.cluster_params[3]  = clusterOn ? (ps_r_clustered_debug ? 2.f : LampRays::Active() ? 0.96875f : GatherPass::SampleLamps() ? 0.5f + GatherPass::LampDivisor()/32.f : 1.f) : 0.f;
         ub.cluster_params2[0] = float(Clustered::kGridX);
         ub.cluster_params2[1] = float(Clustered::kGridY);
         ub.cluster_params2[2] = float(Clustered::kGridZ);
         ub.cluster_params2[3] = float(Clustered::kMaxPerCluster);
     }
-
-    // Dynamic-light terrain/static occlusion (r_light_occ): the forward shaders
-    // march the ground-height map (rain_vp) between the fragment and each light.
-    // Biases are in the rain ortho's NDC-z (~rainVis uses 0.0015); tune if needed.
-    ub.light_occ[0] = ps_r_light_occ ? 1.f : 0.f;
-    ub.light_occ[1] = 0.001f;   // bury bias (NDC-z; ~0.35 m the light must be below the surface to count as buried)
-    ub.light_occ[2] = 0.006f;   // frag-below band (~2 m): a fragment deeper than this under the surface = fully lit (basement)
-    ub.light_occ[3] = 1.0f;     // strength (1 = full cut where occluded)
 
     // POM params (world lmap/vlit fragment parallax).
     ub.pom_params[0] = ps_r_pom ? ps_r_pom_height : 0.f;
@@ -1316,9 +1905,33 @@ void Update(u32 slot, VkCommandBuffer cmd)
     ub.puddle_geo[0] = ps_r_rain_enable ? clampr(ps_r_puddle_geo, 0.f, 1.f) : 0.f;
     ub.puddle_geo[1] = ps_r_wet_dist;   // how far wet shading survives (m) — SSFX fades at 250..200
     ub.puddle_geo[2] = ps_r_terrain_detail_dist;   // how far the terrain detail normal/AO/gloss survive (m)
+    {
+        // w: 0 = sun shadow maps are in use (nothing changes). Otherwise 1 + the camera's sun visibility: sunShadow() has no
+        // map to read and says "lit" everywhere, so the characters' shaders need something that knows about roofs and walls.
+        // R1's ROS did this per object with a ray; here one ray from the camera toward the sun, every 6th frame, smoothed.
+        // RENDER_THREAD_PLAN step 12: the ray itself (ObjectSpace.RayTest) is ExtractSunProbe's job, extract side;
+        // here only the smoothing runs on the stored target.
+        static float s_vis = 1.f;
+        float w = 0.f;
+        // r_sun_vis_probe 0 (stock) keeps the old look with r_sun_shadows 0: characters fully sunlit, w = 0. The Switch
+        // preset turns it on.
+        if (ps_r_sun_vis_probe && ps_r_sun_shadows == 0 && !VK::VSM::MaskReady() && g_pGameLevel) {
+            s_vis += (s_sunProbeTarget.load(std::memory_order_relaxed) - s_vis) * 0.15f;
+            w = 1.f + s_vis;
+        }
+        // nfs46 (r_sun_mask): -1 = maps AND the half-res sun mask (resolved later this frame, before any receiver) -- the R1
+        // terrain/statics read the mask; every "< 0.5 = maps in use" test elsewhere still holds.
+        if (w == 0.f && VK::SunMask::Active() && VK::SunMask::Ensure(g_FrameCtx.extent)) w = -1.f;
+        ub.puddle_geo[3] = w;
+    }
     ub.bump_params[0] = ps_r_bump;         // static material normal-map strength
     ub.bump_params[1] = (float)ps_r_bump_debug;
+    ub.bump_params[3] = ps_r_glass_refr;   // glass refraction strength (glass.glsl)
     ub.bump_params[2] = ps_r_gloss_scale;  // material gloss -> IBL roughness
+}
+
+static void FillShoreAndDeformationParams(LightUBO& ub)
+{
     // Shore wetness tile. Gated on Ready(): before the first dispatch the binding
     // still holds the white fallback, and a strength of 0 is what keeps that from
     // reading as a flooded world.
@@ -1351,26 +1964,29 @@ void Update(u32 slot, VkCommandBuffer cmd)
         // second clock out of the same number and no third channel is needed.
         ub.shorefoam[0] = on ? _max(ps_r_wtr_foam_land, 0.f) : 0.f;
         ub.shorefoam[1] = _max(ps_r_wtr_wet_dry, 0.5f) / _max(ps_r_wtr_foam_life, 0.15f);
-        ub.shorefoam[2] = Device.fTimeGlobal;
-        ub.shorefoam[3] = 0.f;
+        ub.shorefoam[2] = RV().fTimeGlobal;
+        // Whole part: reflection tier. Rotate quad samples only when a temporal
+        // resolve follows the water pass. Tonemap always uses a static pattern.
+        const bool temporal = RV().jitterX != 0.f || RV().jitterY != 0.f;
+        ub.shorefoam[3] = float(ps_r_rt_reflection_quality)
+            + (temporal ? float(RV().frameIndex & 3u) * 0.25f : 0.f);
         static float s_swLog = 0.f;
-        if (Device.fTimeGlobal - s_swLog > 3.f) {
-            s_swLog = Device.fTimeGlobal;
+        if (RV().fTimeGlobal - s_swLog > 3.f) {
+            s_swLog = RV().fTimeGlobal;
             Msg("[VK Wet] shorewet: on=%d (wtr=%d sim=%d knob=%.2f ready=%d) tile origin(%.0f,%.0f) 1/size=%.4f str=%.2f",
                 (int)on, ps_r_wtr, ps_r_wtr_sim, ps_r_wtr_wet, (int)VK::WaterRipple::Ready(),
                 ub.shorewet[0], ub.shorewet[1], ub.shorewet[2], ub.shorewet[3]);
             // The LEVEL map, separately — it is the half that is supposed to make
             // wetness independent of where the player is, and it has never been
             // reported. `cam uv` says outright whether the player is inside it.
-            const float u = (ub.waterlvl[2] > 0.f) ? (Device.vCameraPosition.x - ub.waterlvl[0]) * ub.waterlvl[2] : -1.f;
-            const float v = (ub.waterlvl[2] > 0.f) ? (Device.vCameraPosition.z - ub.waterlvl[1]) * ub.waterlvl[2] : -1.f;
+            const float u = (ub.waterlvl[2] > 0.f) ? (RV().vCameraPosition.x - ub.waterlvl[0]) * ub.waterlvl[2] : -1.f;
+            const float v = (ub.waterlvl[2] > 0.f) ? (RV().vCameraPosition.z - ub.waterlvl[1]) * ub.waterlvl[2] : -1.f;
             Msg("[VK Wet] levelmap: on=%d ready=%d origin(%.0f,%.0f) 1/size=%.5f | cam uv=(%.3f, %.3f) %s",
                 (int)lvlOn, (int)VK::Water_LevelMapReady(), ub.waterlvl[0], ub.waterlvl[1], ub.waterlvl[2],
                 u, v, (u >= 0.f && u <= 1.f && v >= 0.f && v <= 1.f) ? "INSIDE" : "OUTSIDE <-- map does not cover the player");
         }
     }
-    // Surface Field ("smart heightmap"): metre-scale derive read in-shader (Phase
-    // 2.0). Consumers (snow/fog/water) come later; for now drives r_sf_debug.
+    // Surface Field: debug view, derivative step and accumulated snow.
     ub.sf_params[0] = ps_r_sf ? 1.f : 0.f;              // enable (reserved for consumers)
     ub.sf_params[1] = (float)ps_r_sf_debug;             // debug view 0..5
     ub.sf_params[2] = ps_r_sf_eps;                      // finite-difference epsilon (m)
@@ -1379,7 +1995,7 @@ void Update(u32 slot, VkCommandBuffer cmd)
     {
         static float s_snowAccum = 0.f;
         const float target = (ps_r_snow < 0.f) ? 0.f : (ps_r_snow > 1.f ? 1.f : ps_r_snow);
-        const float dt     = (Device.fTimeDelta < 0.1f) ? Device.fTimeDelta : 0.1f;   // clamp hitches
+        const float dt     = (RV().fTimeDelta < 0.1f) ? RV().fTimeDelta : 0.1f;   // clamp hitches
         const float step   = ps_r_snow_rate * dt;
         const float d      = target - s_snowAccum;
         if      (d >  step) s_snowAccum += step;
@@ -1405,7 +2021,7 @@ void Update(u32 slot, VkCommandBuffer cmd)
         // print made now is gone in ~lifetime seconds (smooth fade, no pop).
         if (ps_r_snow_deform) {
             const float life = (ps_r_snow_deform_time > 0.1f) ? ps_r_snow_deform_time : 0.1f;
-            const float dt   = (Device.fTimeDelta < 0.1f) ? Device.fTimeDelta : 0.1f;
+            const float dt   = (RV().fTimeDelta < 0.1f) ? RV().fTimeDelta : 0.1f;
             const float dec  = dt / life;
             for (int i = 0; i < s_cnt; ++i)
                 if (s_st[i].s > 0.f) s_st[i].s = (s_st[i].s > dec) ? (s_st[i].s - dec) : 0.f;
@@ -1416,8 +2032,8 @@ void Update(u32 slot, VkCommandBuffer cmd)
             // Player: first-person has no body skeleton in the render list, so estimate
             // two feet from the camera XZ + facing (Y is irrelevant - the carve is XZ).
             {
-                const Fvector& camp = Device.vCameraPosition;
-                Fvector fwd = Device.vCameraDirection; fwd.y = 0.f;
+                const Fvector& camp = RV().vCameraPosition;
+                Fvector fwd = RV().vCameraDirection; fwd.y = 0.f;
                 if (fwd.square_magnitude() > 1e-4f) fwd.normalize(); else fwd.set(0.f, 0.f, 1.f);
                 const Fvector perp = { -fwd.z, 0.f, fwd.x };   // right vector (XZ plane)
                 feet.push_back({ camp.x - perp.x * 0.13f, camp.y, camp.z - perp.z * 0.13f });
@@ -1466,6 +2082,10 @@ void Update(u32 slot, VkCommandBuffer cmd)
         ub.deform_tex[2] = ps_r_snow_deform_depth;               // max dent depth (m)
         ub.deform_tex[3] = (2.f * Deform::Half()) / dsize;       // world metres per texel
     }
+}
+
+static void UpdateLightingVariants(LightUBO& ub, u32 flashTileMask, const Lights::FrameLights& FL)
+{
     // Grass shadow strength on surfaces (spotShadowF blends clean vs beam map).
     // Zero when grass casters are off — the beam map then equals the clean map
     // anyway, but skipping the 9 extra taps is free.
@@ -1491,7 +2111,9 @@ void Update(u32 slot, VkCommandBuffer cmd)
         // «чёрные пятна на листве» saga). 0 = off for A/B.
         ub.spot_flash[2] = texBias * _min(_max(ps_r_dlss_bias, 0.f), 1.f);
     }
-    ub.spot_flash[3] = 0.f;
+    // The corner of each tile the spot maps were rendered into (r_spot_scale, latched by
+    // the shadow pass), negative = the receivers' one-gather PCF (r_spot_pcf 0).
+    ub.spot_flash[3] = ShadowMap::SpotTileScale() * (ps_r_spot_pcf ? 1.f : -1.f);
     // Terrain DEPTH OFFSET (r_pom_zoff, SSFX port): sink terrain depth into the POM
     // cracks (prepass + color) so GTAO / VSM resolve shade INTO the relief. Only
     // meaningful with terrain POM data; the pipeline variant gates on the same pair.
@@ -1503,7 +2125,8 @@ void Update(u32 slot, VkCommandBuffer cmd)
     // .z = r_shade_debug: lighting-component isolation views in the world shaders
     // (1 albedo, 2 baked lmap/vertex, 3 hemi-occ, 4 GTAO, 5 ambient sky gate,
     //  6 sky hemisphere, 7 total lighting, 8 flat ambient, 9 sun, 10 wetness).
-    ub.zoff_params[2] = float(ps_r_shade_debug);
+    ub.zoff_params[2] = float(ps_r_gi_debug ? 100 + ps_r_gi_debug : ps_r_shade_debug);
+    // .w = 0: world_frag_body.glsl WORLD_FLAT selector, off.
     ub.zoff_params[3] = 0.f;
     // Per-level SSFX terrain channel offsets (terrain_details.ltx; also consumed
     // by the terrain composite cache bake, which pulls TerrainChOff() directly).
@@ -1555,11 +2178,87 @@ void Update(u32 slot, VkCommandBuffer cmd)
         // EARLY_ZTEST shader twin on the no-z-write statics pipelines — see
         // EarlyTwin in vk_pipeline_cache.cpp — so feedback runs EVERY frame.
         if (ps_r_txstream) sm |= VK::PipelineCache::WS_FEEDBACK;
+        // DDGI in the ambient: reads the SAME lane the shader gates on, so the mask
+        // cannot disagree with the branch. Note this makes the bit follow the volume
+        // becoming LIVE, not just the cvar — which is right: a variant compiled with
+        // the lookup in it while the atlases are still placeholders would pay 16
+        // texture taps to multiply by a zero strength.
+        if (ub.ddgi_params[0] > 0.f) sm |= VK::PipelineCache::WS_DDGI;
+        // Lamp shadow lookups: the same fields shadeDynLight reads -- a pooled spot
+        // tile, a pooled point cube, or the cookie. A frame without them (no torch,
+        // no shadowed fixture near) gets the variant without the lookups.
+        bool lampSh = ub.shadow_params[2] > 0.5f;
+        for (u32 i = 0; i < kMaxGpuLights && !lampSh; ++i)
+            lampSh = ub.spot_assign[i >> 2][i & 3] > 0.5f || ub.point_assign[i >> 2][i & 3] > 0.5f;
+        // 10-09 r_flash_mask (Switch): when the flashlight is the only lamp with a map or cookie and the half-res sun
+        // mask is live, the mask pass resolves its shadow x cookie (nx_sunmask.frag, A) and the R1 statics/terrain read
+        // it there on the light variant. NPCs are not in the prepass the mask is built from: skinned keeps the lookups.
+        bool torchInMask = false;
+        if (lampSh && ps_r_flash_mask && ub.puddle_geo[3] < -0.5f) {
+            const int s = int(ub.shadow_params[0]);
+            torchInMask = s >= 0 && s < int(kMaxGpuLights) && u32(s) < FL.count && FL.flashFlag[s] != 0;
+            for (u32 i = 0; i < kMaxGpuLights && torchInMask; ++i)
+                if (ub.point_assign[i >> 2][i & 3] > 0.5f || (int(i) != s && ub.spot_assign[i >> 2][i & 3] > 0.5f))
+                    torchInMask = false;
+        }
+        ub.lamp_terrain[1] = torchInMask ? 1.f : 0.f;
+        s_skinnedLampSh = lampSh;
+        if (lampSh && !torchInMask) sm |= VK::PipelineCache::WS_LAMPSH;
         VK::PipelineCache::SetFrameSpecMask(sm);
     }
 
-    memcpy(s_mapped + size_t(slot) * kSlotStride, &ub, sizeof(LightUBO));
+    // ---- The SAME idea for the CROWN ubershader (tree.frag / tree_variants.glsl).
+    // Built here, from THIS frame's UBO, for the one reason the world block above
+    // gives: the mask must read the very fields the shader's branches test, or the
+    // two drift and a term gets compiled out from under a live feature.
+    //
+    // Why the crown gets its own mask instead of reusing WS_*: the overlap is real
+    // (snow/wet/ibl/debug/ddgi mean the same thing on both) but the crown has three
+    // gates the world does not — dynamic lights, SSIL and the sun being up — and
+    // the world has POM/feedback, which foliage has no notion of. One mask serving
+    // both would have to be the union, and a bit that is set for a reason the crown
+    // does not care about is a term compiled in for nothing.
+    {
+        u32 tm = 0;
+        if (ub.sf_params[3] > 0.f)                                   tm |= (1u << 0);   // T_SNOW
+        // ⚠ T_SUN IS SET UNCONDITIONALLY HERE AND REFINED BY THE TREE PASS. The crown
+        // does NOT take its sun from this UBO — trees and grass carry their own sun
+        // colour in a push constant (see CTreeManager::Pass_Color), and the two are
+        // not the same number: with r_sky_sun_from_atmo on, ub.sun_color is replaced
+        // by the atmospheric transmittance while the push keeps the raw env colour.
+        // Gating on the wrong one would clear the bit at dusk and leave the canopy
+        // lit by an UNSHADOWED sun — the exact failure this whole file argues about,
+        // read from the field the shader does not test.
+        tm |= (1u << 1);                                                                // T_SUN (refined by the tree pass)
+        // T_WET — the two live sources plus the debug view, which passes shorewet.w
+        // NEGATIVE. The world block above walked into exactly that trap from the wet
+        // side; _abs here for the same reason, and rain_params[2] < 0 so r_wet_debug
+        // cannot show an empty map because the lookup feeding it was removed.
+        if (ub.rain_params[1] > 0.f || _abs(ub.shorewet[3]) > 0.f || ub.rain_params[2] < 0.f)
+                                                                     tm |= (1u << 2);   // T_WET
+        // T_SSIL — ssilBoost() is a mathematical no-op when the black fallback is
+        // bound, so with no IL view this term is arithmetic on a constant 1.
+        if (ps_r_ssil_enable != 0 && SSAOPass::GetILResultView() != VK_NULL_HANDLE)
+                                                                     tm |= (1u << 3);   // T_SSIL
+        tm |= (1u << 4);                                                                // T_SKY  (always: ~0)
+        if (ub.ddgi_params[0] > 0.f)                                 tm |= (1u << 5);   // T_GI
+        if (ub.ao_params[2] > 0.f)                                   tm |= (1u << 6);   // T_AO
+        if (ub.ibl_params[0] > 0.004f)                               tm |= (1u << 7);   // T_SHEEN (matches the shader gate)
+        // T_DYN — the point/spot walk and its 1-tap shadows. With no lights in the
+        // pool the loop runs zero iterations and still costs the pass its registers.
+        if (ub.counts[0] > 0.5f)                                     tm |= (1u << 8);   // T_DYN
+        tm |= (1u << 9);                                                                // T_FOG  (one mad)
+        if (ub.spot_params[1] > 0.5f)                                tm |= (1u << 10);  // T_PTDBG (r_point_debug)
+        // T_DEBUG — every OTHER debug early-out in tree.frag. ⚠ A new view added to
+        // that shader is DEAD CODE until its field appears in this line.
+        if (ub.ao_params[3] > 0.5f || ub.rain_params[2] < 0.f
+            || ub.sf_params[1] > 4.5f || ub.ibl_params[3] > 0.5f)    tm |= (1u << 11);  // T_DEBUG
+        s_treeSpecMask = tm;
+    }
+}
 
+static void PublishLighting(LightUBO& ub, u32 slot, VkCommandBuffer cmd)
+{
     // VSM receiver bindings. Binding 14 = the SCREEN-SPACE sun-shadow mask (resolved
     // each frame in Pass_World) — SURFACE receivers (in the prepass) sample it by
     // screen UV. Bindings 15/16 (static page table / clipmap UBO) + 23/24/25 (static
@@ -1569,11 +2268,17 @@ void Update(u32 slot, VkCommandBuffer cmd)
     // in GENERAL layout; placeholders = white (lit) until resolved/rendered (also
     // gated off by shadow_params.w).
     {
-        const bool maskOk = VK::VSM::MaskReady();
+        // BeginFrame advances the mask ring even when ResolveMask is skipped.
+        // A frozen atlas does not make a screen-space image valid for this
+        // camera. Bind the existing neutral texture during those frames.
+        const bool maskOk = VK::VSM::MaskReady() && !VK::VSM::NightFrozen() && !VK::VSM::LoadScreenFrozen();
         VkDescriptorImageInfo  atI{
             maskOk ? VK::VSM::GetMaskSampler() : s_cubeSampler,
             maskOk ? VK::VSM::GetMaskView()    : s_fallbackWhite->GetView(),
             maskOk ? VK_IMAGE_LAYOUT_GENERAL   : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+        // nfs46 (r_sun_mask): with VSM off, binding 14 carries the half-res sun mask (SHADER_READ after its resolve).
+        if (!maskOk && VK::SunMask::Active() && VK::SunMask::View() != VK_NULL_HANDLE)
+            atI = { VK::SunMask::Sampler(), VK::SunMask::View(), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
         const VkBuffer ptBuf = VK::VSM::GetPageTableHandle();
         const VkBuffer ubBuf = VK::VSM::GetUBOHandle();
         VkDescriptorBufferInfo ptI{ ptBuf ? ptBuf : s_dummyBuf.GetHandle(), 0, VK_WHOLE_SIZE };
@@ -1592,6 +2297,8 @@ void Update(u32 slot, VkCommandBuffer cmd)
             atlasOk ? VK::VSM::GetSampler()       : s_cubeSampler,
             atlasOk ? VK::VSM::GetDynAtlasView()  : s_fallbackWhite->GetView(),
             VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+        const VkBuffer sun = VK::VSM::GetSunField();
+        const VkDescriptorBufferInfo sunI{ sun ? sun : s_dummyBuf.GetHandle(), 0, VK_WHOLE_SIZE };
         const VkBuffer pdBuf = VK::VSM::GetDynPageTableHandle();
         VkDescriptorBufferInfo pdI{ pdBuf ? pdBuf : s_dummyBuf.GetHandle(), 0, VK_WHOLE_SIZE };
         VK::DescriptorWriter(s_set[slot])
@@ -1601,6 +2308,7 @@ void Update(u32 slot, VkCommandBuffer cmd)
             .Image (23, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, asI)
             .Image (24, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, adI)
             .Buffer(25, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,         pdI)
+            .Buffer(45, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,         sunI)
             .Flush();
     }
 
@@ -1618,7 +2326,108 @@ void Update(u32 slot, VkCommandBuffer cmd)
         s_boundCluster[slot] = true;
     }
 
+    s_wetGround = ub.rain_params[2] >= 0.f && (ub.rain_params[1] > 0.01f || ub.pom_params6[0] > 0.5f);
     s_current = s_set[slot];
+
+    // WINDOW LAMP FACTORS for this slot (binding 39). Needs this frame's lights (the
+    // UBO above, visible at submit) and the rain map, whose last write was made
+    // visible to FRAGMENT only (vk_pass_shadow, SHADER_READ_ONLY transition): chain
+    // that to COMPUTE first. Then COMPUTE -> FRAGMENT for the surface passes.
+    if (cmd != VK_NULL_HANDLE && s_winPipe != VK_NULL_HANDLE) {
+        const int zWin = (ps_r_profiler >= 2) ? VK::Prof::ZoneBegin(cmd, "Env/WinLamp") : -1;
+        VkMemoryBarrier mb{};
+        mb.sType         = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+        mb.srcAccessMask = 0;
+        mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_UNIFORM_READ_BIT;
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                             0, 1, &mb, 0, nullptr, 0, nullptr);
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, s_winPipe);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, s_winLayout, 0, 1, &s_set[slot], 0, nullptr);
+        vkCmdDispatch(cmd, 16, 1, 1);   // one workgroup per collected light (L.lights[16])
+        mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+        mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                             0, 1, &mb, 0, nullptr, 0, nullptr);
+        if (zWin >= 0) VK::Prof::ZoneEnd(cmd, zWin);
+    }
+}
+
+void Update(u32 slot, VkCommandBuffer cmd)
+{
+    if (s_failed || !s_mapped) return;
+    if (slot >= kFramesInFlight) slot = 0;
+
+    // Neutral fallback when env isn't up yet (e.g. main menu before a level).
+    LightUBO ub{};
+    ReadWeatherLighting(ub);
+    // LINEARISE BEFORE THE KNOBS (r_linear_color; no-op in the gamma pipeline).
+    // Placed here so it covers BOTH the real env values above and the neutral
+    // fallbacks — one conversion point instead of two that can drift apart.
+    //
+    // The beam scale and r_ambient_floor act on linear values, so they follow the decode.
+    //
+    // .w riders survive untouched by construction: hemi_color[3] is the "R2
+    // correction" factor and ambient[3] the sky gate, neither of which is colour.
+    Fvector3 sunDir, weatherSun;
+    sunDir.set(-ub.sun_dir[0], -ub.sun_dir[1], -ub.sun_dir[2]);
+    weatherSun.set(ub.sun_color[0], ub.sun_color[1], ub.sun_color[2]);
+    const Fvector3 resolvedSun = AuthoredSun(sunDir, weatherSun);
+    ub.sun_color[0] = resolvedSun.x;
+    ub.sun_color[1] = resolvedSun.y;
+    ub.sun_color[2] = resolvedSun.z;
+    ub.sun_color[3] = ColorSpace::Active() && ps_r_gi_balance == 2 ? 2.f : (ps_r_gi_balance ? 1.f : 0.f);
+    ColorSpace::LinearizeRGB(ub.hemi_color);
+    ColorSpace::LinearizeRGB(ub.ambient);
+    ColorSpace::LinearizeRGB(ub.fog_color);
+
+    // 10-10 FOG INTO THE SKY (r_fog_sky, Switch preset; nx_fog.glsl): the fog fades a far point to the sky behind it --
+    // the weather cube along the view ray x the sky draw's tint (vk_pass_sky: sky_color, decoded, x 1.7), with the same
+    // horizon band -- not to one flat fog_color. With r_fog_dist 1 the fog closes at the far plane, and the plane clip
+    // sweeps the edge of the world as the camera turns (it reaches further at the screen edges): a fogged tree on a hill
+    // was a grey (120,129,136) silhouette popping in against its sky (174,178,188). Now it is that sky.
+    ub.fog_sky[0] = ub.fog_sky[1] = ub.fog_sky[2] = ub.fog_sky[3] = 0.f;
+    if (ps_r_fog_sky && ps_r_fog_dist > 0.f && g_pGamePersistent && ES().CurrentEnv) {
+        const Fvector3& sc = ES().CurrentEnv->sky_color;
+        ub.fog_sky[0] = sc.x; ub.fog_sky[1] = sc.y; ub.fog_sky[2] = sc.z;
+        ColorSpace::LinearizeRGB(ub.fog_sky);
+        ub.fog_sky[0] *= 1.7f; ub.fog_sky[1] *= 1.7f; ub.fog_sky[2] *= 1.7f;
+        ub.fog_sky[3] = _max(ps_r_sky_fog_horizon, 1e-3f);
+    }
+
+    // Ambient floor is authored on the display, like the weather colours.
+    const float ambFloor = ColorSpace::Active() ? ColorSpace::SrgbToLinear(ps_r_ambient_floor)
+                                                : ps_r_ambient_floor;
+    for (int c = 0; c < 3; ++c) {
+        ub.ambient[c]   += ambFloor;
+    }
+    // Sky-visibility gate for the flat ambient (env_common skyAmbientGate): the
+    // sky-coloured fill leaks indoors, so houses/basements read as sky-lit. .w = how
+    // much covered surfaces (rainVis) lose it. 0 would be the old ungated look. Surfaces only.
+    ub.ambient[3] = 0.7f;
+
+    // Sun light view·proj for the shadow lookup (Pass_SunShadow ran earlier this
+    // frame and stored it). Fmatrix is 16 floats row-major → straight copy.
+    memcpy(ub.sun_vp, &ShadowMap::GetLightVP(), sizeof(ub.sun_vp));
+
+    // Dynamic point/spot lights (STEP 3): nearest active ones around the camera.
+    // Same per-frame result Pass_SunShadow used to render the dynamic shadow maps,
+    // so the shadowed indices match the array the shaders iterate.
+    const auto& FL = Lights::CollectFrame(RV().vCameraPosition);
+    const u32 flashTileMask = FillLocalLights(ub, slot, FL);
+
+    UpdateSkyLighting(ub, slot, cmd, sunDir, weatherSun, resolvedSun);
+
+    BindIndirectLighting(ub, slot);
+
+    BindSurfaceLighting(ub, slot, cmd);
+
+    FillRainAndMaterialParams(ub);
+    FillShoreAndDeformationParams(ub);
+    UpdateLightingVariants(ub, flashTileMask, FL);
+
+    memcpy(s_mapped + size_t(slot) * kSlotStride, &ub, sizeof(LightUBO));
+
+    PublishLighting(ub, slot, cmd);
 }
 
 void Destroy()
@@ -1632,14 +2441,22 @@ void Destroy()
         if (kv.second) { kv.second->Destroy(); xr_delete(kv.second); }
     }
     s_cookieCache.clear();
+    for (auto& b : s_beams) b = BeamSlot{};
     if (s_cubeSampler) { vkDestroySampler(VulkanHW.m_Device, s_cubeSampler, nullptr); s_cubeSampler = VK_NULL_HANDLE; }
+    for (u32 i = 0; i < kFramesInFlight; ++i) VK::DynSets::Unregister(s_set[i]);   // before the pool frees them
     if (s_pool)      { vkDestroyDescriptorPool(VulkanHW.m_Device, s_pool, nullptr); s_pool = VK_NULL_HANDLE; }
     if (s_setLayout) { vkDestroyDescriptorSetLayout(VulkanHW.m_Device, s_setLayout, nullptr); s_setLayout = VK_NULL_HANDLE; }
+    if (s_blockLayout) { vkDestroyDescriptorSetLayout(VulkanHW.m_Device, s_blockLayout, nullptr); s_blockLayout = VK_NULL_HANDLE; }
+    for (u32 i = 0; i < kFramesInFlight; ++i) s_blockSet[i] = VK_NULL_HANDLE;   // freed with the pool
+    if (s_winPipe)   { vkDestroyPipeline(VulkanHW.m_Device, s_winPipe, nullptr); s_winPipe = VK_NULL_HANDLE; }
+    if (s_winLayout) { vkDestroyPipelineLayout(VulkanHW.m_Device, s_winLayout, nullptr); s_winLayout = VK_NULL_HANDLE; }
+    s_winBuf.Destroy();
     s_ubo.Destroy();
     s_dummyBuf.Destroy();
     s_mapped = nullptr;
     s_current = VK_NULL_HANDLE;
-    for (u32 i = 0; i < kFramesInFlight; ++i) { s_set[i] = VK_NULL_HANDLE; s_boundCube0[i] = VK_NULL_HANDLE; s_boundCube1[i] = VK_NULL_HANDLE; s_boundAO[i] = VK_NULL_HANDLE; s_boundIL[i] = VK_NULL_HANDLE; s_boundCookie[i] = VK_NULL_HANDLE; s_boundWater[i] = VK_NULL_HANDLE; s_boundFlow[i] = VK_NULL_HANDLE; s_boundGround[i] = VK_NULL_HANDLE; s_boundShoreWet[i] = VK_NULL_HANDLE; s_boundWaterLvl[i] = VK_NULL_HANDLE; s_boundDeform[i] = VK_NULL_HANDLE; s_boundCluster[i] = false; s_boundIBL[i] = VK_NULL_HANDLE; s_boundSH[i] = VK_NULL_HANDLE; }
+    s_wetGround = false;
+    for (u32 i = 0; i < kFramesInFlight; ++i) { s_set[i] = VK_NULL_HANDLE; s_boundCube0[i] = VK_NULL_HANDLE; s_boundCube1[i] = VK_NULL_HANDLE; s_boundAO[i] = VK_NULL_HANDLE; s_boundIL[i] = VK_NULL_HANDLE; s_boundCookie[i] = VK_NULL_HANDLE; for (auto& v : s_boundBeams[i]) v = VK_NULL_HANDLE; s_boundWater[i] = VK_NULL_HANDLE; s_boundFlow[i] = VK_NULL_HANDLE; s_boundGround[i] = VK_NULL_HANDLE; s_boundShoreWet[i] = VK_NULL_HANDLE; s_boundWaterLvl[i] = VK_NULL_HANDLE; s_boundDeform[i] = VK_NULL_HANDLE; s_boundCluster[i] = false; s_boundIBL[i] = VK_NULL_HANDLE; s_boundSH[i] = VK_NULL_HANDLE; s_boundDDGI[i] = BoundDDGI{}; }
     s_inited = false; s_failed = false;
 }
 

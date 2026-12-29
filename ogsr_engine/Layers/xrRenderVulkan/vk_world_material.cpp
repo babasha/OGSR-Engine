@@ -6,8 +6,14 @@
 // form must keep this notice and credit the author in-game (credits or splash).
 
 #include "stdafx.h"
+#include "vk_render_view.h"
 #include "vk_world_material.h"
+#include "vk_name_traits.h"
 #include "vk_texture.h"
+#include "vk_glass_frame.h"      // the frame of a window painted as one opaque picture
+#include "vk_buffer.h"
+#include <sstream>
+#include <map>
 #include "vk_texture_stream.h"   // TextureStreamer rebind hook (dynamic streaming)
 #include "vk_descriptors.h"      // VK::DescriptorWriter
 #include "vk_clk.h"              // rdtsc counters - 388k calls per load, CTimer truncates
@@ -18,6 +24,14 @@
 // r_bump — material normal/gloss strength. 0 also SKIPS loading `<bump>.dds` here, so
 // the cvar gates VRAM cost and not just shading (see the load site below).
 extern float ps_r_bump;
+
+// The "<bump>#" height texture (alpha = height) feeds only tessellation and POM. With all three off (the Switch preset) nothing
+// samples it, yet every material load still read it and repacked BC3->BC4 on the CPU: ~40 ms per texture on the A57, which
+// made a weapon's model_Create 800-1600 ms (Switch v78 log) -> 200-500 ms frame_move stalls.
+// Read at material-load time: flipping r_tess/r_pom live needs a level reload to bring the heights back.
+extern float ps_r_tess;
+extern int   ps_r_pom, ps_r_pom_terrain;
+static inline bool HeightTexNeeded() { return ps_r_tess > 0.0f || ps_r_pom != 0 || ps_r_pom_terrain != 0; }
 
 // r_thm_cache -- see vk_console_min.cpp. Global scope: a namespace-scope extern
 // mangles differently and silently fails to bind.
@@ -67,13 +81,23 @@ void SetTextureRoot(const char* dir)
 const char* TextureRoot() { return s_texRoot[0] ? s_texRoot : nullptr; }
 } // namespace VKEditor
 
+extern int ps_r_surface_reflect;   // bare metal and glaze (vk_console_min.cpp)
+u32 VK::WorldMaterial::ShaderMaterial() const
+{
+    return hdMaterial ? hdMaterial : ps_r_surface_reflect ? u32(surfaceKind) << 8 : 0u;
+}
+
 namespace VK { namespace WorldMaterialCache {
+#include "vk_hd_material.inl"
 
 namespace {
     VkDescriptorSetLayout                              s_SetLayout    = VK_NULL_HANDLE;
     VkDescriptorPool                                   s_Pool         = VK_NULL_HANDLE;
     VkSampler                                          s_Sampler      = VK_NULL_HANDLE;
     std::unordered_map<std::string, WorldMaterial*>    s_Cache;
+    struct HDMaps { CVulkanTexture *orm, *height; };
+    std::unordered_map<const WorldMaterial*, HDMaps> hdMaps;
+    std::unordered_multimap<CVulkanTexture*, WorldMaterial*> s_StreamUsers;
 
     // Per-level namespace for lightmap-related cache keys (see SetLevelTag in
     // the header): lmap names repeat across levels but resolve to DIFFERENT
@@ -106,6 +130,7 @@ namespace {
     // base or bumpn matches the swapped texture (that is how `<bump>` maps, shared
     // by name since day one, have always worked).
     std::unordered_map<std::string, CVulkanTexture*>   s_DiffuseTexCache;
+    std::unordered_map<std::string, CVulkanTexture*>   s_GlassFrameTexCache;   // vk_glass_frame.h; null = has its own alpha
 
     // Detail-texture cache (shared by reference across materials).
     std::unordered_map<std::string, CVulkanTexture*>   s_DetailTexCache;
@@ -212,6 +237,7 @@ namespace {
         const VkImageView views[5] = { baseView, detailView, lmapView, bumpxView, bumpnView };
         VK::DescriptorWriter w(set);
         for (u32 i = 0; i < 5; ++i) w.ImageSampler(i, views[i], s_Sampler);
+        w.StorageBuffer(5, HDTable());
         w.Flush();
     }
 
@@ -604,10 +630,10 @@ namespace {
 
     // Write the 15-binding terrain set: base, mask, dt_r..dt_a, lmap, dn_r..dn_a,
     // dh_r..dh_a (the 4 <detail>_height maps for SSFX-style terrain POM).
-    void WriteTerrainSet(VkDescriptorSet set, const VkImageView v[15])
+    void WriteTerrainSet(VkDescriptorSet set, const VkImageView v[17])
     {
         VK::DescriptorWriter w(set);
-        for (u32 i = 0; i < 15; ++i) w.ImageSampler(i, v[i], s_Sampler);
+        for (u32 i = 0; i < 17; ++i) w.ImageSampler(i, v[i], s_Sampler);
         w.Flush();
     }
 
@@ -634,8 +660,39 @@ namespace {
 }
 
 VkDescriptorSetLayout GetSetLayout()        { return s_SetLayout;        }
+// r_world_bindless: the five views WriteSet puts in this material's set (base, detail, lmap, bump, bump normal), with the
+// same fallbacks -- the bindless slots must sample exactly what the per-material set does.
+void SetViews(const WorldMaterial* m, VkImageView out[5])
+{
+    const WorldMaterial* d = s_Default;
+    out[0] = m->view        ? m->view        : (d ? d->view : VK_NULL_HANDLE);
+    out[1] = m->view_detail ? m->view_detail : (d ? d->view_detail : VK_NULL_HANDLE);
+    out[2] = m->view_lmap   ? m->view_lmap   : (d ? d->view_lmap : VK_NULL_HANDLE);
+    out[3] = m->view_bump   ? m->view_bump   : (s_FlatBump  ? s_FlatBump->GetView()  : VK_NULL_HANDLE);
+    out[4] = m->view_bumpn  ? m->view_bumpn  : (s_FlatBumpN ? s_FlatBumpN->GetView() : VK_NULL_HANDLE);
+}
 VkDescriptorSetLayout GetTerrainSetLayout() { return s_TerrainSetLayout; }
 VkSampler             GetSampler()          { return s_Sampler;          }
+std::string HDLegacyBump(const std::string& name)
+{
+    THMInfo thm{};
+    if (ps_r_bump > 0.f && LookupTHM(name.c_str(),thm) && thm.has_bump)
+        return MaterialKey(thm.bump_name);
+    return {};
+}
+
+void AccountHD(const WorldMaterial* m, u32 group)
+{
+    auto& stream=TextureStreamer::Instance();
+    stream.TrackHD(m->tex,group);
+    stream.TrackHD(m->tex_bumpn,group);
+    auto maps=hdMaps.find(m);
+    if(maps!=hdMaps.end()) {
+        stream.TrackHD(maps->second.orm,group);
+        stream.TrackHD(maps->second.height,group);
+    }
+}
+
 WorldMaterial*        GetDefault()          { return s_Default;          }
 
 // Rewrite binding 1 (splat mask) of every mask-less terrain material to the
@@ -648,6 +705,7 @@ void RebindTerrainMasks(VkImageView view)
         WorldMaterial* m = kv.second;
         if (!m || !m->isTerrain || m->terrainChannel == 255 || m->terrainSet == VK_NULL_HANDLE) continue;
         VK::DescriptorWriter(m->terrainSet).ImageSampler(1, view, s_Sampler).Flush();
+        m->wetMaps[0] = view;
         ++n;
     }
     Msg("[VK Terrain] baked splat mask bound to %u mask-less terrain material(s)", n);
@@ -661,7 +719,7 @@ void FrameTick()
 {
     std::lock_guard<std::mutex> lk(s_StreamMutex);
     if (s_RetiredSets.empty()) return;
-    const u32 now = Device.dwFrame;
+    const u32 now = RV().frameIndex;
     size_t w = 0;
     for (size_t i = 0; i < s_RetiredSets.size(); ++i) {
         RetiredSet& e = s_RetiredSets[i];
@@ -687,15 +745,20 @@ void RebindStreamedTexture(CVulkanTexture* t)
 {
     if (!t) return;
     const VkImageView nv = t->GetView();
-    for (auto& kv : s_Cache) {
-        WorldMaterial* m = kv.second;
-        if (!m) continue;
+    const auto users = s_StreamUsers.equal_range(t);
+    for (auto it = users.first; it != users.second; ++it) {
+        WorldMaterial* m = it->second;
         // `t` is either this material's base diffuse or its `<bump>` normal — both
         // classes are mip-streamed. A bump is shared by name across many materials,
         // so this loop legitimately rewrites several sets for one swap.
         const bool isBase = (m->tex       == t);
         const bool isBumpN = (m->tex_bumpn == t);
-        if (!isBase && !isBumpN) continue;
+        const auto hd=hdMaps.find(m);
+        const bool orm=hd!=hdMaps.end() && hd->second.orm==t;
+        const bool height=hd!=hdMaps.end() && hd->second.height==t;
+        if (!isBase && !isBumpN && !orm && !height) continue;
+        if (orm) m->view_detail=nv;
+        if (height) m->view_bump=nv;
         if (isBase)  m->view       = nv;
         if (isBumpN) m->view_bumpn = nv;
 
@@ -709,7 +772,7 @@ void RebindStreamedTexture(CVulkanTexture* t)
         m->set = ns;
         if (old != VK_NULL_HANDLE) {
             std::lock_guard<std::mutex> lk(s_StreamMutex);
-            s_RetiredSets.push_back({ Device.dwFrame, old });
+            s_RetiredSets.push_back({ RV().frameIndex, old });
         }
     }
 }
@@ -728,7 +791,12 @@ bool Init()
     // forward path — wall relief came only from the `#` height via POM — and no
     // per-material gloss, so the sky specular ran on one invented roughness for the
     // whole world (see world_lmap_frag_body). Same texture answers both.
-    VkDescriptorSetLayoutBinding b[5]{};
+    CTimer libraryTimer;
+    libraryTimer.Start();
+    if (!ReadLibrary()) return false;
+    if (!hdLookup.empty()) Msg("[HDMaterial] library_ms=%.3f", libraryTimer.GetElapsed_sec()*1000.f);
+    VkDescriptorSetLayoutBinding b[6]{};
+    b[5] = {5, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
     for (int i = 0; i < 5; ++i) {
         b[i].binding         = (u32)i;
         b[i].descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
@@ -737,10 +805,11 @@ bool Init()
     }
     if (VulkanHW.m_bTessellationSupported)
         b[3].stageFlags |= VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT;
+    if (reliefMeshEnabled) b[3].stageFlags |= VK_SHADER_STAGE_MESH_BIT_EXT;
 
     VkDescriptorSetLayoutCreateInfo lci{};
     lci.sType        = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-    lci.bindingCount = 5;
+    lci.bindingCount = 6;
     lci.pBindings    = b;
     if (vkCreateDescriptorSetLayout(VulkanHW.m_Device, &lci, nullptr, &s_SetLayout) != VK_SUCCESS) {
         Msg("![VK WorldMaterial] CreateDescriptorSetLayout failed");
@@ -767,8 +836,9 @@ bool Init()
     VkDescriptorPoolCreateInfo pci{};
     pci.sType         = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
     pci.maxSets       = kMaxSets;
-    pci.poolSizeCount = 1;
-    pci.pPoolSizes    = &ps;
+    const VkDescriptorPoolSize pools[] = {ps, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kMaxSets}};
+    pci.poolSizeCount = 2;
+    pci.pPoolSizes    = pools;
     if (vkCreateDescriptorPool(VulkanHW.m_Device, &pci, nullptr, &s_Pool) != VK_SUCCESS) {
         Msg("![VK WorldMaterial] CreateDescriptorPool failed");
         return false;
@@ -790,6 +860,10 @@ bool Init()
     si.maxLod           = VK_LOD_CLAMP_NONE;
     si.anisotropyEnable = VK_TRUE;
     si.maxAnisotropy    = 16.0f;   // device limit is queried but every modern GPU clamps to ≥16
+#ifdef __SWITCH__
+    si.anisotropyEnable = VK_FALSE; // 16x aniso costs a lot of texel bandwidth on GM20B
+    si.maxAnisotropy = 1.0f;
+#endif
     if (vkCreateSampler(VulkanHW.m_Device, &si, nullptr, &s_Sampler) != VK_SUCCESS) {
         Msg("![VK WorldMaterial] CreateSampler failed");
         return false;
@@ -854,11 +928,11 @@ bool Init()
 
     // ----- Terrain splatting set layout + pool + default channel details -----
     {
-        // 15 combined image samplers, fragment-only: base, mask, dt_r..dt_a,
+        // 17 combined image samplers, fragment-only: base, mask, dt_r..dt_a,
         // lmap, dn_r..dn_a (the 4 <detail>_bump tangent normal maps), dh_r..dh_a
         // (the 4 <detail>_height maps for SSFX-style terrain parallax-occlusion).
-        VkDescriptorSetLayoutBinding tb[15]{};
-        for (int i = 0; i < 15; ++i) {
+        VkDescriptorSetLayoutBinding tb[17]{};
+        for (int i = 0; i < 17; ++i) {
             tb[i].binding         = (u32)i;
             tb[i].descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
             tb[i].descriptorCount = 1;
@@ -872,7 +946,7 @@ bool Init()
             tb[1].stageFlags |= VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT;
         VkDescriptorSetLayoutCreateInfo tlci{};
         tlci.sType        = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-        tlci.bindingCount = 15;
+        tlci.bindingCount = 17;
         tlci.pBindings    = tb;
         vkCreateDescriptorSetLayout(VulkanHW.m_Device, &tlci, nullptr, &s_TerrainSetLayout);
 
@@ -883,7 +957,7 @@ bool Init()
         constexpr u32 kMaxTerrain = 4096;
         VkDescriptorPoolSize tps{};
         tps.type            = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-        tps.descriptorCount = kMaxTerrain * 15;
+        tps.descriptorCount = kMaxTerrain * 17;
         VkDescriptorPoolCreateInfo tpci{};
         tpci.sType         = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
         tpci.maxSets       = kMaxTerrain;
@@ -958,8 +1032,13 @@ bool Init()
 
 void Destroy()
 {
+    for (auto& entry:reliefBuffers) entry.second.Destroy();
+    reliefBuffers.clear();
+    hdTable.Destroy();
+    hdLookup.clear();
     if (VulkanHW.m_Device == VK_NULL_HANDLE) return;
 
+    s_StreamUsers.clear();
     for (auto& kv : s_Cache) {
         if (!kv.second) continue;
         if (kv.second == s_Default) continue;  // s_Cache may alias s_Default for failed lookups
@@ -968,6 +1047,7 @@ void Destroy()
         // Deleting per material would double-free every shared one.
         xr_delete(kv.second);
     }
+    hdMaps.clear();
     s_Cache.clear();
 
     // Base diffuses are shared (one entry per unique .dds path); free once.
@@ -978,6 +1058,13 @@ void Destroy()
         }
     }
     s_DiffuseTexCache.clear();
+    for (auto& kv : s_GlassFrameTexCache) {
+        if (kv.second) {
+            kv.second->Destroy();
+            xr_delete(kv.second);
+        }
+    }
+    s_GlassFrameTexCache.clear();
 
     // Detail textures are shared (one entry per unique detail name); free once.
     for (auto& kv : s_DetailTexCache) {
@@ -987,12 +1074,6 @@ void Destroy()
         }
     }
     s_DetailTexCache.clear();
-
-    if (s_GreyDetail) {
-        s_GreyDetail->Destroy();
-        xr_delete(s_GreyDetail);
-        s_GreyDetail = nullptr;
-    }
 
     for (auto& kv : s_LmapTexCache) {
         if (kv.second && kv.second != s_WhiteLmap) {
@@ -1050,6 +1131,12 @@ void Destroy()
     }
     s_TerrainDetCache.clear();
     for (int i = 0; i < 4; ++i) { s_TerrainDetail[i] = nullptr; s_TerrainNormal[i] = nullptr; s_TerrainHeight[i] = nullptr; }
+
+    if (s_GreyDetail) {
+        s_GreyDetail->Destroy();
+        xr_delete(s_GreyDetail);
+        s_GreyDetail = nullptr;
+    }
 
     if (s_FlatNormal) {
         s_FlatNormal->Destroy();
@@ -1167,6 +1254,12 @@ void PushGameTexJob(const char* name, TexRole role, xr_vector<TexJob>& out)
     out.push_back(TexJob{ std::string(p), std::string(name), role });
 }
 
+// Level terrain is told apart by its texture folder.
+bool IsTerrainDiffuse(const char* name)
+{
+    return strncmp(name, "terrain\\", 8) == 0 || strncmp(name, "terrain/", 8) == 0;
+}
+
 void ExpandDiffuseJobs(const char* diffuse_name, xr_vector<TexJob>& out)
 {
     if (!diffuse_name || !diffuse_name[0]) return;
@@ -1195,14 +1288,13 @@ void ExpandDiffuseJobs(const char* diffuse_name, xr_vector<TexJob>& out)
             // here too instead of reading 563 MB nothing will ask for.
             if (ps_r_bump > 0.0f) PushGameTexJob(thm.bump_name.c_str(), TexRole::Bump, out);
             std::string height = thm.bump_name + "#";
-            PushGameTexJob(height.c_str(), TexRole::Height, out);
+            if (HeightTexNeeded()) PushGameTexJob(height.c_str(), TexRole::Height, out);
         }
     }
 
     // Terrain splat mask (`<diffuse>_mask`) — mask-less maps fall back to a
     // synthesized one-hot, and then this simply resolves to nothing.
-    if (strstr(diffuse_name, "terrain\\") == diffuse_name ||
-        strstr(diffuse_name, "terrain/")  == diffuse_name) {
+    if (IsTerrainDiffuse(diffuse_name)) {
         string_path mask_name;
         xr_sprintf(mask_name, "%s_mask", diffuse_name);
         PushGameTexJob(mask_name, TexRole::Mask, out);
@@ -1331,8 +1423,14 @@ void ProfDump()
     s_profCalls = s_profHits = s_profTerrain = 0;
 }
 
+WorldMaterial* GetOrCreate(const char* diffuse, const char* lightmap, float ref, bool mark, const char* shader,
+                           bool hd, u32 profile, bool omit)
+{
+    return GetOrCreate(diffuse, lightmap, ref, mark, shader, hd, profile, omit, nullptr);
+}
+
 WorldMaterial* GetOrCreate(const char* diffuse_name, const char* lmap_name, float alphaRef, bool wmark,
-                           const char* shader_name)
+                           const char* shader_name, bool hdStatic, u32 hdMaterial, bool omitWorldBLAS, u32* instanceSurface)
 {
     if (!s_SetLayout || !s_Default) return s_Default;
     if (!diffuse_name || !diffuse_name[0]) return s_Default;
@@ -1340,8 +1438,7 @@ WorldMaterial* GetOrCreate(const char* diffuse_name, const char* lmap_name, floa
     prof_scope _profAll(s_profTotalClk);
     ++s_profCalls;
 
-    const bool is_terrain = (strstr(diffuse_name, "terrain\\") == diffuse_name ||
-                             strstr(diffuse_name, "terrain/")  == diffuse_name);
+    const bool is_terrain = IsTerrainDiffuse(diffuse_name);
 
     // Mask-less terrain? (Decides the cache key below, so probed up front.) A map
     // WITH a real `_mask` (Cordon/Bar) keeps the exact pre-existing behavior —
@@ -1371,6 +1468,23 @@ WorldMaterial* GetOrCreate(const char* diffuse_name, const char* lmap_name, floa
     std::string key(diffuse_name);
     key.push_back('|');
     if (lmap_name && lmap_name[0]) { key.append(lmap_name); key.push_back('|'); key.append(s_LevelTag); }
+    // One atlas can be shared by an unlit additive mesh and opaque props.
+    // Never inherit the other draw's blend/depth path or alphaRef on a hit.
+    const bool emissiveAdd = wmark && alphaRef < -2.5f && alphaRef > -3.5f;
+    if (emissiveAdd) key.append("|emissiveAdd");
+    // A transmissive bulb and its opaque cage may share both texture and lightmap.
+    if (wmark && alphaRef < -1.5f && alphaRef > -2.5f) key.append("|glass");
+    if (omitWorldBLAS) key.append("|noWorldBLAS");
+    // Density code zero means exact base UV, including its fractional origin.
+    if (hdStatic && (hdMaterial & 255u) && hdSources[hdMaterial & 255u] == MaterialKey(diffuse_name))
+        hdMaterial &= 0x80ffffffu;
+    if (instanceSurface)
+    {
+        *instanceSurface = hdMaterial;
+        hdMaterial &= 255u;
+        key.append("|instance");
+    }
+    if (hdStatic) key.append("|hdstatic:").append(std::to_string(hdMaterial));
     if (terrain_maskless && shader_name && shader_name[0]) { key.push_back('|'); key.append(shader_name); }
 
     auto it = s_Cache.find(key);
@@ -1381,11 +1495,11 @@ WorldMaterial* GetOrCreate(const char* diffuse_name, const char* lmap_name, floa
         // Materials are shared by texture pair — if ANY user is a wallmark
         // shader, the whole material renders as a decal (textures are
         // decal-dedicated in practice). Same upgrade for glass (aref == -2).
-        if (wmark && it->second != s_Default) {
+        // Emissive-additive users have their own entry and need no upgrade.
+        if (wmark && !emissiveAdd && it->second != s_Default) {
             it->second->isWmark = true;
             if (alphaRef < -4.5f)      it->second->isWater    = true;
             else if (alphaRef < -3.5f) it->second->isLitBlend = true;
-            else if (alphaRef < -2.5f) it->second->isEmisAdd  = true;
             else if (alphaRef < -1.5f) it->second->isGlass    = true;
         }
         return it->second;
@@ -1419,6 +1533,18 @@ WorldMaterial* GetOrCreate(const char* diffuse_name, const char* lmap_name, floa
         return s_Default;
     }
 
+    // A level window painted as one opaque picture gets its frame into the alpha.
+    // -2.25 = asked for by the visual; it stays only when done, and tells the glass
+    // shader that this alpha is a frame and not dirt.
+    float frameAref = 0.0f;
+    if (wmark && alphaRef == -2.25f) {
+        auto fit = s_GlassFrameTexCache.find(full);
+        if (fit == s_GlassFrameTexCache.end())
+            fit = s_GlassFrameTexCache.emplace(full, GlassFrame::Build(full, *tex)).first;
+        if (fit->second) { tex = fit->second; frameAref = 0.5f; }
+        else             { alphaRef = -2.0f;  frameAref = 0.92f; }   // the artist's own alpha, see glassShade
+    }
+
     // Terrain bases opt out of dynamic streaming (vk_terrain_cache captures the
     // splat set by handle) — which FREEZES their residency for the session. So
     // heal any load-time budget crush to FULL RES first, HERE, before any set
@@ -1448,7 +1574,7 @@ WorldMaterial* GetOrCreate(const char* diffuse_name, const char* lmap_name, floa
     // so the .thm bump is the practical per-material opt-in. Alpha-tested and
     // decal materials stay flat — their coverage must match the depth prepass.
     CVulkanTexture* bumpx_tex = s_FlatBump;
-    if (!wmark && alphaRef < 0.0f && thm.has_bump) {
+    if (!wmark && alphaRef < 0.0f && thm.has_bump && HeightTexNeeded()) {
         const u64 _c0 = CPU::GetCLK();
         std::string bumpx_name = thm.bump_name + "#";
         // alphaOnly: every sampler of uTexBumpX reads `.a` (POM march, the flat-material
@@ -1522,39 +1648,85 @@ WorldMaterial* GetOrCreate(const char* diffuse_name, const char* lmap_name, floa
     s_mkLmapClk += CPU::GetCLK() - _mkLmap0;
 
     const u64 _mkSet0 = CPU::GetCLK();
+    const u32 row = hdMaterial & 255u;
+    if (!row) hdMaterial &= WorldMaterial::OverlayKey;
+    if (row && hdRows[row].normal)
+    {
+        const auto& stem = hdStems[row];
+        auto map = [&](const char* suffix) {
+            return GetOrLoadGameTex(s_TerrainDetCache, (stem + suffix).c_str(), s_FlatNormal, TexColorSpace::Data, TexStreamClass::Bump);
+        };
+        auto *orm = map("_orm"), *normal = map("_n"), *height = map("_h");
+        if (!orm || !normal || !height || orm == s_FlatNormal || normal == s_FlatNormal || height == s_FlatNormal)
+        {
+            Msg("! [HDMaterial] missing map for %s, using original %s", stem.c_str(), diffuse_name);
+            hdMaterial &= WorldMaterial::OverlayKey;
+        }
+        else { detail_tex = orm; bumpn_tex = normal; bumpx_tex = height; }
+    }
     auto* m = xr_new<WorldMaterial>();
     m->tex          = tex;
     m->view         = tex->GetView();
     m->sampler      = s_Sampler;
     m->view_detail  = detail_tex ? detail_tex->GetView() : s_GreyDetail->GetView();
     m->detailScale  = (detail_tex && detail_tex != s_GreyDetail) ? thm.detail_scale : 0.0f;
+    // A missing lightmap must not become measured full sky via the white fallback.
+    if (hdStatic && lmap_name && (!lmap_tex || lmap_tex == s_WhiteLmap))
+    {
+        xr_delete(m);
+        return s_Default;
+    }
+    m->omitWorldBLAS = omitWorldBLAS;
+    m->instanceCaster = instanceSurface != nullptr;
+    m->hdStatic = hdStatic;
+    m->overlay = (hdMaterial & WorldMaterial::OverlayKey) != 0;
+    m->hdMaterial = hdMaterial & ~WorldMaterial::OverlayKey;
+    if (m->hdMaterial) m->detailScale = 0.f; // the layer stack supplies detail
     m->view_lmap    = lmap_tex   ? lmap_tex->GetView()   : s_WhiteLmap->GetView();
     m->alphaRef     = alphaRef;
     m->isWmark      = wmark;
     m->isWater      = wmark && alphaRef < -4.5f;                       // -5 = water body (Pass_Water)
     m->isLitBlend   = wmark && alphaRef < -3.5f && alphaRef > -4.5f;   // -4 = lit-blend (lightplanes)
-    m->isEmisAdd    = wmark && alphaRef < -2.5f && alphaRef > -3.5f;   // -3 = emissive-additive marker
+    m->isEmisAdd    = emissiveAdd;   // -3 = emissive-additive marker
+    m->frameAref    = frameAref;
     m->isGlass      = wmark && alphaRef < -1.5f && alphaRef > -2.5f;   // -2 = the glass marker (vk_Visual LoadTexture)
     m->name         = diffuse_name;
-    m->tessellated  = (bumpx_tex != s_FlatBump);
+    m->nameTraits   = VK::NameTraits::OfTexture(diffuse_name);
+    m->tessellated  = !m->hdMaterial && (bumpx_tex != s_FlatBump);
     m->view_bump    = bumpx_tex->GetView();
     m->view_bumpn   = bumpn_tex->GetView();
     m->hasBumpN     = (bumpn_tex != s_FlatBumpN);
+    if (m->hasBumpN && !m->hdMaterial && !is_terrain && alphaRef > -1.5f)
+        m->surfaceKind = (m->nameTraits & NameTraits::TexGlaze) ? 2
+                       : (m->nameTraits & NameTraits::TexNoMetal) ? 0
+                       : (m->nameTraits & (NameTraits::TexMetal | NameTraits::TexBareMetal)) ? 1 : 0;
     m->tex_bumpn    = (bumpn_tex != s_FlatBumpN) ? bumpn_tex : nullptr;   // streamer rebind key
     // GPU-feedback slot of the base diffuse — pushed to the world FS so it can
     // report the actually-sampled LOD (0xFFFFFFFF = not streamable, shader skips).
+    if(row && hdRows[row].normal && m->hdMaterial) {
+        hdMaps[m]={detail_tex,bumpx_tex};
+        for(auto* companion:{detail_tex,bumpn_tex,bumpx_tex})
+            TextureStreamer::Instance().LinkCompanion(tex,companion);
+    }
     m->streamID     = VK::TextureStreamer::Instance().GetFeedbackSlot(tex);
     m->set          = AllocateSet();
     if (m->set == VK_NULL_HANDLE) {
         Msg("![VK WorldMaterial] Pool exhausted creating '%s' — falling back to default", diffuse_name);
-        tex->Destroy();
-        xr_delete(tex);
+        hdMaps.erase(m); // Texture caches own the images.
         xr_delete(m);
         s_Cache.emplace(std::move(key), s_Default);
         return s_Default;
     }
     WriteSet(m->set, m->view, m->view_detail, m->view_lmap, bumpx_tex->GetView(), bumpn_tex->GetView());
     s_mkSetClk += CPU::GetCLK() - _mkSet0;
+    // Only these images can be swapped by the streamer.
+    s_StreamUsers.emplace(m->tex, m);
+    if (m->tex_bumpn) s_StreamUsers.emplace(m->tex_bumpn, m);
+    const auto hd = hdMaps.find(m);
+    if (hd != hdMaps.end()) {
+        s_StreamUsers.emplace(hd->second.orm, m);
+        s_StreamUsers.emplace(hd->second.height, m);
+    }
 
     // ----- Terrain splatting: diffuse under "terrain\" gets the 7-binding set.
     // Mask = "<diffuse>_mask"; details = the 4 channel defaults; detail UV
@@ -1597,7 +1769,19 @@ WorldMaterial* GetOrCreate(const char* diffuse_name, const char* lmap_name, floa
                     ch == 0 ? "grass" : ch == 1 ? "asphalt" : ch == 2 ? "earth" : "yantar");
             }
 
-            const VkImageView v[15] = {
+            // The preview is selected once per process, before material cache creation.
+            CVulkanTexture* patch = s_WhiteMask;
+            CVulkanTexture* micro = s_WhiteMask;
+            if (strstr(Core.Params, "-street_preview")) {
+                xr_sprintf(mask_name, "%s_street", diffuse_name);
+                patch = GetOrLoadGameTex(s_TerrainDetCache, mask_name, s_WhiteMask);
+                if (patch != s_WhiteMask) {
+                    xr_sprintf(mask_name, "%s_street_detail", diffuse_name);
+                    micro = GetOrLoadGameTex(s_TerrainDetCache, mask_name, s_WhiteMask);
+                }
+                if (patch != s_WhiteMask) Msg("[Street] terrain patch %s", mask_name);
+            }
+            const VkImageView v[17] = {
                 m->view,
                 mask ? mask->GetView() : s_WhiteMask->GetView(),
                 s_TerrainDetail[0]->GetView(), s_TerrainDetail[1]->GetView(),
@@ -1606,9 +1790,11 @@ WorldMaterial* GetOrCreate(const char* diffuse_name, const char* lmap_name, floa
                 s_TerrainNormal[0]->GetView(), s_TerrainNormal[1]->GetView(),
                 s_TerrainNormal[2]->GetView(), s_TerrainNormal[3]->GetView(),
                 s_TerrainHeight[0]->GetView(), s_TerrainHeight[1]->GetView(),
-                s_TerrainHeight[2]->GetView(), s_TerrainHeight[3]->GetView(),
+                s_TerrainHeight[2]->GetView(), s_TerrainHeight[3]->GetView(), patch->GetView(), micro->GetView(),
             };
             WriteTerrainSet(tset, v);
+            m->wetMaps[0] = v[1];
+            for (int i = 0; i < 4; ++i) { m->wetMaps[i+1] = v[11+i]; m->wetMaps[i+5] = v[2+i]; }
             m->isTerrain  = true;
             m->terrainSet = tset;
             // Terrain bases NEVER dynamically stream: vk_terrain_cache captures

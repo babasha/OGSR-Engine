@@ -6,12 +6,11 @@
 //	Description : ALife monster brain class
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "alife_monster_brain.h"
 #include "object_broker.h"
 #include "xrServer_Objects_ALife_Monsters.h"
 
-#ifdef XRGAME_EXPORTS
 #include "alife_monster_movement_manager.h"
 #include "alife_monster_detail_path_manager.h"
 #include "alife_monster_patrol_path_manager.h"
@@ -24,12 +23,6 @@
 #include "alife_smart_terrain_registry.h"
 #include "alife_time_manager.h"
 #include "date_time.h"
-#ifdef DEBUG
-#include "level.h"
-#include "map_location.h"
-#include "map_manager.h"
-#endif
-#endif
 
 #define MAX_ITEM_FOOD_COUNT 3
 #define MAX_ITEM_MEDIKIT_COUNT 3
@@ -42,31 +35,23 @@ CALifeMonsterBrain::CALifeMonsterBrain(object_type* object)
     m_last_search_time = 0;
     m_smart_terrain = 0;
 
-#ifdef XRGAME_EXPORTS
     m_movement_manager = xr_new<CALifeMonsterMovementManager>(object);
-#endif
 
-#ifdef XRGAME_EXPORTS
     u32 hours, minutes, seconds;
     sscanf(pSettings->r_string(this->object().name(), "smart_terrain_choose_interval"), "%d:%d:%d", &hours, &minutes, &seconds);
     m_time_interval = (u32)generate_time(1, 1, 1, hours, minutes, seconds);
-#endif
 
     m_can_choose_alife_tasks = true;
 }
 
 CALifeMonsterBrain::~CALifeMonsterBrain()
 {
-#ifdef XRGAME_EXPORTS
     xr_delete(m_movement_manager);
-#endif
 }
 
 void CALifeMonsterBrain::on_state_write(NET_Packet& packet) {}
 
 void CALifeMonsterBrain::on_state_read(NET_Packet& packet) {}
-
-#ifdef XRGAME_EXPORTS
 
 bool CALifeMonsterBrain::perform_attack() { return (false); }
 
@@ -81,7 +66,7 @@ void CALifeMonsterBrain::on_unregister() {}
 
 void CALifeMonsterBrain::on_location_change() {}
 
-IC CSE_ALifeSmartZone& CALifeMonsterBrain::smart_terrain()
+CSE_ALifeSmartZone& CALifeMonsterBrain::smart_terrain()
 {
     VERIFY(object().m_smart_terrain_id != 0xffff);
     if (m_smart_terrain && (object().m_smart_terrain_id == m_smart_terrain->ID))
@@ -139,18 +124,6 @@ void CALifeMonsterBrain::select_task(const bool forced)
 
 void CALifeMonsterBrain::update(const bool forced)
 {
-#if 0 // def DEBUG
-	if (!Level().MapManager().HasMapLocation("debug_stalker",object().ID)) {
-		CMapLocation				*map_location = 
-			Level().MapManager().AddMapLocation(
-				"debug_stalker",
-				object().ID
-			);
-
-		map_location->SetHint		(object().name_replace());
-	}
-#endif
-
     select_task(forced);
 
     if (object().m_smart_terrain_id != 0xffff)
@@ -167,4 +140,3 @@ void CALifeMonsterBrain::on_switch_online() { movement().on_switch_online(); }
 
 void CALifeMonsterBrain::on_switch_offline() { movement().on_switch_offline(); }
 
-#endif // XRGAME_EXPORTS

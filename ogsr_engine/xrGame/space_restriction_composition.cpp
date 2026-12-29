@@ -6,7 +6,7 @@
 //	Description : Space restriction composition
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "space_restriction_bridge.h"
 #include "space_restriction_composition.h"
 #include "space_restriction_holder.h"
@@ -15,11 +15,6 @@
 #include "ai_space.h"
 #include "level_graph.h"
 #include "graph_engine.h"
-
-#ifdef DEBUG
-#include "level.h"
-#include "space_restrictor.h"
-#endif // DEBUG
 
 int g_restriction_checker = 0;
 
@@ -67,10 +62,6 @@ void CSpaceRestrictionComposition::initialize()
     VERIFY(n);
     if (n == 1)
     {
-#ifdef DEBUG
-        m_correct = true;
-        check_restrictor_type();
-#endif
         return;
     }
 
@@ -131,84 +122,10 @@ void CSpaceRestrictionComposition::initialize()
     m_border.erase(std::remove_if(m_border.begin(), m_border.end(), CMergePredicate(this)), m_border.end());
 
     process_borders();
-
-#ifdef DEBUG
-    test_correctness();
-#endif
 }
-
-#ifdef DEBUG
-void CSpaceRestrictionComposition::test_correctness()
-{
-    m_correct = true;
-    m_test_storage.clear();
-
-    {
-        RESTRICTIONS::iterator I = m_restrictions.begin();
-        RESTRICTIONS::iterator E = m_restrictions.end();
-        for (; I != E; ++I)
-            m_test_storage.insert(m_test_storage.end(), (*I)->object().m_test_storage.begin(), (*I)->object().m_test_storage.end());
-    }
-
-    {
-        std::sort(m_test_storage.begin(), m_test_storage.end());
-        m_test_storage.erase(std::unique(m_test_storage.begin(), m_test_storage.end()), m_test_storage.end());
-    }
-
-    if (m_test_storage.empty())
-    {
-        m_correct = false;
-        return;
-    }
-
-    xr_vector<u32> nodes;
-    {
-        RESTRICTIONS::iterator I = m_restrictions.begin();
-        RESTRICTIONS::iterator E = m_restrictions.end();
-        for (; I != E; ++I)
-        {
-            VERIFY3(!(*I)->object().m_test_storage.empty(), "Restrictor has no border", *(*I)->object().name());
-            nodes.clear();
-            ai().level_graph().set_mask(border());
-            ai().graph_engine().search(ai().level_graph(), (*I)->object().m_test_storage.back(), (*I)->object().m_test_storage.back(), &nodes, GraphEngineSpace::CFlooder());
-            ai().level_graph().clear_mask(border());
-
-            if (nodes.size() == 65535)
-                m_correct = true;
-            else
-                m_correct = (m_test_storage.size() <= nodes.size());
-
-            if (!m_correct)
-                break;
-        }
-    }
-}
-#endif
 
 Fsphere CSpaceRestrictionComposition::sphere() const
 {
     NODEFAULT;
-#ifdef DEBUG
-    return (m_sphere);
-#endif
 }
 
-#ifdef DEBUG
-void CSpaceRestrictionComposition::check_restrictor_type()
-{
-    if (_GetItemCount(*m_space_restrictors) == 1)
-        return;
-
-    if (!ai().get_alife())
-        return;
-
-    CObject* object = Level().Objects.FindObjectByName(m_space_restrictors);
-    if (!object)
-        return;
-
-    CSpaceRestrictor* restrictor = smart_cast<CSpaceRestrictor*>(object);
-    VERIFY3(restrictor, "you are trying to use object as a restrictor", *m_space_restrictors);
-    VERIFY2(restrictor->restrictor_type() == RestrictionSpace::eRestrictorTypeNone, "you are trying to restrict yourself with restrictor with type eRestrictorTypeNone");
-    VERIFY2(restrictor->restrictor_type() != RestrictionSpace::eRestrictorTypeNone, "impossible situation: wrong net_Spawn branch used");
-}
-#endif // DEBUG

@@ -1,6 +1,6 @@
 #pragma once
 
-#include "../xrcdb/xr_collide_defs.h"
+#include "../xrCDB/xr_collide_defs.h"
 #include "vismask.h"
 
 // refs
@@ -152,6 +152,7 @@ private:
     u32 dwFrameTL{}; // Top level
 
     void BuildState();
+    void BuildBodylessState(); // no bones -> one box around the whole body
     void BuildTopLevel();
 
 public:

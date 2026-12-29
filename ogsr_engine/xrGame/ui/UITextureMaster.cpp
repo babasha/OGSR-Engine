@@ -13,16 +13,7 @@
 #include "xrUIXmlParser.h"
 
 xr_map<shared_str, TEX_INFO> CUITextureMaster::m_textures;
-#ifdef DEBUG
-u32 CUITextureMaster::m_time = 0;
-#endif
 
-void CUITextureMaster::WriteLog()
-{
-#ifdef DEBUG
-    Msg("UI texture manager work time is %d ms", m_time);
-#endif
-}
 void CUITextureMaster::ParseShTexInfo(LPCSTR xml_file)
 {
     CUIXml xml;
@@ -101,11 +92,6 @@ void CUITextureMaster::ParseShTexInfo(LPCSTR xml_file)
 
 void CUITextureMaster::InitTexture(const char* texture_name, IUISimpleTextureControl* tc)
 {
-#ifdef DEBUG
-    CTimer T;
-    T.Start();
-#endif
-
     xr_map<shared_str, TEX_INFO>::iterator it;
 
     it = m_textures.find(texture_name);
@@ -114,24 +100,13 @@ void CUITextureMaster::InitTexture(const char* texture_name, IUISimpleTextureCon
     {
         tc->CreateShader(*((*it).second.file));
         tc->SetOriginalRectEx((*it).second.rect);
-#ifdef DEBUG
-        m_time += T.GetElapsed_ms();
-#endif
         return;
     }
     tc->CreateShader(texture_name);
-#ifdef DEBUG
-    m_time += T.GetElapsed_ms();
-#endif
 }
 
 void CUITextureMaster::InitTexture(const char* texture_name, const char* shader_name, IUISimpleTextureControl* tc)
 {
-#ifdef DEBUG
-    CTimer T;
-    T.Start();
-#endif
-
     xr_map<shared_str, TEX_INFO>::iterator it;
 
     it = m_textures.find(texture_name);
@@ -140,15 +115,9 @@ void CUITextureMaster::InitTexture(const char* texture_name, const char* shader_
     {
         tc->CreateShader(*((*it).second.file), shader_name);
         tc->SetOriginalRectEx((*it).second.rect);
-#ifdef DEBUG
-        m_time += T.GetElapsed_ms();
-#endif
         return;
     }
     tc->CreateShader(texture_name, shader_name);
-#ifdef DEBUG
-    m_time += T.GetElapsed_ms();
-#endif
 }
 
 float CUITextureMaster::GetTextureHeight(const char* texture_name)

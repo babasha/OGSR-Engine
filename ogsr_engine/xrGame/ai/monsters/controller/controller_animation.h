@@ -2,7 +2,7 @@
 
 #include "../control_animation_base.h"
 #include "../ai_monster_defs.h"
-#include "../../../../Include\xrRender\Kinematics.h"
+#include "../../../../Include/xrRender/Kinematics.h"
 
 class CController;
 
@@ -96,12 +96,9 @@ public:
 
     void set_body_state(ETorsoActionType, ELegsActionType);
 
-    void set_path_params();
     void on_switch_controller();
 
 private:
-    void select_velocity();
-    void set_path_direction();
 
     void select_torso_animation();
     void select_legs_animation();

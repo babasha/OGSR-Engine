@@ -1,14 +1,14 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "PhraseScript.h"
 #include "script_engine.h"
 #include "ai_space.h"
-#include "gameobject.h"
+#include "GameObject.h"
 #include "script_game_object.h"
-#include "infoportion.h"
-#include "inventoryowner.h"
+#include "InfoPortion.h"
+#include "InventoryOwner.h"
 #include "ai_debug.h"
 #include "ui/xrUIXmlParser.h"
-#include "actor.h"
+#include "Actor.h"
 
 CPhraseScript::CPhraseScript() {}
 CPhraseScript::~CPhraseScript() {}
@@ -47,38 +47,18 @@ bool CPhraseScript::CheckInfo(const CInventoryOwner* pOwner) const
     for (u32 i = 0; i < m_HasInfo.size(); i++)
     {
 #pragma todo("Andy->Andy how to check infoportion existence in XML ?")
-        /*		INFO_INDEX	result = CInfoPortion::IdToIndex(m_HasInfo[i],NO_INFO_INDEX,true);
-                if (result == NO_INFO_INDEX) {
-                    ai().script_engine().script_log(eLuaMessageTypeError,"XML item not found : \"%s\"",*m_HasInfo[i]);
-                    break;
-                }
-        */
         //.		if (!pOwner->HasInfo(m_HasInfo[i])) {
         if (!Actor()->HasInfo(m_HasInfo[i]))
         {
-#ifdef DEBUG
-            if (psAI_Flags.test(aiDialogs))
-                Msg("----rejected: [%s] has info %s", pOwner->Name(), *m_HasInfo[i]);
-#endif
             return false;
         }
     }
 
     for (u32 i = 0; i < m_DontHasInfo.size(); i++)
     {
-        /*		INFO_INDEX	result = CInfoPortion::IdToIndex(m_DontHasInfo[i],NO_INFO_INDEX,true);
-                if (result == NO_INFO_INDEX) {
-                    ai().script_engine().script_log(eLuaMessageTypeError,"XML item not found : \"%s\"",*m_DontHasInfo[i]);
-                    break;
-                }
-        */
         //.		if (pOwner->HasInfo(m_DontHasInfo[i])) {
         if (Actor()->HasInfo(m_DontHasInfo[i]))
         {
-#ifdef DEBUG
-            if (psAI_Flags.test(aiDialogs))
-                Msg("----rejected: [%s] dont has info %s", pOwner->Name(), *m_DontHasInfo[i]);
-#endif
             return false;
         }
     }
@@ -104,10 +84,6 @@ bool CPhraseScript::Precondition(const CGameObject* pSpeakerGO, LPCSTR dialog_id
 
     if (!CheckInfo(smart_cast<const CInventoryOwner*>(pSpeakerGO)))
     {
-#ifdef DEBUG
-        if (psAI_Flags.test(aiDialogs))
-            Msg("dialog [%s] phrase[%s] rejected by CheckInfo", dialog_id, phrase_id);
-#endif
         return false;
     }
 
@@ -133,10 +109,6 @@ bool CPhraseScript::Precondition(const CGameObject* pSpeakerGO, LPCSTR dialog_id
 
         if (!predicate_result)
         {
-#ifdef DEBUG
-            if (psAI_Flags.test(aiDialogs))
-                Msg("dialog [%s] phrase[%s] rejected by script predicate", dialog_id, phrase_id);
-#endif
             break;
         }
     }
@@ -175,10 +147,6 @@ bool CPhraseScript::Precondition(const CGameObject* pSpeakerGO1, const CGameObje
 
     if (!CheckInfo(smart_cast<const CInventoryOwner*>(pSpeakerGO1)))
     {
-#ifdef DEBUG
-        if (psAI_Flags.test(aiDialogs))
-            Msg("dialog [%s] phrase[%s] rejected by CheckInfo", dialog_id, phrase_id);
-#endif
         return false;
     }
 
@@ -204,10 +172,6 @@ bool CPhraseScript::Precondition(const CGameObject* pSpeakerGO1, const CGameObje
 
         if (!predicate_result)
         {
-#ifdef DEBUG
-            if (psAI_Flags.test(aiDialogs))
-                Msg("dialog [%s] phrase[%s] rejected by script predicate", dialog_id, phrase_id);
-#endif
             break;
         }
     }

@@ -1,12 +1,12 @@
 #include "stdafx.h"
 
 #include "IGame_Persistent.h"
-#include "environment.h"
+#include "Environment.h"
 #include "x_ray.h"
 #include "IGame_Level.h"
 #include "XR_IOConsole.h"
 #include "Render.h"
-#include "ps_instance.h"
+#include "PS_instance.h"
 #include "CustomHUD.h"
 #include "perlin.h"
 
@@ -163,21 +163,11 @@ void IGame_Persistent::OnFrame()
         }
         psi->PSI_internal_delete();
     }
-
-#pragma todo("SIMP: пока убрано")
-//    Device.add_to_seq_parallel(fastdelegate::MakeDelegate(this, &IGame_Persistent::ProcessParticlesCreate));
 }
 
 void IGame_Persistent::destroy_particles(const bool& all_particles) // this for level unload or disconnect
 {
     ps_needtoplay.clear();
-
-    {
-#pragma todo("SIMP: пока убрано")
-//        Device.remove_from_seq_parallel(fastdelegate::MakeDelegate(this, &IGame_Persistent::ProcessParticlesCreate));
-
-        ps_needtocreate.clear();
-    }
 
     while (!ps_destroy.empty())
     {
@@ -220,22 +210,6 @@ void IGame_Persistent::destroy_particles(const bool& all_particles) // this for 
 }
 
 void IGame_Persistent::models_savePrefetch() { Render->models_savePrefetch(); }
-
-void IGame_Persistent::ProcessParticlesCreate()
-{
-    if (!ps_needtocreate.empty())
-    {
-        //Msg("ProcessParticlesCreate fire");
-        ZoneScoped;
-#pragma todo("SIMP: пока убрано")
-        /*for (const auto& ps : ps_needtocreate)
-        {
-            ps->PerformCreate();
-        }*/
-
-        ps_needtocreate.clear();
-    }
-}
 
 void IGame_Persistent::GrassBendersUpdate(const u16 id, size_t& data_idx, u32& data_frame, const Fvector& position, const float init_radius, const float init_str)
 {

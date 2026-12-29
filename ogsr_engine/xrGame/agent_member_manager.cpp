@@ -6,13 +6,13 @@
 //	Description : Agent member manager
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "agent_member_manager.h"
 #include "ai/stalker/ai_stalker.h"
 #include "object_broker.h"
 #include "agent_manager.h"
 #include "agent_memory_manager.h"
-#include "explosive.h"
+#include "Explosive.h"
 #include "sound_player.h"
 
 class CMemberPredicate2
@@ -91,16 +91,6 @@ void CAgentMemberManager::register_in_combat(const CAI_Stalker* object)
     //	if (!object->group_behaviour())
     //		return;
 
-#if 0 // def DEBUG
-	Msg							(
-		"%6d registering stalker %s in combat: 0x%08x -> 0x%08x",
-		Device.dwTimeGlobal,
-		*object->cName(),
-		m_combat_mask,
-		m_combat_mask | mask(object)
-	);
-#endif // DEBUG
-
     squad_mask_type m = mask(object);
     m_actuality = m_actuality && ((m_combat_mask | m) == m_combat_mask);
     m_combat_mask |= m;
@@ -112,16 +102,6 @@ void CAgentMemberManager::unregister_in_combat(const CAI_Stalker* object)
     //		VERIFY					(!registered_in_combat(object));
     //		return;
     //	}
-
-#if 0 // def DEBUG
-	Msg							(
-		"%6d UNregistering stalker %s in combat: 0x%08x -> 0x%08x",
-		Device.dwTimeGlobal,
-		*object->cName(),
-		m_combat_mask,
-		(m_combat_mask & (squad_mask_type(-1) ^ mask(object)))
-	);
-#endif // DEBUG
 
     squad_mask_type m = mask(object);
     m_actuality = m_actuality && ((m_combat_mask & (squad_mask_type(-1) ^ m)) == m_combat_mask);

@@ -36,6 +36,20 @@ private:
 protected:
     SPACE_RESTRICTIONS m_space_restrictions;
     CLIENT_RESTRICTIONS* m_clients;
+    // ⭐НОМЕР ПОКОЛЕНИЯ ОГРАНИЧЕНИЙ. Растёт на ЛЮБОМ изменении
+    // состава или геометрии ограничителей. Нужен потребителям, которые
+    // кэшируют ответ accessible(): полагаться на on_restrictions_change() НЕЛЬЗЯ --
+    // ⚠add_border/remove_border меняют геометрию и его НЕ зовут.
+    u32 m_epoch{1};
+
+    // restrict()'s string work (the level's default restrictors merged in, both lists normalized) by its four inputs --
+    // equal shared_str are the same pointer. The inputs are held, so a pointer is never reused while it is a key.
+    struct RestrictMemo
+    {
+        shared_str out, in, def_out, def_in;
+        shared_str out_norm, in_norm, key;
+    };
+    xr_vector<RestrictMemo> m_restrict_memo;
 
 public:
     using CSpaceRestrictionHolder::restriction;
@@ -76,6 +90,7 @@ public:
     /*IC*/ bool restriction_presented(shared_str restrictions, shared_str restriction) const;
 
     IC const SPACE_RESTRICTIONS& restrictions() const;
+    IC u32 epoch() const { return m_epoch; }
 };
 
 #include "space_restriction_manager_inline.h"

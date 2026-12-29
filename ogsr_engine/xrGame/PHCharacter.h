@@ -25,10 +25,6 @@ class CPHCharacter : public CPHObject,
                      public CPHSynchronize,
                      public CPHDisablingTranslational,
                      public IPhysicsElement
-#ifdef DEBUG
-    ,
-                     public pureRender
-#endif
 {
 public:
     u64 m_creation_step;

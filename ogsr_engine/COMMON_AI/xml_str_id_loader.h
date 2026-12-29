@@ -1,9 +1,6 @@
 #pragma once
 
 #include "../xrGame/ui/xrUIXmlParser.h"
-#ifndef XRGAME_EXPORTS
-#include "object_broker.h"
-#endif // XRGAME_EXPORTS
 
 // T_INIT -  класс где определена статическая InitXmlIdToIndex
 //           функция инициализации file_str и tag_name
@@ -65,7 +62,7 @@ public:
 };
 
 TEMPLATE_SPECIALIZATION
-typename T_VECTOR* CSXML_IdToIndex::m_pItemDataVector = NULL;
+T_VECTOR* CSXML_IdToIndex::m_pItemDataVector = NULL;
 
 TEMPLATE_SPECIALIZATION
 LPCSTR CSXML_IdToIndex::file_str = NULL;
@@ -79,7 +76,7 @@ TEMPLATE_SPECIALIZATION
 CSXML_IdToIndex::~CXML_IdToIndex() {}
 
 TEMPLATE_SPECIALIZATION
-const typename ITEM_DATA* CSXML_IdToIndex::GetById(const shared_str& str_id, bool no_assert)
+const ITEM_DATA* CSXML_IdToIndex::GetById(const shared_str& str_id, bool no_assert)
 {
     T_INIT::InitXmlIdToIndex();
 
@@ -104,7 +101,7 @@ const typename ITEM_DATA* CSXML_IdToIndex::GetById(const shared_str& str_id, boo
 }
 
 TEMPLATE_SPECIALIZATION
-const typename ITEM_DATA* CSXML_IdToIndex::GetByIndex(int index, bool no_assert)
+const ITEM_DATA* CSXML_IdToIndex::GetByIndex(int index, bool no_assert)
 {
     if ((size_t)index >= m_pItemDataVector->size())
     {
@@ -123,7 +120,7 @@ void CSXML_IdToIndex::DeleteIdToIndexData()
 }
 
 TEMPLATE_SPECIALIZATION
-typename void CSXML_IdToIndex::InitInternal()
+void CSXML_IdToIndex::InitInternal()
 {
     VERIFY(!m_pItemDataVector);
     T_INIT::InitXmlIdToIndex();

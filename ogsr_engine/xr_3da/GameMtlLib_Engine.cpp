@@ -8,13 +8,6 @@ void DestroySounds(SoundVec& lst)
     for (auto& it : lst)
         it.destroy();
 }
-/*
-void DestroyMarks(ShaderVec& lst)
-{
-    for (ShaderIt it=lst.begin(); lst.end() != it; ++it)
-        it->destroy();
-}
-*/
 
 void DestroyPSs(PSVec& lst)
 {

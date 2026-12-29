@@ -8,23 +8,19 @@
 
 #pragma once
 
-#include "..\Include/xrRender/KinematicsAnimated.h"
+#include "../Include/xrRender/KinematicsAnimated.h"
 #include "ai/ai_monsters_anims.h"
 
 class CBlend;
 class CAI_Stalker;
 
-#define USE_HEAD_BONE_PART_FAKE
-
 class CStalkerAnimationPair
 {
-#ifdef USE_HEAD_BONE_PART_FAKE
 public:
     enum
     {
         all_bone_parts = u16(0xf),
     };
-#endif // USE_HEAD_BONE_PART_FAKE
 
 public:
     typedef xr_vector<float> ANIMATION_WEIGHTS;
@@ -44,23 +40,10 @@ private:
     MotionID m_array_animation;
     CALLBACKS m_callbacks;
 
-#ifdef DEBUG
-private:
-    LPCSTR m_object_name;
-    LPCSTR m_animation_type_name;
-
-public:
-    bool m_just_started;
-#endif // DEBUG
-
 private:
     void select_animation(const ANIM_VECTOR& array, const ANIMATION_WEIGHTS* weights);
-#ifndef USE_HEAD_BONE_PART_FAKE
-    void play_global_animation(IKinematicsAnimated* skeleton_animated, PlayCallback callback, CAI_Stalker* object, const bool& use_animation_movement_control);
-#else // USE_HEAD_BONE_PART_FAKE
     void play_global_animation(IKinematicsAnimated* skeleton_animated, PlayCallback callback, CAI_Stalker* object, const u32& bone_part,
                                const bool& use_animation_movement_control);
-#endif // USE_HEAD_BONE_PART_FAKE
 
 public:
     IC CStalkerAnimationPair();
@@ -78,19 +61,8 @@ public:
     IC void make_inactual();
 
 public:
-#ifndef USE_HEAD_BONE_PART_FAKE
-    void play(IKinematicsAnimated* skeleton_animated, PlayCallback callback, CAI_Stalker* object, const bool& use_animation_movement_control,
-              bool continue_interrupted_animation = true);
-#else // USE_HEAD_BONE_PART_FAKE
     void play(IKinematicsAnimated* skeleton_animated, PlayCallback callback, CAI_Stalker* object, const bool& use_animation_movement_control,
               bool continue_interrupted_animation = true, const u32& bone_part = all_bone_parts);
-#endif // USE_HEAD_BONE_PART_FAKE
-
-#ifdef DEBUG
-public:
-    IC void set_dbg_info(LPCSTR object_name, LPCSTR animation_type_name);
-    BLEND_ID* blend_id(IKinematicsAnimated* skeleton_animated, BLEND_ID& result) const;
-#endif // DEBUG
 
 public:
     IC const CALLBACK_ID* callback(const CALLBACK_ID& callback) const;

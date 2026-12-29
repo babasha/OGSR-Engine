@@ -6,17 +6,12 @@
 //	Description : ALife smart terrain task
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "alife_smart_terrain_task.h"
 #include "ai_space.h"
 #include "patrol_path_storage.h"
 #include "patrol_path.h"
 #include "patrol_point.h"
-
-#ifdef DEBUG
-#include "level_graph.h"
-#include "game_graph.h"
-#endif
 
 void CALifeSmartTerrainTask::setup_patrol_point(const shared_str& patrol_path_name, const u32& patrol_point_index)
 {

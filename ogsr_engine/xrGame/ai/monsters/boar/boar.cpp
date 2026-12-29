@@ -1,4 +1,4 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "boar.h"
 #include "boar_state_manager.h"
 #include "../../../../Include/xrRender/Kinematics.h"
@@ -93,10 +93,6 @@ void CAI_Boar::Load(LPCSTR section)
     anim().LinkAction(ACT_ATTACK, eAnimAttack);
     anim().LinkAction(ACT_STEAL, eAnimSteal);
     anim().LinkAction(ACT_LOOK_AROUND, eAnimLookAround);
-
-#ifdef DEBUG
-    anim().accel_chain_test();
-#endif
 
     PostLoad(section);
 }

@@ -1,6 +1,8 @@
 #pragma once
 
+#ifdef _MSC_VER
 #include <concurrent_vector.h>
+#endif
 
 // refs
 class ENGINE_API CObject;
@@ -45,7 +47,6 @@ public:
 
     CObject* FindObjectByName(const shared_str& name);
     CObject* FindObjectByName(LPCSTR name);
-    CObject* FindObjectByCLS_ID(CLASS_ID cls);
 
     void Load();
     void Unload();
@@ -87,9 +88,6 @@ public:
 
 public:
     void register_object_to_destroy(CObject* object_to_destroy);
-#ifdef DEBUG
-    bool registered_object_to_destroy(const CObject* object_to_destroy) const;
-#endif // #ifdef DEBUG
 
 private:
     static void dump_list(Objects& v, LPCSTR reason);

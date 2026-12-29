@@ -6,7 +6,7 @@
 //	Description : Eatable item
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "eatable_item.h"
 #include "physic_item.h"
 #include "Level.h"

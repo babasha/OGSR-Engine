@@ -8,6 +8,8 @@
 #include "stdafx.h"
 #include "os_clipboard.h"
 
+#ifdef _MSC_VER
+
 void os_clipboard::copy_to_clipboard(LPCSTR buf)
 {
 	if (!OpenClipboard(nullptr))
@@ -59,3 +61,20 @@ void os_clipboard::paste_from_clipboard(LPSTR buffer, u32 const& buffer_size)
 	GlobalUnlock(hmem);
 	CloseClipboard();
 }
+
+#else
+
+// No system clipboard backend on this platform yet (would need SDL_Get/
+// SetClipboardText or an X11/Wayland integration -- a real subsystem
+// replacement, not a compile shim, same class of deferred decision as
+// input/window in platform-seam-step3-input-keys). Inert stubs so callers
+// (console/chat copy-paste) compile and no-op instead of failing to link.
+void os_clipboard::copy_to_clipboard(LPCSTR) {}
+void os_clipboard::paste_from_clipboard(LPSTR buffer, u32 const& buffer_size)
+{
+    VERIFY(buffer);
+    VERIFY(buffer_size > 0);
+    buffer[0] = 0;
+}
+
+#endif

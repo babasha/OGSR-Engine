@@ -6,7 +6,7 @@
 //	Description : Server base object
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "xrServer_Objects.h"
 #include "xrMessages.h"
 #include "game_base_space.h"
@@ -77,13 +77,6 @@ CSE_Abstract::CSE_Abstract(LPCSTR caSection)
     m_spawn_flags.set(flSpawnSingleItemOnly, TRUE);
     m_spawn_flags.set(flSpawnIfDestroyedOnly, TRUE);
     m_spawn_flags.set(flSpawnInfiniteCount, TRUE);
-    //	m_max_spawn_count			= 1;
-    //	m_spawn_control				= "";
-    //	m_spawn_count				= 0;
-    //	m_last_spawn_time			= 0;
-    //	m_next_spawn_time			= 0;
-    //	m_min_spawn_interval		= 0;
-    //	m_max_spawn_interval		= 0;
     m_ini_file = 0;
 
     if (pSettings->line_exist(caSection, "custom_data"))
@@ -164,12 +157,6 @@ void CSE_Abstract::Spawn_Write(NET_Packet& tNetPacket, BOOL bLocal)
     }
 
     tNetPacket.w(&m_tSpawnID, sizeof(m_tSpawnID));
-    //	tNetPacket.w_float			(m_spawn_probability);
-    //	tNetPacket.w_u32			(m_spawn_flags.get());
-    //	tNetPacket.w_stringZ		(m_spawn_control);
-    //	tNetPacket.w_u32			(m_max_spawn_count);
-    //	tNetPacket.w_u64			(m_min_spawn_interval);
-    //	tNetPacket.w_u64			(m_max_spawn_interval);
 
     // write specific data
     u32 position = tNetPacket.w_tell();
@@ -247,18 +234,11 @@ void CSE_Abstract::load(NET_Packet& tNetPacket)
     u16 client_data_size = (m_wVersion > 93) ? tNetPacket.r_u16() : tNetPacket.r_u8();
     if (client_data_size > 0)
     {
-#ifdef DEBUG
-//		Msg						("SERVER:loading:load:%d bytes:%d:%s",client_data_size,ID,s_name_replace ? s_name_replace : "");
-#endif // DEBUG
         client_data.resize(client_data_size);
         tNetPacket.r(&*client_data.begin(), client_data_size);
     }
     else
     {
-#ifdef DEBUG
-        if (!client_data.empty())
-            Msg("CSE_Abstract::load: client_data is cleared for [%d][%s]", ID, name_replace());
-#endif // DEBUG
         client_data.clear();
     }
 }
@@ -291,18 +271,3 @@ xr_token game_types[] = {{"any game", GAME_ANY},
 
 bool CSE_Abstract::validate() { return (true); }
 
-/**
-void CSE_Abstract::save_update				(NET_Packet &tNetPacket)
-{
-    tNetPacket.w				(&m_spawn_count,sizeof(m_spawn_count));
-    tNetPacket.w				(&m_last_spawn_time,sizeof(m_last_spawn_time));
-    tNetPacket.w				(&m_next_spawn_time,sizeof(m_next_spawn_time));
-}
-
-void CSE_Abstract::load_update				(NET_Packet &tNetPacket)
-{
-    tNetPacket.r				(&m_spawn_count,sizeof(m_spawn_count));
-    tNetPacket.r				(&m_last_spawn_time,sizeof(m_last_spawn_time));
-    tNetPacket.r				(&m_next_spawn_time,sizeof(m_next_spawn_time));
-}
-/**/

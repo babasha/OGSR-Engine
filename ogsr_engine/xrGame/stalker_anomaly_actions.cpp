@@ -6,16 +6,16 @@
 //	Description : Stalker anomaly action classes
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "stalker_anomaly_actions.h"
 #include "ai/stalker/ai_stalker.h"
 #include "script_game_object.h"
 #include "stalker_decision_space.h"
-#include "customzone.h"
+#include "CustomZone.h"
 #include "space_restriction_manager.h"
 #include "space_restriction_bridge.h"
 #include "space_restriction_base.h"
-#include "inventory.h"
+#include "Inventory.h"
 #include "movement_manager_space.h"
 #include "detail_path_manager_space.h"
 #include "memory_manager.h"

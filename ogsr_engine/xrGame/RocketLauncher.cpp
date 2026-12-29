@@ -3,13 +3,13 @@
 //						стреляющих гранатами и ракетами
 //////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "RocketLauncher.h"
 #include "CustomRocket.h"
-#include "xrserver_objects_alife_items.h"
-#include "level.h"
+#include "xrServer_Objects_ALife_Items.h"
+#include "Level.h"
 #include "ai_object_location.h"
-#include "..\xr_3da\IGame_Persistent.h"
+#include "../xr_3da/IGame_Persistent.h"
 
 CRocketLauncher::CRocketLauncher()
 {

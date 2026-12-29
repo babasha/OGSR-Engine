@@ -8,11 +8,12 @@
 // Cluster-LOD page streaming (Stage B) — see vk_cluster_stream.h for the design.
 
 #include "stdafx.h"
+#include "vk_render_view.h"
 #include "vk_cluster_stream.h"
 #include "vk_buffer.h"
 #include "vk_command_buffer.h"
 #include "vk_profiler.h"   // VK_CPU_PROBE — per-frame CPU attribution
-#include "../../xr_3da/device.h"   // Device.dwFrame / dwTimeGlobal
+#include "../../xr_3da/device.h"   // RV().frameIndex / dwTimeGlobal
 #include <unordered_map>
 #include <algorithm>
 #include <thread>
@@ -26,7 +27,6 @@ extern int ps_r_clpage;          // 0 = eager install-all (pre-streaming behavio
 extern int ps_r_clpage_budget;   // MB for the resident page pool (pinned pages always fit)
 extern int ps_r_profiler;
 extern int ps_r_clpage_map;      // pinned install uploads out of a mapping instead of fread
-extern int ps_r_cl_audit;        // heavyweight streaming forensics (white-polygon hunt) — read at level load
 
 namespace VK { namespace ClusterStream {
 
@@ -69,9 +69,7 @@ struct PageState {
     u32 vbByteOff = 0, vbByteSize = 0;   // slice 2: vertex payload in the vb blob
     u32 slot = kNone;        // slot in its type's IB pool
     u32 vbSlot = kNone;      // slot in the VB pool (kNone when raw / eager)
-    u32 lastTouch = 0;       // Device.dwFrame of the last GPU touch (readback)
-    u32 queuedFrame = 0;     // Device.dwFrame when `queued` was set (leak watchdog)
-    u64 hashIb = 0, hashVb = 0;   // payload hashes at install time (GPU slot audit)
+    u32 lastTouch = 0;       // RV().frameIndex of the last GPU touch (readback)
     u8  resident = 0;
     u8  queued = 0;          // read scheduled / in flight / pending install
     xr_vector<u32> entries;  // final-meta entry ids in this page
@@ -154,79 +152,26 @@ xr_vector<u32> s_wl;
 xr_vector<u32> s_groupSeen;
 u32 s_tickEpoch = 0;
 
+// RESIDENCY GENERATION - bumped whenever a page comes in or is evicted.
+// It exists for one consumer that is NOT the renderer: the RT scene builds its
+// BLAS out of whatever is resident AT THAT MOMENT and then never looks again
+// while the player stands still (its stale test knows about camera drift, bubble
+// radius and r_rt_lod - and nothing about streaming). The first build lands
+// seconds after a load, when most of the level has not paged in, so a house the
+// player is standing in can be ABSENT from the traced world and every GI ray
+// flies out through its walls into open sky. One counter is all that pass needs
+// to notice the world changed under it.
+u32 s_resGen = 0;
+u32 s_beforeFrame = 0;
+xr_vector<u32> s_changedEntries;
+
 // Stats
 u32 s_statInstalled = 0, s_statEvicted = 0, s_statStarved = 0, s_statReqs = 0;
 u32 s_statUniq = 0, s_statStuck = 0, s_statStuckG = 0xFFFFFFFFu;   // stuck = dead child group, chase found nothing
 u32 s_statLogLast = 0;
 
-// ---- GPU slot audit (white-polygon hunt 17-07) ------------------------------
-// The remaining bug classes all live past the CPU mirrors: (1) bad bake payload
-// only VISIBLE in streaming (an index past the page's own verts reads valid
-// neighbor verts in the eager blob but garbage in a slot pool), (2) GPU pool
-// bytes differing from what the install staged (copy/staging corruption),
-// (3) GPU bits/slotBase diverging from the host mirror (a lost upload).
-// AuditPagePayload catches (1) at install; the copy-back hash audit catches
-// (2); a forced periodic state re-upload heals-and-fingers (3).
-VkBuffer      s_auditBuf   = VK_NULL_HANDLE;
-VmaAllocation s_auditAlloc = VK_NULL_HANDLE;
-u8*           s_auditPtr   = nullptr;
-struct AuditPending { u32 page = kNone; u32 ibBytes = 0, vbBytes = 0; u32 slot = kNone, vbSlot = kNone; u64 hIb = 0, hVb = 0; };
-AuditPending  s_auditPend[CVulkanCommandManager::FRAMES_IN_FLIGHT];
-u32           s_auditCursor = 1;                 // round-robin over pages
-u32           s_auditOk = 0, s_auditBad = 0;     // cumulative slot verifications
-u32           s_payloadBad = 0, s_payloadBadShown = 0;   // pages failing the install audit
-
-u64 HashBytes(const void* p, size_t n)
-{
-    u64 h = 1469598103934665603ull;
-    const u8* b = (const u8*)p;
-    size_t i = 0;
-    for (; i + 8 <= n; i += 8) { u64 v; memcpy(&v, b + i, 8); h = (h ^ v) * 1099511628211ull; }
-    for (; i < n; ++i) h = (h ^ b[i]) * 1099511628211ull;
-    return h;
-}
-
-// ----------------------------------------------------------------------------
 inline u32 PageType(const PageState& p) { return (p.flags & kPageIB32) ? 1u : 0u; }
 inline u32 IdxPerSlot(u32 type) { return kPageBytes / (type ? 4u : 2u); }
-
-// Deterministic payload audit at install time. A repacked page is self-
-// contained: every index must address a vert INSIDE its own vertex payload
-// (page-local contract, bake v12) and positions must be sane floats. An index
-// past vbByteSize is exactly the "white stretched polygon": in the eager blob
-// it lands on valid neighbor verts (invisible), in a streaming slot it reads
-// whatever the neighboring slot bytes happen to be.
-void AuditPagePayload(u32 page, u32 type, const u8* ib, u32 ibBytes, const u8* vb, u32 vbBytes)
-{
-    if (ibBytes > kPageBytes || vbBytes > kPageVbBytes) {
-        ++s_payloadBad;
-        Msg("![VK ClPage-AUDIT] page %u payload EXCEEDS SLOT: ib %u/%u vb %u/%u — install corrupts the NEIGHBOR slot!",
-            page, ibBytes, kPageBytes, vbBytes, kPageVbBytes);
-        return;
-    }
-    if (!vbBytes) return;   // raw page: absolute indices into the original VB — no page-local contract
-    const u32 vertLimit = vbBytes / kVbStride;
-    u32 badIdx = 0, maxIdx = 0, badVert = 0;
-    if (type) {
-        const u32* idx = (const u32*)ib;
-        for (u32 k = 0; k < ibBytes / 4; ++k) { const u32 v = idx[k]; if (v > maxIdx) maxIdx = v; if (v >= vertLimit) ++badIdx; }
-    } else {
-        const u16* idx = (const u16*)ib;
-        for (u32 k = 0; k < ibBytes / 2; ++k) { const u32 v = idx[k]; if (v > maxIdx) maxIdx = v; if (v >= vertLimit) ++badIdx; }
-    }
-    for (u32 v = 0; v < vertLimit; ++v) {
-        const float* pos = (const float*)(vb + (size_t)v * kVbStride);
-        if (!std::isfinite(pos[0]) || !std::isfinite(pos[1]) || !std::isfinite(pos[2])
-            || fabsf(pos[0]) > 16384.f || fabsf(pos[1]) > 16384.f || fabsf(pos[2]) > 16384.f)
-            ++badVert;
-    }
-    if (badIdx || badVert) {
-        ++s_payloadBad;
-        if (s_payloadBadShown++ < 16)
-            Msg("![VK ClPage-AUDIT] page %u BAD PAYLOAD: %u oob indices (max %u, limit %u), %u insane verts (ib %u vb %u bytes)",
-                page, badIdx, maxIdx, vertLimit, badVert, ibBytes, vbBytes);
-    }
-}
 
 inline bool EntryLive(u32 e)
 {
@@ -243,7 +188,11 @@ inline void UpdateEntryBits(u32 e)
     const u32 word = e >> 4u, shift = (e & 15u) * 2u;
     const u32 old = s_bitsHost[word];
     const u32 nw  = (old & ~(3u << shift)) | (v << shift);
-    if (nw != old) { s_bitsHost[word] = nw; s_stateDirty = true; }
+    if (nw != old) {
+        s_bitsHost[word] = nw;
+        s_stateDirty = true;
+        if (s_active) s_changedEntries.push_back(e);
+    }
 }
 
 inline void WlPush(u32 g)
@@ -308,6 +257,7 @@ void FlipPage(u32 p, bool nowResident)
     PageState& ps = s_pages[p];
     if (ps.resident == (u8)nowResident) return;
     ps.resident = (u8)nowResident;
+    ++s_resGen;
     for (u32 g : ps.groups) {
         s_groups[g].missing += nowResident ? -1 : 1;
         WlPush(g);
@@ -321,6 +271,7 @@ void FlipPage(u32 p, bool nowResident)
 // ----------------------------------------------------------------------------
 void IoThreadMain()
 {
+    set_current_thread_name("VK ClusterIO");   // см. cpu_budget: безымянный поток нечитаем в отчёте
     for (;;) {
         IoJob job;
         {
@@ -353,7 +304,7 @@ u32 AllocSlot(u32 type)
 {
     auto& fl = s_freeSlots[type];
     for (size_t i = 0; i < fl.size(); ++i) {
-        if (Device.dwFrame >= fl[i].retire + kSlotRetireFrames) {
+        if (RV().frameIndex >= fl[i].retire + kSlotRetireFrames) {
             const u32 s = fl[i].slot;
             fl[i] = fl.back(); fl.pop_back();
             return s;
@@ -375,16 +326,16 @@ bool EvictOne(u32 sel)
         PageState& ps = s_pages[p];
         if (!ps.resident || (ps.flags & kPagePinned)) continue;
         if (sel == kSelVB ? ps.vbSlot == kNone : PageType(ps) != sel) continue;
-        if (ps.lastTouch + 8 > Device.dwFrame) continue;   // in the live cut
+        if (ps.lastTouch + 8 > RV().frameIndex) continue;   // in the live cut
         if (ps.lastTouch < bestTouch) { bestTouch = ps.lastTouch; best = p; }
     }
     if (best == kNone) { ++s_statStarved; return false; }
     PageState& ps = s_pages[best];
     FlipPage(best, false);
-    s_freeSlots[PageType(ps)].push_back({ ps.slot, Device.dwFrame });
+    s_freeSlots[PageType(ps)].push_back({ ps.slot, RV().frameIndex });
     ps.slot = kNone;
     if (ps.vbSlot != kNone) {
-        s_freeSlots[kSelVB].push_back({ ps.vbSlot, Device.dwFrame });
+        s_freeSlots[kSelVB].push_back({ ps.vbSlot, RV().frameIndex });
         ps.vbSlot = kNone;
     }
     ++s_statEvicted;
@@ -401,13 +352,6 @@ void DestroyBuffers()
         VK::Vram::DestroyBuffer(VulkanHW.m_Allocator, s_readback, s_readbackAlloc);
         s_readback = VK_NULL_HANDLE; s_readbackAlloc = VK_NULL_HANDLE; s_readbackPtr = nullptr;
     }
-    if (s_auditBuf) {
-        VK::Vram::DestroyBuffer(VulkanHW.m_Allocator, s_auditBuf, s_auditAlloc);
-        s_auditBuf = VK_NULL_HANDLE; s_auditAlloc = VK_NULL_HANDLE; s_auditPtr = nullptr;
-    }
-    for (auto& ap : s_auditPend) ap = AuditPending{};
-    s_auditCursor = 1;
-    s_auditOk = s_auditBad = s_payloadBad = s_payloadBadShown = 0;
 }
 
 } // anonymous namespace
@@ -706,7 +650,7 @@ bool CreatePools(const xr_vector<PageRec>& pages,
 
     xr_strcpy(s_filePath, filePath ? filePath : "");
     s_blobOff[0] = blobOff16; s_blobOff[1] = blobOff32; s_blobOffVb = blobOffVb;
-    const bool haveFile = s_filePath[0] && (s_ioFile = fopen(s_filePath, "rb")) != nullptr;
+    const bool haveFile = s_filePath[0] && (s_ioFile = fopen(XR_OSPATH(s_filePath), "rb")) != nullptr;
     const bool haveRam  = (ramIdx16 && (!blobBytes[0] || ramIdx16->size() * 2 >= blobBytes[0]))
                        && (ramIdx32 && (!blobBytes[1] || ramIdx32->size() * 4 >= blobBytes[1]))
                        && (!vbBlobBytes || (ramVb && ramVb->size() >= vbBlobBytes));
@@ -715,8 +659,8 @@ bool CreatePools(const xr_vector<PageRec>& pages,
         Msg("![VK ClPage] r_clpage=1 but the cluster cache file is unavailable — eager install-all");
     if (!haveFile && !haveRam) { Msg("![VK ClPage] no page data source — cluster path disabled"); Destroy(); return false; }
 
-    // TRANSFER_SRC: the GPU slot audit copies resident slots back for hashing.
-    const VkBufferUsageFlags poolUsage = VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+    const VkBufferUsageFlags poolUsage = VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT
+                                       | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;   // RT world gather reads the pool by address
 
     if (!s_streaming) {
         // ---- Eager: exact-size pools, everything resident (pre-streaming parity) ----
@@ -782,7 +726,8 @@ bool CreatePools(const xr_vector<PageRec>& pages,
                 s_slotCount[kSelVB] = s_slotCount[0] + s_slotCount[1];
                 s_vbPool = xr_new<CVulkanBuffer>();
                 s_vbPool->Create((VkDeviceSize)s_slotCount[kSelVB] * kPageVbBytes,
-                                 VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                                 VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT
+                                 | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
                                  VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE, true);
                 if (!s_vbPool->IsValid()) ok = false;
             }
@@ -915,10 +860,6 @@ bool CreatePools(const xr_vector<PageRec>& pages,
             if (r.sel == kSelVB) s_vbPool->Upload(src, r.size, (VkDeviceSize)r.slot * kPageVbBytes);
             else                 s_pool[r.sel]->Upload(src, r.size, (VkDeviceSize)r.slot * kPageBytes);
             msUpload += _s.GetElapsed_ms_total();
-            if (ps_r_cl_audit) {
-                if (r.sel == kSelVB) s_pages[r.page].hashVb = HashBytes(src, r.size);
-                else                 s_pages[r.page].hashIb = HashBytes(src, r.size);
-            }
         }
         if (mapBase) {
             // Streaming keeps using s_ioFile; this view existed only for the install.
@@ -933,31 +874,6 @@ bool CreatePools(const xr_vector<PageRec>& pages,
             mapBase = nullptr;
         }
 
-        if (ps_r_cl_audit) {
-            // AuditPagePayload validates a page's indices AGAINST its own vertex
-            // payload, so it needs both halves at once — which the file-ordered
-            // install deliberately no longer holds. Re-read the pair per page.
-            // r_cl_audit only: a debug run may pay for a second pass.
-            xr_vector<u8> ib, vb;
-            for (u32 p = 1; p < nPages; ++p) {
-                PageState& ps = s_pages[p];
-                if (!(ps.flags & kPagePinned) || !ps.byteSize) continue;
-                const u32 t = PageType(ps);
-                const u32 vbB = (s_vbPool && ps.vbByteSize) ? ps.vbByteSize : 0;
-                ib.resize(ps.byteSize);
-                vb.resize(vbB);
-                auto grab = [&](u64 off, void* dst, u32 size, const u8* ram, u64 ramBase) {
-                    if (!size) return true;
-                    if (haveRam) { memcpy(dst, ram + (off - ramBase), size); return true; }
-                    return s_ioFile && _fseeki64(s_ioFile, (long long)off, SEEK_SET) == 0
-                        && fread(dst, 1, size, s_ioFile) == size;
-                };
-                const u8* ramIb = t ? (const u8*)ramIdx32->data() : (const u8*)ramIdx16->data();
-                if (!grab(s_blobOff[t] + ps.byteOff, ib.data(), ps.byteSize, ramIb, s_blobOff[t])) continue;
-                if (vbB && !grab(s_blobOffVb + ps.vbByteOff, vb.data(), vbB, haveRam ? (const u8*)ramVb->data() : nullptr, s_blobOffVb)) continue;
-                AuditPagePayload(p, t, ib.data(), ps.byteSize, vbB ? vb.data() : nullptr, vbB);
-            }
-        }
         s_pages[0].resident = 1;
         // ⭐ 0-byte pages have nothing to stream — but a NON-PINNED one could
         // never become resident (want() skips empty pages, the installer never
@@ -1002,7 +918,8 @@ bool CreatePools(const xr_vector<PageRec>& pages,
     if (!s_streaming && vbBlobBytes) {
         constexpr u64 kChunk = 64ull << 20;
         s_vbPool = xr_new<CVulkanBuffer>();
-        s_vbPool->Create(vbBlobBytes, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+        s_vbPool->Create(vbBlobBytes, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT
+                                       | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
                          VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE, true);
         if (!s_vbPool->IsValid())
             { Msg("![VK ClPage] vb pool alloc failed (%llu MB)", (unsigned long long)(vbBlobBytes >> 20)); Destroy(); return false; }
@@ -1173,6 +1090,7 @@ bool BuildState(const xr_vector<GpuMeshMeta>& finalMeta)
     for (u32 i = 0; i < s_total; ++i) UpdateEntryBits(i);   // entries outside any group too
     s_groupSeen.assign(s_groups.size(), 0u);                 // want-chase epoch array
     s_tickEpoch = 0;
+    s_resGen    = 0;
     msLive = _s.GetElapsed_ms_total();
     _s.Start();
 
@@ -1218,22 +1136,10 @@ bool BuildState(const xr_vector<GpuMeshMeta>& finalMeta)
                 { Msg("![VK ClPage] readback alloc failed"); Destroy(); return false; }
             s_readbackPtr = (u8*)ai.pMappedData;
             memset(s_readbackPtr, 0, (size_t)(s_readbackStride * F));
-        }
-        if (ps_r_cl_audit) {
-            // GPU slot audit: one resident page copied back per frame, re-hashed
-            // a full FIF cycle later against its install-time hash. Non-fatal.
-            VkBufferCreateInfo bci{ VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
-            bci.size = (VkDeviceSize)F * (kPageBytes + kPageVbBytes);
-            bci.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-            bci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-            VmaAllocationCreateInfo aci{};
-            aci.usage = VMA_MEMORY_USAGE_AUTO;
-            aci.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
-            VmaAllocationInfo ai{};
-            if (VK::Vram::CreateBuffer(VulkanHW.m_Allocator, &bci, &aci, &s_auditBuf, &s_auditAlloc, &ai) == VK_SUCCESS && ai.pMappedData)
-                s_auditPtr = (u8*)ai.pMappedData;
-            else
-                Msg("![VK ClPage] audit buffer alloc failed — GPU slot audit disabled");
+            if (vmaFlushAllocation(VulkanHW.m_Allocator, s_readbackAlloc, 0, VK_WHOLE_SIZE) != VK_SUCCESS) {
+                Msg("![VK ClPage] readback init flush failed");
+                Destroy(); return false;
+            }
         }
         s_stagePages = xr_new<CVulkanBuffer>();
         s_stagePages->Create((VkDeviceSize)F * kMaxInstallsTick * (kPageBytes + kPageVbBytes), VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VMA_MEMORY_USAGE_AUTO_PREFER_HOST);
@@ -1263,13 +1169,17 @@ void Destroy()
     }
     if (s_ioFile) { fclose(s_ioFile); s_ioFile = nullptr; }
     s_ioQueue.clear(); s_ioDone.clear(); s_doneBacklog.clear(); s_ops.clear(); s_wl.clear();
+    // A partial build can still have pool uploads recorded or in flight.
+    if (!s_active && (s_pool[0] || s_pool[1] || s_vbPool || s_bits))
+        CommandManager.FlushUploadsAndWait();
     DestroyBuffers();
-    s_pages.clear(); s_groups.clear(); s_groupSeen.clear(); s_tickEpoch = 0;
+    s_pages.clear(); s_groups.clear(); s_groupSeen.clear(); s_tickEpoch = 0; s_resGen = 0;
     s_entryPage.clear(); s_entryMember.clear(); s_entryChild.clear();
     s_bitsHost.clear(); s_slotBaseHost.clear();
     s_freeSlots[0].clear(); s_freeSlots[1].clear(); s_freeSlots[2].clear();
     s_slotCount[0] = s_slotCount[1] = s_slotCount[2] = 0;
     s_blobOffVb = 0;
+    s_changedEntries.clear(); s_beforeFrame = 0;
     s_active = s_streaming = false; s_total = 0; s_stateDirty = false;
     s_filePath[0] = 0;
 }
@@ -1284,19 +1194,21 @@ VkBuffer SlotBaseBuffer() { return s_slotBase ? s_slotBase->GetHandle() : VK_NUL
 VkBuffer RequestBuffer()  { return s_requests ? s_requests->GetHandle() : VK_NULL_HANDLE; }
 VkBuffer TouchedBuffer()  { return s_touched  ? s_touched->GetHandle()  : VK_NULL_HANDLE; }
 const u32* HostBits()     { return s_active   ? s_bitsHost.data()       : nullptr; }
-const u32* HostSlotBase(u32& count)
+bool ChangedInSphere(u32 generation, const Fvector& center, float radius)
 {
-    count = (u32)s_slotBaseHost.size();
-    return s_active && count ? s_slotBaseHost.data() : nullptr;
+    if (generation == s_resGen) return false;
+    if (generation != s_beforeFrame) return true; // cache skipped a streaming update
+    const auto& meta = WorldGPU::HostMeta();
+    for (u32 e : s_changedEntries) {
+        if (e >= meta.size()) return true;
+        const auto& m = meta[e];
+        const float reach = radius + m.sphere_R;
+        if (m.sphere_P.distance_to_sqr(center) <= reach * reach) return true;
+    }
+    return false;
 }
-void DebugPageInfo(u32 page, u32& resident, u32& slot, u32& vbSlot)
-{
-    resident = 0; slot = kNone; vbSlot = kNone;
-    if (!s_active || page >= (u32)s_pages.size()) return;
-    resident = s_pages[page].resident;
-    slot = s_pages[page].slot;
-    vbSlot = s_pages[page].vbSlot;
-}
+
+u32 ResidencyGen()        { return s_resGen; }
 
 // White-polygon hunt: dump WHY an entry's cohort is broken — the member group
 // (gates this entry's drawable bit) and the child group (its leaf bit), with
@@ -1333,10 +1245,12 @@ void DebugEntryChain(u32 e)
 void Frame()
 {
     VK::Vram::Scope _vram_scope("Clusters");
+    s_beforeFrame = s_resGen;
+    s_changedEntries.clear();
     if (!s_active || !s_streaming) return;
     VK_CPU_PROBE("ClPage");
     const u32 frame = CommandManager.GetCurrentFrame();
-    const u32 now   = Device.dwFrame;
+    const u32 now   = RV().frameIndex;
 
     // ---- 1) Decode the fence-proven feedback slot (requests + touched) ----------
     xr_vector<std::pair<u32, u32>> wants;   // (page, urgency)
@@ -1453,12 +1367,6 @@ void Frame()
             }
         }
         ps.slot = slot; ps.vbSlot = vbSlot; ps.queued = 0; ps.lastTouch = now;
-        if (ps_r_cl_audit) {
-            ps.hashIb = HashBytes(d.data.data(), ps.byteSize);
-            ps.hashVb = vbBytes ? HashBytes(d.data.data() + ps.byteSize, vbBytes) : 0;
-            AuditPagePayload(d.page, t, d.data.data(), ps.byteSize,
-                             vbBytes ? d.data.data() + ps.byteSize : nullptr, vbBytes);
-        }
         s_slotBaseHost[2 * d.page] = slot * IdxPerSlot(t);
         if (vbBytes) s_slotBaseHost[2 * d.page + 1] = vbSlot * kVbSlotVerts;
         FlipPage(d.page, true);
@@ -1480,7 +1388,6 @@ void Frame()
         for (auto& w : wants) {
             if (s_ioQueue.size() >= kMaxIoInflight) break;
             s_pages[w.first].queued = 1;
-            s_pages[w.first].queuedFrame = now;
             s_ioQueue.push_back({ w.first, w.second });
         }
         // The worker pops from the BACK — keep the queue ascending by urgency.
@@ -1503,19 +1410,12 @@ void Frame()
     }
 
     // ---- Stats (throttled) -------------------------------------------------------
-    if (Device.dwTimeGlobal > s_statLogLast + 3000) {
-        s_statLogLast = Device.dwTimeGlobal;
+    if (RV().dwTimeGlobal > s_statLogLast + 3000) {
+        s_statLogLast = RV().dwTimeGlobal;
         const bool loud = ps_r_profiler > 0;
 
-        // Queued-leak watchdog: a page flagged `queued` must pass through the IO
-        // thread within moments; ~15s without delivery = a leaked flag silently
-        // blocking every future want() of that page — re-arm it and say so.
-        u32 leaked = 0;
-        for (u32 p = 1; p < (u32)s_pages.size(); ++p) {
-            PageState& ps = s_pages[p];
-            if (ps.queued && !ps.resident && now > ps.queuedFrame + 900) { ps.queued = 0; ++leaked; }
-        }
-
+        // A page can legitimately wait in the install backlog indefinitely.
+        // Only failed reads and completed installs clear queued.
 
         // Deep forensics for the stuck web BEFORE the resync heals it: walk the
         // dead closure and classify — a group with real missing pages (chase/IO
@@ -1549,9 +1449,8 @@ void Frame()
         // Runs regardless of the profiler (the game must converge either way).
         u32 fixedMiss = 0, liveFlips = 0;
         FullResync(fixedMiss, liveFlips);
-        if (fixedMiss || liveFlips || leaked)
-            Msg("[VK ClPage]   resync: %u miss-counters fixed, %u live flips, %u queued leaks re-armed",
-                fixedMiss, liveFlips, leaked);
+        if (fixedMiss || liveFlips)
+            Msg("[VK ClPage]   resync: %u miss-counters fixed, %u live flips", fixedMiss, liveFlips);
 
         // White-polygon hunt: force a FULL bits+slotBase re-upload every stats
         // tick (~240 KB / 3 s). The CPU draw-contract validator only sees the
@@ -1559,70 +1458,6 @@ void Frame()
         // a cmd that never reached the queue), nothing else would resync it.
         // A hole that now heals within ~3 s fingers exactly that class.
         s_stateDirty = true;
-
-        // ---- DRAW-CONTRACT VALIDATOR (white-polygon desync hunt) ----------------
-        // Every entry the cull will DRAW (drawable bit0) reads its vertices from
-        // pageSlotBase[2*page+1] + first_vertex. This checks — on the ACTUAL CPU
-        // state that RecordFrameOps uploads — that each drawable entry's page is
-        // resident with a VB base that matches its live VB slot (repacked) or 0
-        // (raw). A violation here IS the garbage-vertex bug, surviving the resync.
-        if (ps_r_cl_audit) {
-            u32 badRes = 0, badVbSlot = 0, staleBase = 0, rawNonzero = 0, staleIb = 0, badSlot = 0, shown = 0;
-            for (u32 e = 0; e < s_total; ++e) {
-                const u32 word = e >> 4u, shift = (e & 15u) * 2u;
-                if (((s_bitsHost[word] >> shift) & 1u) == 0u) continue;   // not drawable
-                const u32 p = s_entryPage[e];
-                if (p >= (u32)s_pages.size()) continue;
-                const PageState& ps = s_pages[p];
-                const bool hasVB = s_vbPool && ps.vbByteSize > 0;
-                if (!ps.resident) {
-                    ++badRes;
-                    if (shown++ < 10) Msg("![VK ClVB-RT] drawable entry %u page %u NOT resident (slot=%u vbSlot=%u)", e, p, ps.slot, ps.vbSlot);
-                    continue;
-                }
-                // IB base [2p]: firstIndex = pageSlotBase[2p] + ib_first. A stale IB
-                // base after slot reuse points indices into ANOTHER page's slot →
-                // wrong vertices → stretched polygon. Pinned/eager pages have a
-                // fixed base and no live slot — skip the slot-derived check for them.
-                if (ps.byteSize > 0) {
-                    if (ps.slot == kNone) {
-                        ++badSlot;
-                        if (shown++ < 10) Msg("![VK ClVB-RT] drawable entry %u page %u resident but slot=NONE (has IB payload)", e, p);
-                    } else {
-                        const u32 wantIb = ps.slot * IdxPerSlot(PageType(ps));
-                        if (s_slotBaseHost[2 * p] != wantIb) {
-                            ++staleIb;
-                            if (shown++ < 10) Msg("![VK ClVB-RT] drawable entry %u page %u STALE IB base: host=%u want=%u (slot=%u type=%u)",
-                                                  e, p, s_slotBaseHost[2 * p], wantIb, ps.slot, PageType(ps));
-                        }
-                    }
-                }
-                if (hasVB) {
-                    if (ps.vbSlot == kNone) {
-                        ++badVbSlot;
-                        if (shown++ < 10) Msg("![VK ClVB-RT] drawable entry %u page %u resident but vbSlot=NONE (has VB payload)", e, p);
-                    } else {
-                        const u32 want = ps.vbSlot * kVbSlotVerts;
-                        if (s_slotBaseHost[2 * p + 1] != want) {
-                            ++staleBase;
-                            if (shown++ < 10) Msg("![VK ClVB-RT] drawable entry %u page %u STALE VB base: host=%u want=%u (vbSlot=%u)",
-                                                  e, p, s_slotBaseHost[2 * p + 1], want, ps.vbSlot);
-                        }
-                    }
-                } else if (s_slotBaseHost[2 * p + 1] != 0u) {
-                    ++rawNonzero;
-                    if (shown++ < 10) Msg("![VK ClVB-RT] drawable entry %u page %u is RAW but VB base=%u (should be 0)",
-                                          e, p, s_slotBaseHost[2 * p + 1]);
-                }
-            }
-            if (badRes || badVbSlot || staleBase || rawNonzero || staleIb || badSlot)
-                Msg("![VK ClVB-RT] ^^ draw-contract violations: notResident=%u noSlot=%u staleIB=%u noVbSlot=%u staleVB=%u rawNonzero=%u (THIS is the bug)",
-                    badRes, badSlot, staleIb, badVbSlot, staleBase, rawNonzero);
-            else
-                Msg("[VK ClVB-RT] draw-contract OK: all drawable entries have resident pages + matching IB/VB bases");
-            Msg("[VK ClPage] gpu-audit: %u slots verified, %u MISMATCHED | payload-bad pages %u",
-                s_auditOk, s_auditBad, s_payloadBad);
-        }
 
         if (loud) {
             u32 res = 0; u64 resB = 0;
@@ -1654,34 +1489,6 @@ void RecordFrameOps(VkCommandBuffer cmd, u32 frameSlot)
         vkCmdPipelineBarrier(cmd, ss, ds, 0, 1, &mb, 0, nullptr, 0, nullptr);
     };
 
-    // ---- GPU slot audit: verify the copy-back this frame slot recorded a full
-    // FIF cycle ago (its fence is proven waited before re-recording). The slot
-    // bytes on the GPU must re-hash to exactly what the install staged.
-    if (s_auditPtr) {
-        AuditPending& ap = s_auditPend[frameSlot];
-        if (ap.page != kNone && ap.page < (u32)s_pages.size()) {
-            const PageState& ps = s_pages[ap.page];
-            // Same payload still resident in the SAME slots? (an evict+reinstall
-            // between record and verify would read another page's slot bytes)
-            if (ps.resident && ps.slot == ap.slot && ps.vbSlot == ap.vbSlot
-                && ps.hashIb == ap.hIb && ps.hashVb == ap.hVb) {
-                const VkDeviceSize base = (VkDeviceSize)frameSlot * (kPageBytes + kPageVbBytes);
-                vmaInvalidateAllocation(VulkanHW.m_Allocator, s_auditAlloc, base, kPageBytes + kPageVbBytes);
-                const u8* rb = s_auditPtr + (size_t)base;
-                const bool okIb = !ap.ibBytes || HashBytes(rb, ap.ibBytes) == ap.hIb;
-                const bool okVb = !ap.vbBytes || HashBytes(rb + kPageBytes, ap.vbBytes) == ap.hVb;
-                if (okIb && okVb) ++s_auditOk;
-                else {
-                    ++s_auditBad;
-                    Msg("![VK ClPage-GPU] page %u (slot %u vbSlot %u, ib %u vb %u bytes): GPU BYTES != installed payload (ib %s, vb %s) — slot data corruption CONFIRMED",
-                        ap.page, ps.slot, ps.vbSlot, ap.ibBytes, ap.vbBytes,
-                        okIb ? "ok" : "BAD", okVb ? "ok" : "BAD");
-                }
-            }
-            ap.page = kNone;
-        }
-    }
-
     // ---- Feedback resolve: copy LAST frames' request/touched data out, reset ----
     barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
             VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
@@ -1692,8 +1499,10 @@ void RecordFrameOps(VkCommandBuffer cmd, u32 frameSlot)
         VkBufferCopy r1{ 0, dst + (VkDeviceSize)(1 + kMaxRequests) * 4, (VkDeviceSize)s_touchedWords * 4 };
         vkCmdCopyBuffer(cmd, s_touched->GetHandle(), s_readback, 1, &r1);
     }
-    barrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT,
-            VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+    // Make the resolved slot visible to the host as well as ordering the reset.
+    barrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
+            VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_HOST_BIT,
+            VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_HOST_READ_BIT);
     vkCmdFillBuffer(cmd, s_requests->GetHandle(), 0, 4, 0u);   // reset the append counter
     vkCmdFillBuffer(cmd, s_touched->GetHandle(), 0, VK_WHOLE_SIZE, 0u);
 
@@ -1735,34 +1544,6 @@ void RecordFrameOps(VkCommandBuffer cmd, u32 frameSlot)
         VkBufferCopy c1{ srcBase + (VkDeviceSize)bitsWords * 4, 0, (VkDeviceSize)nPages * 4 };
         vkCmdCopyBuffer(cmd, s_stageState->GetHandle(), s_slotBase->GetHandle(), 1, &c1);
         s_stateDirty = false;
-    }
-
-    // ---- GPU slot audit: schedule the next copy-back (one resident page/frame).
-    // Recorded AFTER the installs so a page installed this very frame reads its
-    // post-install bytes (transfer→transfer barrier orders the copies).
-    if (s_auditPtr && s_pages.size() > 1) {
-        const u32 nP = (u32)s_pages.size();
-        u32 pick = kNone;
-        for (u32 step = 0; step < nP - 1; ++step) {
-            const u32 p = 1 + (s_auditCursor - 1 + step) % (nP - 1);
-            const PageState& ps = s_pages[p];
-            if (!ps.resident || !ps.byteSize || ps.slot == kNone) continue;
-            pick = p; s_auditCursor = p + 1; break;
-        }
-        if (pick != kNone) {
-            const PageState& ps = s_pages[pick];
-            const u32 vbB = (s_vbPool && ps.vbSlot != kNone) ? ps.vbByteSize : 0;
-            barrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
-                    VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
-            const VkDeviceSize dstBase = (VkDeviceSize)frameSlot * (kPageBytes + kPageVbBytes);
-            VkBufferCopy a{ (VkDeviceSize)ps.slot * kPageBytes, dstBase, ps.byteSize };
-            vkCmdCopyBuffer(cmd, s_pool[PageType(ps)]->GetHandle(), s_auditBuf, 1, &a);
-            if (vbB) {
-                VkBufferCopy av{ (VkDeviceSize)ps.vbSlot * kPageVbBytes, dstBase + kPageBytes, vbB };
-                vkCmdCopyBuffer(cmd, s_vbPool->GetHandle(), s_auditBuf, 1, &av);
-            }
-            s_auditPend[frameSlot] = { pick, ps.byteSize, vbB, ps.slot, ps.vbSlot, ps.hashIb, ps.hashVb };
-        }
     }
 
     barrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,

@@ -6,7 +6,7 @@
 //	Description : debug renderer
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "debug_renderer.h"
 #include "HUDManager.h"
 #include "Actor_Flags.h"

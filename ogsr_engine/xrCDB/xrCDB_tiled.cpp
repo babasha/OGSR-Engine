@@ -1,6 +1,7 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 
 #include "xrCDB_tiled.h"
+#include "../xrCore/pinned_worker.h" // the tile preload thread (core 2 on the Switch)
 
 #include <cstdio>
 #include <algorithm>
@@ -10,6 +11,20 @@
 
 using namespace CDB;
 using namespace Opcode;
+
+// cdb_cache_read_threads (registered in xr_ioc_cmd.cpp). The cache hit reads ~1.3
+// GB of verts and tris; one fread does it at ~5 GB/s with fifteen cores idle.
+// 0 = map the file instead of copying it (the default); >=1 = copy it on that
+// many readers, which is what the measurement compares against.
+int g_cdb_cache_read_threads = 0;
+
+// cdb_tile_preload_mb (xr_ioc_cmd.cpp): a level whose whole tile tree fits in
+// this many MB reads it on a background thread right after the cache hit.
+// 📏08-10-2026 Switch v232: Cordon (16 tiles, 53 MB) was read on DEMAND during
+// the save load -- the first collision query in each tile (a stalker's
+// activation box coming online) read 2-8 MB from the SD synchronously, 99-145 ms
+// each, on the loading path. 0 = off (demand loads only, as before).
+int g_cdb_tile_preload_mb = 256;
 
 // ============================================================================
 // Cache file: header | verts | tris | directory | per-tile node blobs.
@@ -68,6 +83,98 @@ bool write_all(FILE* f, const void* data, size_t bytes)
         bytes -= chunk;
     }
     return true;
+}
+
+// Vertices and triangles are the two big blocks in the cache: 34M verts and 61M
+// tris on pripyat_full, ~1.3 GB, and one fread pulls them in at ~5 GB/s while
+// fifteen cores wait. They are contiguous on disk and the destination is a fresh
+// allocation, so a split is just N handles seeking to N offsets -- and it also
+// spreads the first-touch faults on the destination, which are half the cost.
+bool read_range(const char* path, u64 offset, void* dst, size_t bytes)
+{
+    FILE* f = fopen(XR_OSPATH(path), "rb");
+    if (!f)
+        return false;
+    bool ok = (0 == _fseeki64(f, (s64)offset, SEEK_SET));
+    u8* p = (u8*)dst;
+    while (ok && bytes)
+    {
+        const size_t chunk = std::min<size_t>(bytes, 64u << 20);
+        ok = (fread(p, 1, chunk, f) == chunk);
+        p += chunk;
+        bytes -= chunk;
+    }
+    fclose(f);
+    return ok;
+}
+
+bool read_parallel(const char* path, u64 offset, void* dst, size_t bytes, u32 threads)
+{
+    if (threads <= 1 || bytes < (32u << 20))
+        return read_range(path, offset, dst, bytes);
+
+    const size_t grain = (bytes + threads - 1) / threads;
+    xr_vector<std::thread> pool;
+    std::atomic<bool> ok{true};
+    pool.reserve(threads);
+    for (u32 i = 1; i < threads; ++i)
+    {
+        const size_t lo = std::min<size_t>(bytes, (size_t)i * grain);
+        const size_t hi = std::min<size_t>(bytes, lo + grain);
+        if (lo >= hi)
+            break;
+        pool.emplace_back([&, lo, hi] {
+            if (!read_range(path, offset + lo, (u8*)dst + lo, hi - lo))
+                ok.store(false, std::memory_order_relaxed);
+        });
+    }
+    if (!read_range(path, offset, dst, std::min<size_t>(bytes, grain)))
+        ok.store(false, std::memory_order_relaxed);
+    for (auto& t : pool)
+        t.join();
+    return ok.load(std::memory_order_relaxed);
+}
+
+// The cache's verts and tris do not have to be COPIED into the process at all:
+// they are 1.3 GB of read-only data sitting contiguously in a file, which is what
+// a mapped view is for. The load then costs three syscalls instead of 1.3 GB of
+// reading, and the pages arrive on a warm-up thread that nobody waits for.
+// (Nothing writes to them after the bake — the material remap the build callback
+// applies is baked INTO the cache file.)
+std::thread s_warmer;
+std::atomic<u32> s_warmSink{0};
+
+void* MapCacheStorage(const char* path, u64 warmFrom, u64 warmBytes)
+{
+    HANDLE file = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE)
+        return nullptr;
+    HANDLE map = CreateFileMapping(file, nullptr, PAGE_READONLY, 0, 0, nullptr);
+    if (!map)
+    {
+        CloseHandle(file);
+        return nullptr;
+    }
+    // Only the header + verts + tris: the tile trees after them are read per tile
+    // through the FILE*. 📏08-10-2026 Switch v234: mmap there is a read of the
+    // whole range, and a whole-file view read Cordon's 55 MB of tile trees at
+    // st_loading_cform (85 MB in 1279 ms) only for the tiles to read them again.
+    void* view = MapViewOfFile(map, FILE_MAP_READ, 0, 0, size_t(warmFrom + warmBytes));
+    CloseHandle(map);    // the view keeps its own reference
+    CloseHandle(file);
+    if (!view)
+        return nullptr;
+
+    // Fault the collision data in behind the load instead of during it. A query
+    // that arrives first still works — it just faults its own page.
+    const u8* base = (const u8*)view;
+    s_warmer = std::thread([base, warmFrom, warmBytes] {
+        u32 sink = 0;
+        for (u64 o = warmFrom; o < warmFrom + warmBytes; o += 4096)
+            sink += base[o];
+        s_warmSink.fetch_add(sink, std::memory_order_relaxed);
+    });
+    return view;
 }
 
 bool read_all(FILE* f, void* data, size_t bytes)
@@ -165,7 +272,7 @@ bool save_tiled(TILE_GRID& G, const char* path, u64 key)
 
     string_path tmp;
     xr_sprintf(tmp, "%s.tmp", path);
-    FILE* f = fopen(tmp, "wb");
+    FILE* f = fopen(XR_OSPATH(tmp), "wb");
     if (!f)
         return false;
 
@@ -209,16 +316,17 @@ bool save_tiled(TILE_GRID& G, const char* path, u64 key)
             G.tiles[i].file_offset = dir[i].offset;
     }
 
-    fclose(f);
+    if (fclose(f) != 0)
+        ok = false;
     if (!ok)
     {
-        remove(tmp);
+        remove(XR_OSPATH(tmp));
         return false;
     }
-    remove(path); // rename() refuses to overwrite
-    if (0 != rename(tmp, path))
+    remove(XR_OSPATH(path)); // rename() refuses to overwrite
+    if (0 != rename(XR_OSPATH(tmp), XR_OSPATH(path)))
     {
-        remove(tmp);
+        remove(XR_OSPATH(tmp));
         return false;
     }
     return true;
@@ -345,8 +453,19 @@ bool TILE_GRID::make_ready(TILE& t, bool sync)
     if (sync)
         stat_sync_loads.fetch_add(1, std::memory_order_relaxed);
 
+    CTimer timer;
+    timer.Start();
     if (load_tile(t))
+    {
+        // [CDB tiles] sync load: a query stood waiting for this read (the loading
+        // path during a save load, a frame in the game)
+        static std::atomic<u32> s_logged{0};
+        const u32 ms = timer.GetElapsed_ms();
+        if (sync && ms >= 5 && s_logged.fetch_add(1, std::memory_order_relaxed) < 64)
+            Msg("~ [CDB tiles] sync load: tile %u, %.1f MB in %u ms (the query waited)", u32(&t - tiles.get()),
+                t.nb_nodes * sizeof(AABBNoLeafNode) / (1024.f * 1024.f), ms);
         return true;
+    }
 
     Msg("![CDB tiles] tile load FAILED (offset %llu, %u nodes) — rebuilding from resident tris", t.file_offset, t.file_nodes);
     if (rebuild_tile(t))
@@ -354,6 +473,59 @@ bool TILE_GRID::make_ready(TILE& t, bool sync)
 
     Msg("![CDB tiles] tile REBUILD failed — collision hole possible!");
     return false;
+}
+
+void TILE_GRID::preload_all(const Fvector* focus)
+{
+    if (g_cdb_tile_preload_mb <= 0 || !file)
+        return;
+    size_t total = 0;
+    xr_vector<u32> order;
+    for (u32 i = 0, n = nx * nz; i < n; ++i)
+        if (tiles[i].file_nodes)
+        {
+            total += (size_t)tiles[i].file_nodes * sizeof(AABBNoLeafNode);
+            order.push_back(i);
+        }
+    const u32 count = u32(order.size());
+    if (!count)
+        return;
+    // 📏08-10-2026 Switch v235: in index order the first stalker query still beat
+    // the preload to its tile (149 ms sync load) -- nearest to the player first.
+    if (focus)
+    {
+        const float fx = focus->x, fz = focus->z;
+        auto dist2 = [this, fx, fz](u32 i) {
+            const float cx = origin_x + (float(i % nx) + 0.5f) * tile_size, cz = origin_z + (float(i / nx) + 0.5f) * tile_size;
+            return (cx - fx) * (cx - fx) + (cz - fz) * (cz - fz);
+        };
+        std::sort(order.begin(), order.end(), [&](u32 a, u32 b) { return dist2(a) < dist2(b); });
+    }
+    if (total > (size_t(g_cdb_tile_preload_mb) << 20))
+    {
+        Msg("[CDB tiles] preload skipped: %u tiles, %.1f MB > cdb_tile_preload_mb %d", count, total / (1024.f * 1024.f), g_cdb_tile_preload_mb);
+        return;
+    }
+    if (prefetch_inflight.exchange(true))
+        return;
+
+    // Core 2 at background priority: this thread mostly waits for the SD, and
+    // core 0 is the loading main thread's (libnx puts new threads there).
+    static PinnedWorker* s_worker = new PinnedWorker(2, 0x3B);
+    s_worker->Run([this, total, count, order = std::move(order)] {
+        CTimer timer;
+        timer.Start();
+        u32 loaded = 0;
+        for (const u32 i : order)
+        {
+            TILE& t = tiles[i];
+            if (t.file_nodes && t.state.load(std::memory_order_acquire) != TILE::S_READY && make_ready(t, false /*prefetch*/))
+                ++loaded;
+        }
+        Msg("[CDB tiles] preload: %u of %u tiles (%.1f MB) in %u ms on the side | demand loads meanwhile %u", loaded, count, total / (1024.f * 1024.f),
+            timer.GetElapsed_ms(), stat_sync_loads.load(std::memory_order_relaxed));
+        prefetch_inflight.store(false, std::memory_order_release);
+    });
 }
 
 void TILE_GRID::update_streaming(const Fvector& focus, size_t budget_bytes, float bubble_radius, BOOL verbose)
@@ -563,7 +735,7 @@ bool MODEL::build_tiled(const Fvector* V, size_t Vcnt, const TRI* T, size_t Tcnt
     timer.Start();
     if (save_tiled(*G, cache_path, key))
     {
-        G->file = fopen(cache_path, "rb");
+        G->file = fopen(XR_OSPATH(cache_path), "rb");
         Msg("[CDB tiles] baked %ux%u tiles (%u tris, dup %.2f%%): bin %u ms, build %u ms, save %u ms | tree %.1f MB", G->nx, G->nz, (u32)tris_count,
             totalRefs ? 100.f * float(totalRefs - tris_count) / float(tris_count) : 0.f, binMs, buildMs, timer.GetElapsed_ms(),
             G->resident_bytes.load() / (1024.f * 1024.f));
@@ -580,7 +752,7 @@ bool MODEL::cache_load_tiled(const char* cache_path, u64 key)
 {
     R_ASSERT(S_INIT == status);
 
-    FILE* f = fopen(cache_path, "rb");
+    FILE* f = fopen(XR_OSPATH(cache_path), "rb");
     if (!f)
         return false;
 
@@ -596,11 +768,43 @@ bool MODEL::cache_load_tiled(const char* cache_path, u64 key)
         if (!h.verts_count || !h.tris_count || !h.nx || !h.nz || h.nx * h.nz > kMaxTiles || h.tile_size < 16.f)
             break;
 
+        CTimer _t; _t.Start();
         verts_count = (size_t)h.verts_count;
-        verts = xr_alloc<Fvector>(verts_count);
-        tris_count = (size_t)h.tris_count;
-        tris = xr_alloc<TRI>(tris_count);
-        if (!read_all(f, verts, verts_count * sizeof(Fvector)) || !read_all(f, tris, tris_count * sizeof(TRI)))
+        tris_count  = (size_t)h.tris_count;
+        const size_t vBytes = verts_count * sizeof(Fvector);
+        const size_t tBytes = tris_count * sizeof(TRI);
+
+        // Map the file and point the two arrays into it (g_cdb_cache_read_threads
+        // 0 = map, >=1 = the old copy on that many readers, kept for the A/B).
+        // The header is 4-aligned and so are Fvector and TRI, so the view's own
+        // 64 KB alignment is enough for both.
+        if (g_cdb_cache_read_threads == 0)
+        {
+            storage_view = MapCacheStorage(cache_path, sizeof(h), vBytes + tBytes);
+            if (!storage_view)
+                break;
+            verts = (Fvector*)((u8*)storage_view + sizeof(h));
+            tris  = (TRI*)((u8*)storage_view + sizeof(h) + vBytes);
+            Msg("[load step]   CDB cache map: %u MB verts + %u MB tris mapped in %u ms (warming behind the load)",
+                (u32)(vBytes >> 20), (u32)(tBytes >> 20), _t.GetElapsed_ms());
+        }
+        else
+        {
+            verts = xr_alloc<Fvector>(verts_count);
+            tris  = xr_alloc<TRI>(tris_count);
+            const u32 msAlloc = _t.GetElapsed_ms();
+            const u32 nrd = (u32)std::min(16, g_cdb_cache_read_threads);
+            _t.Start();
+            if (!read_parallel(cache_path, sizeof(h), verts, vBytes, nrd))
+                break;
+            const u32 msVerts = _t.GetElapsed_ms();
+            _t.Start();
+            if (!read_parallel(cache_path, sizeof(h) + vBytes, tris, tBytes, nrd))
+                break;
+            Msg("[load step]   CDB cache read: alloc %u | verts %u ms (%u MB) | tris %u ms (%u MB) on %u readers",
+                msAlloc, msVerts, (u32)(vBytes >> 20), _t.GetElapsed_ms(), (u32)(tBytes >> 20), nrd);
+        }
+        if (0 != _fseeki64(f, (s64)(sizeof(h) + vBytes + tBytes), SEEK_SET))
             break;
 
         const u32 nTiles = h.nx * h.nz;
@@ -640,6 +844,7 @@ bool MODEL::cache_load_tiled(const char* cache_path, u64 key)
         G = nullptr;
         status = S_READY;
         ok = true;
+
     } while (false);
 
     if (f)
@@ -647,14 +852,35 @@ bool MODEL::cache_load_tiled(const char* cache_path, u64 key)
     if (!ok)
     {
         xr_delete(G);
-        xr_free(verts);
+        if (storage_view)
+        {
+            CDB::UnmapStorageView(storage_view);   // mapped, not allocated
+            storage_view = nullptr;
+            verts = nullptr;
+            tris = nullptr;
+        }
+        else
+        {
+            xr_free(verts);
+            xr_free(tris);
+        }
         verts_count = 0;
-        xr_free(tris);
         tris_count = 0;
         status = S_INIT;
     }
     return ok;
 }
+
+namespace CDB
+{
+void UnmapStorageView(void* view)
+{
+    if (s_warmer.joinable())
+        s_warmer.join();   // it is walking exactly these pages
+    if (view)
+        UnmapViewOfFile(view);
+}
+}   // namespace CDB
 
 void MODEL::update_streaming(const Fvector& focus, size_t budget_mb, float bubble_radius, BOOL verbose)
 {

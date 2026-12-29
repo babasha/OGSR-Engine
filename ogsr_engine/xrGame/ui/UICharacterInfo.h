@@ -3,7 +3,7 @@
 //////////////////////////////////////////////////////////////////////
 #pragma once
 
-#include "uiwindow.h"
+#include "UIWindow.h"
 #include "../alife_space.h"
 #include "../character_info_defs.h"
 
@@ -18,7 +18,6 @@ private:
 
 protected:
     void SetRelation(ALife::ERelationType relation, CHARACTER_GOODWILL goodwill);
-    void ResetAllStrings();
     void UpdateRelation();
     bool hasOwner() const { return (m_ownerID != u16(-1)); }
     // Biography
@@ -61,7 +60,6 @@ public:
     void Init(float x, float y, float width, float height, CUIXml* xml_doc);
     void Init(float x, float y, float width, float height, const char* xml_name);
     void InitCharacter(u16 id);
-    void ClearInfo();
 
     virtual void Update();
 

@@ -1,12 +1,11 @@
 #include "stdafx.h"
-#include "net_client.h"
-#include "net_server.h"
-#include "net_messages.h"
+#include "xr_platform_time.h"
+#include "NET_Client.h"
+#include "NET_Server.h"
+#include "NET_Messages.h"
+#include "../../xrOnlineNet/NET_GNS_Transport.h"
 
 INetQueue::INetQueue()
-#ifdef PROFILE_CRITICAL_SECTIONS
-    : cs(MUTEX_PROFILE_ID(INetQueue))
-#endif // PROFILE_CRITICAL_SECTIONS
 {
     unused.reserve(128);
     for (int i = 0; i < 16; i++)
@@ -42,7 +41,7 @@ NET_Packet* INetQueue::CreateGet()
     {
         P = xr_new<NET_Packet>();
 
-        LastTimeCreate = GetTickCount();
+        LastTimeCreate = xrPlatform::TickCount();
     }
     else
     {
@@ -62,7 +61,7 @@ NET_Packet* INetQueue::Retreive()
     //---------------------------------------------
     else
     {
-        u32 tmp_time = GetTickCount() - 60000;
+        u32 tmp_time = xrPlatform::TickCount() - 60000;
         u32 size = unused.size();
         if ((LastTimeCreate < tmp_time) && (size > 32))
         {
@@ -79,7 +78,7 @@ void INetQueue::Release()
     cs.Enter();
     VERIFY(!ready.empty());
     //---------------------------------------------
-    u32 tmp_time = GetTickCount() - 60000;
+    u32 tmp_time = xrPlatform::TickCount() - 60000;
     u32 size = unused.size();
     if ((LastTimeCreate < tmp_time) && (size > 32))
     {
@@ -100,7 +99,28 @@ IPureClient::IPureClient(CTimer* timer)
 
 IPureClient::~IPureClient() {}
 
-BOOL IPureClient::Connect(LPCSTR) { return TRUE; }
+BOOL IPureClient::Connect(LPCSTR server_name)
+{
+    // server_name may be "target/name=..."; strip the suffix the same
+    // way CLevel::net_start_client1() already does before comparing. Keeps
+    // today's synchronous no-op behavior for local singleplayer (client
+    // options is hardcoded to "localhost" by CCC_Start, xr_ioc_cmd.cpp) --
+    // only a real "ip:port" target goes through the GNS hook, and only on
+    // XR_3DA_Vulkan (the only exe that ever installs g_ClientConnect).
+    if (NET_GNS::g_ClientConnect && server_name)
+    {
+        string64 target = "";
+        const char* slash = strchr(server_name, '/');
+        if (slash)
+            strncpy_s(target, server_name, slash - server_name);
+        else
+            strcpy_s(target, server_name);
+
+        if (xr_strlen(target) && xr_strcmp(target, "localhost") != 0)
+            return NET_GNS::g_ClientConnect(target) ? TRUE : FALSE;
+    }
+    return TRUE;
+}
 
 void IPureClient::Disconnect() //Вызывается при выходе из игры и переходе на другой уровень.
 {

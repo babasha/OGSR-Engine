@@ -1,24 +1,24 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 
 #include "UIMainIngameWnd.h"
-#include "UIMessagesWindow.h"
 #include "../UIZoneMap.h"
+#include "../ui_rml.h"
 
-#include <dinput.h>
-#include "../actor.h"
+#include "xr_platform_keys.h"
+#include "../Actor.h"
 #include "../HUDManager.h"
 #include "../PDA.h"
 #include "../character_info.h"
-#include "../inventory.h"
+#include "../Inventory.h"
 #include "../UIGameSP.h"
-#include "../weaponmagazined.h"
-#include "../missile.h"
+#include "../WeaponMagazined.h"
+#include "../Missile.h"
 #include "../Grenade.h"
-#include "../xrServer_objects_ALife.h"
+#include "../xrServer_Objects_ALife.h"
 #include "../alife_simulator.h"
 #include "../alife_object_registry.h"
 #include "../game_cl_base.h"
-#include "../level.h"
+#include "../Level.h"
 #include "../seniority_hierarchy_holder.h"
 
 #include "../date_time.h"
@@ -28,22 +28,15 @@
 #include "UIInventoryUtilities.h"
 
 #include "UIXmlInit.h"
-#include "UIPdaMsgListItem.h"
 #include "../alife_registry_wrappers.h"
-#include "../actorcondition.h"
+#include "../ActorCondition.h"
 
 #include "../string_table.h"
 #include "clsid_game.h"
 #include "UIArtefactPanel.h"
 #include "UIMap.h"
 
-#ifdef DEBUG
-#include "../attachable_item.h"
-#include "..\..\xr_3da\xr_input.h"
-#endif
-
 #include "UIScrollView.h"
-#include "map_hint.h"
 #include "UIColorAnimatorWrapper.h"
 #include "../game_news.h"
 #include "../xr_3da/xr_input.h"
@@ -283,10 +276,34 @@ void CUIMainIngameWnd::Draw()
         return;
 
     UIMotionIcon.SetNoise((s16)(0xffff & iFloor(m_pActor->m_snd_noise * 100.0f)));
-    CUIWindow::Draw();
-    UIZoneMap->Render();
+
+    // ⭐Everything this window shows is the RmlUi document's now, except the
+    // minimap's PICTURE: a level texture with spots on it, rotated and
+    // clipped, which stays CUIZoneMap's and is drawn into the box the document
+    // leaves for it. The frame, the compass and the distance around it are the
+    // document's; it draws after this, so the frame lies over the map as before.
+    // The legacy widgets keep updating -- that is where the numbers live, and
+    // what Lua reaches -- and are simply not drawn.
+    // 13-10-2026: and without the document (hud.rml not built yet, or missing) nothing is drawn at all: the legacy
+    // drawing of these widgets was the last fallback and is gone.
+    if (!UIRml::HudActive())
+        return;
+    UIRml::HudDrawn();
+
+    // No box yet (the document's first frames) means no map at all, rather
+    // than one frame of it in the old place.
+    Frect v;
+    if (UIRml::HudMapView(v))
+    {
+        UIZoneMap->SetRoundView(UIRml::HudMapRound());
+        UIZoneMap->SetViewRect(Frect().set(v.x1 * UI_BASE_WIDTH, v.y1 * UI_BASE_HEIGHT, v.x2 * UI_BASE_WIDTH, v.y2 * UI_BASE_HEIGHT));
+        UIZoneMap->RenderMapOnly();
+    }
 
     RenderQuickInfos();
+
+    m_hud_hint_on = UIStaticQuickHelp.IsShown();
+    m_hud_hint = m_hud_hint_on ? UIStaticQuickHelp.GetText() : "";
 }
 
 void CUIMainIngameWnd::SetAmmoIcon(const shared_str& sect_name)
@@ -294,12 +311,17 @@ void CUIMainIngameWnd::SetAmmoIcon(const shared_str& sect_name)
     if (!sect_name.size())
     {
         UIWeaponIcon.Show(false);
+        m_hud_ammo_sect.clear();
         return;
     };
 
     UIWeaponIcon.Show(true);
     // properties used by inventory menu
     CIconParams icon_params(sect_name);
+
+    m_hud_ammo_sect = sect_name.c_str();
+    m_hud_ammo_file = icon_params.name.size() ? icon_params.name.c_str() : "";
+    m_hud_ammo_gw = icon_params.grid_width;
 
     icon_params.set_shader(&UIWeaponIcon);
 
@@ -436,9 +458,109 @@ void CUIMainIngameWnd::Update()
     float h, p;
     Device.vCameraDirection.getHP(h, p);
     UIZoneMap->SetHeading(-h);
+    m_hud_heading = h;
 
     UpdatePickUpItem();
     CUIWindow::Update();
+
+    if (UIRml::HudActive())
+        PushHud();
+}
+
+// ⭐The snapshot the RmlUi HUD draws. Everything is READ from the state this
+// window already keeps -- the legacy statics included, because that is where a
+// script that calls setup_game_icon leaves its colours -- so the document and the
+// old HUD can never disagree about what the actor's condition is.
+void CUIMainIngameWnd::PushHud()
+{
+    UIRml::HudState s;
+    s.actor = m_pActor != nullptr;
+    if (!m_pActor)
+    {
+        UIRml::HudPush(s);
+        return;
+    }
+
+    s.health = m_pActor->GetfHealth();
+
+    if (PIItem outfit = m_pActor->inventory().ItemFromSlot(OUTFIT_SLOT))
+    {
+        s.armor_on = true;
+        s.armor = outfit->GetCondition();
+    }
+
+    s.weapon_on = m_hud_wpn_on;
+    s.weapon_name = m_hud_wpn_name;
+    s.ammo_text = m_hud_ammo_text;
+    s.ammo_section = m_hud_ammo_sect;
+    s.ammo_icon_file = m_hud_ammo_file;
+    s.ammo_grid_w = m_hud_ammo_gw;
+
+    // The panel split the way True Stalker shows it (06-10): rounds loaded big,
+    // the rest small, the type's name, the fire mode as pips. Read off the weapon
+    // itself -- GetBriefInfo glues them into one template string.
+    if (m_hud_wpn_on)
+        if (auto wm = smart_cast<CWeaponMagazined*>(m_pActor->inventory().ActiveItem()))
+        {
+            const int ae = wm->GetAmmoElapsed();
+            s.ammo_mag = ae;
+            s.ammo_reserve = wm->unlimited_ammo() ? "--" : std::to_string(_max(0, wm->GetAmmoCurrent() - ae)).c_str();
+            const shared_str& type = (ae == 0 || wm->m_magazine.empty()) ? wm->m_ammoTypes[wm->m_ammoType] : wm->m_ammoTypes[wm->m_magazine.back().m_LocalAmmoType];
+            if (type.size() && pSettings->line_exist(type, "inv_name_short"))
+                s.ammo_type = CStringTable().translate(pSettings->r_string(type, "inv_name_short")).c_str();
+            if (wm->HasFireModes())
+                s.fire_mode = wm->GetCurrentFireMode() < 0 ? -1 : wm->GetCurrentFireMode();
+            s.gl_mode = wm->IsGrenadeMode();
+        }
+
+    // Over the weight the actor can carry: red; within 15% of it: yellow.
+    {
+        const float max_w = m_pActor->MaxCarryWeight();
+        const float w = m_pActor->inventory().TotalWeight();
+        s.overweight = (max_w > 0.f && w > max_w) ? 2 : (max_w > 0.f && w > max_w * 0.85f) ? 1 : 0;
+    }
+
+    for (int i = ewiWeaponJammed; i <= ewiThirst; ++i)
+    {
+        // The thirst icon exists only on builds with the feature; without it the
+        // static was never initialised and "shown" is just its default.
+        if (i == ewiThirst && !Core.Features.test(xrCore::Feature::actor_thirst))
+            continue;
+        if (CUIStatic* icon = warn_icon_list[i])
+        {
+            s.icon_on[i] = icon->IsShown();
+            s.icon_argb[i] = icon->GetColor();
+        }
+    }
+
+    s.hint_on = m_hud_hint_on;
+    s.hint = m_hud_hint;
+
+    s.motion_on = UIMotionIcon.IsShown();
+    s.motion_state = int(UIMotionIcon.GetState());
+    s.stamina = UIMotionIcon.PowerFrac();
+    s.noise = UIMotionIcon.NoiseFrac();
+    s.light = UIMotionIcon.LuminosityFrac();
+
+    s.car_on = UICarPanel.IsShown();
+    s.car_health = UICarPanel.HealthFrac();
+
+    // A script hiding the minimap hides its background static (the frame).
+    s.map_on = UIZoneMap->Background()->IsShown();
+    s.map_heading = m_hud_heading;
+    s.map_dist = UIZoneMap->DistanceText() ? UIZoneMap->DistanceText() : "";
+
+    s.pickup_on = m_pPickUpItem && UIPickUpItemIcon.IsShown();
+    s.pickup_serial = m_hud_pickup_serial;
+    s.pickup_parts = m_hud_pickup_parts;
+    for (int i = 0; i < m_hud_pickup_parts; ++i)
+        s.pickup[i] = m_hud_pickup[i];
+
+    for (const auto& [type, icon] : m_FlashingIcons)
+        if (icon && int(type) >= 0 && int(type) < UIRml::HudState::FLASHES)
+            s.flash_on[int(type)] = icon->IsShown();
+
+    UIRml::HudPush(s);
 }
 
 bool CUIMainIngameWnd::OnKeyboardPress(int dik)
@@ -503,7 +625,9 @@ void CUIMainIngameWnd::ReceiveNews(GAME_NEWS_DATA* news)
 {
     VERIFY(news->texture_name.size());
 
-    HUD().GetUI()->m_pMessagesWnd->AddIconedPdaMessage(*(news->texture_name), news->tex_rect, news->SingleLineText(), news->show_time);
+    // the RmlUi HUD draws the news as cards at the bottom left (ui_rml_hud.cpp); the legacy log line is gone (13-10)
+    if (UIRml::HudActive())
+        UIRml::HudNews(*news);
 }
 
 void CUIMainIngameWnd::SetWarningIconColor(CUIStatic* s, const u32 cl)
@@ -624,14 +748,6 @@ void CUIMainIngameWnd::DestroyFlashingIcons()
     m_FlashingIcons.clear();
 }
 
-void CUIMainIngameWnd::UpdateFlashingIcons()
-{
-    for (FlashingIcons_it it = m_FlashingIcons.begin(); it != m_FlashingIcons.end(); ++it)
-    {
-        it->second->Update();
-    }
-}
-
 void CUIMainIngameWnd::AnimateContacts(bool b_snd)
 {
     UIPdaOnline.ResetClrAnimation();
@@ -651,20 +767,23 @@ void CUIMainIngameWnd::SetPickUpItem(CInventoryItem* PickUpItem)
     }
 };
 
-#include "UICellCustomItems.h"
 #include "../game_object_space.h"
 #include "../script_callback_ex.h"
 #include "../script_game_object.h"
 #include "../Actor.h"
+#include "../Weapon.h"
 
-typedef CUIWeaponCellItem::eAddonType eAddonType;
+// An addon's place on its weapon's icon (the weapon section's *_x / *_y), in the
+// icon's own pixels -- what the inventory cells used to carry for it.
+static Fvector2 scope_offset(CWeapon* w) { return {float(w->GetScopeX()), float(w->GetScopeY())}; }
+static Fvector2 silencer_offset(CWeapon* w) { return {float(w->GetSilencerX()), float(w->GetSilencerY())}; }
+static Fvector2 launcher_offset(CWeapon* w) { return {float(w->GetGrenadeLauncherX()), float(w->GetGrenadeLauncherY())}; }
 
-CUIStatic* init_addon(CUIWeaponCellItem* cell_item, LPCSTR sect, float scale, float scale_x, eAddonType idx)
+CUIStatic* init_addon(Fvector2 pos, LPCSTR sect, float scale, float scale_x)
 {
     CUIStatic* addon = xr_new<CUIStatic>();
     addon->SetAutoDelete(true);
 
-    auto pos = cell_item->get_addon_offset(idx);
     pos.x *= scale * scale_x;
     pos.y *= scale;
 
@@ -713,28 +832,50 @@ void CUIMainIngameWnd::UpdatePickUpItem()
                                m_iPickUpItemIconY + (m_iPickUpItemIconHeight - UIPickUpItemIcon.GetHeight()) / 2);
 
     UIPickUpItemIcon.SetColor(color_rgba(255, 255, 255, 192));
+
+    // The same picture for the RmlUi HUD, in the icon's own pixels: the item,
+    // then each addon at the offset the inventory cell would put it.
+    m_hud_pickup_parts = 0;
+    auto hud_part = [this](LPCSTR section, const CIconParams& p, float x, float y) {
+        if (m_hud_pickup_parts >= UIRml::HudState::PICKUP_PARTS)
+            return;
+        const Frect& r = p.original_rect();
+        UIRml::HudState::IconPart& part = m_hud_pickup[m_hud_pickup_parts++];
+        part.section = section;
+        part.file = p.name.size() ? p.name.c_str() : "";
+        part.x = x;
+        part.y = y;
+        part.w = r.width();
+        part.h = r.height();
+    };
+    hud_part(m_pPickUpItem->object().cNameSect().c_str(), params, 0.f, 0.f);
+
     if (auto wpn = m_pPickUpItem->cast_weapon())
     {
-        CUIWeaponCellItem cell_item{wpn};
+        auto hud_addon = [&](const shared_str& sect, Fvector2 off) { hud_part(sect.c_str(), CIconParams(sect), off.x, off.y); };
 
         if (wpn->SilencerAttachable() && wpn->IsSilencerAttached())
         {
-            auto sil = init_addon(&cell_item, *wpn->GetSilencerName(), scale, UI()->get_current_kx(), eAddonType::eSilencer);
+            auto sil = init_addon(silencer_offset(wpn), *wpn->GetSilencerName(), scale, UI()->get_current_kx());
             UIPickUpItemIcon.AttachChild(sil);
+            hud_addon(wpn->GetSilencerName(), silencer_offset(wpn));
         }
 
         if (wpn->ScopeAttachable() && wpn->IsScopeAttached())
         {
-            auto scope = init_addon(&cell_item, *wpn->GetScopeName(), scale, UI()->get_current_kx(), eAddonType::eScope);
+            auto scope = init_addon(scope_offset(wpn), *wpn->GetScopeName(), scale, UI()->get_current_kx());
             UIPickUpItemIcon.AttachChild(scope);
+            hud_addon(wpn->GetScopeName(), scope_offset(wpn));
         }
 
         if (wpn->GrenadeLauncherAttachable() && wpn->IsGrenadeLauncherAttached())
         {
-            auto launcher = init_addon(&cell_item, *wpn->GetGrenadeLauncherName(), scale, UI()->get_current_kx(), eAddonType::eLauncher);
+            auto launcher = init_addon(launcher_offset(wpn), *wpn->GetGrenadeLauncherName(), scale, UI()->get_current_kx());
             UIPickUpItemIcon.AttachChild(launcher);
+            hud_addon(wpn->GetGrenadeLauncherName(), launcher_offset(wpn));
         }
     }
+    ++m_hud_pickup_serial;
 
     // Real Wolf: Колбек для скриптового добавления своих иконок. 10.08.2014.
     g_actor->callback(GameObject::eUIPickUpItemShowing)(m_pPickUpItem->object().lua_game_object(), &UIPickUpItemIcon);
@@ -757,6 +898,10 @@ void CUIMainIngameWnd::UpdateActiveItemInfo()
         UIWeaponSignAmmo.SetText(str_count.c_str());
         SetAmmoIcon(icon_sect_name.c_str());
 
+        m_hud_wpn_on = true;
+        m_hud_wpn_name = str_name;
+        m_hud_ammo_text = str_count;
+
         //-------------------
         m_pWeapon = smart_cast<CWeapon*>(item);
     }
@@ -765,6 +910,9 @@ void CUIMainIngameWnd::UpdateActiveItemInfo()
         UIWeaponIcon.Show(false);
         UIWeaponSignAmmo.Show(false);
         UIWeaponBack.SetText("");
+
+        m_hud_wpn_on = false;
+        m_hud_ammo_sect.clear();
         m_pWeapon = item ? smart_cast<CWeapon*>(item) : nullptr;
     }
 }

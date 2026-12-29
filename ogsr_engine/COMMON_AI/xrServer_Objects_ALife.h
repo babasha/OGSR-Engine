@@ -15,9 +15,7 @@
 #pragma warning(push)
 #pragma warning(disable : 4005)
 
-#ifdef XRGAME_EXPORTS
 class CALifeSimulator;
-#endif
 
 class CSE_ALifeItemWeapon;
 class CSE_ALifeDynamicObject;
@@ -46,7 +44,6 @@ virtual u32 ef_weapon_type() const;
 virtual u32 ef_detector_type() const;
 virtual bool natural_weapon() const { return true; }
 virtual bool natural_detector() const { return true; }
-#ifdef XRGAME_EXPORTS
 virtual CSE_ALifeItemWeapon* tpfGetBestWeapon(ALife::EHitType& tHitType, float& fHitPower) = 0;
 virtual bool bfPerformAttack() { return (true); };
 virtual void vfUpdateWeaponAmmo(){};
@@ -55,7 +52,6 @@ virtual void vfAttachItems(ALife::ETakeType tTakeType = ALife::eTakeTypeAll){};
 virtual ALife::EMeetActionType tfGetActionType(CSE_ALifeSchedulable* tpALifeSchedulable, int iGroupIndex, bool bMutualDetection) = 0;
 virtual bool bfActive() = 0;
 virtual CSE_ALifeDynamicObject* tpfGetBestDetector() = 0;
-#endif
 }
 ;
 add_to_type_list(CSE_ALifeSchedulable)
@@ -88,7 +84,6 @@ add_to_type_list(CSE_ALifeGraphPoint)
     };
 
 public:
-typedef CSE_Abstract inherited;
 GameGraph::_GRAPH_ID m_tGraphID;
 float m_fDistance;
 bool m_bOnline;
@@ -98,9 +93,7 @@ Flags32 m_flags;
 ALife::_STORY_ID m_story_id;
 ALife::_SPAWN_STORY_ID m_spawn_story_id;
 
-#ifdef XRGAME_EXPORTS
 CALifeSimulator* m_alife_simulator;
-#endif
 
 CSE_ALifeObject(LPCSTR caSection);
 virtual ~CSE_ALifeObject();
@@ -122,13 +115,11 @@ virtual u32 ef_equipment_type() const;
 virtual u32 ef_main_weapon_type() const;
 virtual u32 ef_weapon_type() const;
 virtual u32 ef_detector_type() const;
-#ifdef XRGAME_EXPORTS
 virtual void spawn_supplies(LPCSTR);
 virtual void spawn_supplies();
 CALifeSimulator& alife() const;
 virtual Fvector draw_level_position() const;
 virtual bool keep_saved_data_anyway() const;
-#endif
 SERVER_ENTITY_DECLARE_END
 add_to_type_list(CSE_ALifeObject)
 #define script_type_list save_type_list(CSE_ALifeObject)
@@ -145,14 +136,12 @@ virtual CSE_Abstract* base() = 0;
 virtual const CSE_Abstract* base() const = 0;
 virtual CSE_ALifeGroupAbstract* cast_group_abstract() { return this; };
 virtual CSE_Abstract* cast_abstract() { return 0; };
-#ifdef XRGAME_EXPORTS
 virtual bool synchronize_location();
 virtual void try_switch_online();
 virtual void try_switch_offline();
 virtual void switch_online();
 virtual void switch_offline();
 virtual bool redundant() const;
-#endif
 SERVER_ENTITY_DECLARE_END
 add_to_type_list(CSE_ALifeGroupAbstract)
 #define script_type_list save_type_list(CSE_ALifeGroupAbstract)
@@ -208,7 +197,6 @@ public:
 
     virtual CSE_ALifeGroupAbstract* cast_group_abstract() { return (this); }
 
-#ifdef XRGAME_EXPORTS
     virtual void switch_online() { inherited2::switch_online(); }
 
     virtual void switch_offline() { inherited2::switch_offline(); }
@@ -220,7 +208,6 @@ public:
     virtual void try_switch_offline() { inherited2::try_switch_offline(); }
 
     virtual bool redundant() const { return (inherited2::redundant()); }
-#endif
 };
 
 SERVER_ENTITY_DECLARE_BEGIN(CSE_ALifeDynamicObject, CSE_ALifeObject)
@@ -229,7 +216,6 @@ u64 m_switch_counter;
 
 CSE_ALifeDynamicObject(LPCSTR caSection);
 virtual ~CSE_ALifeDynamicObject();
-#ifdef XRGAME_EXPORTS
 virtual void on_spawn();
 virtual void on_before_register();
 virtual void on_register();
@@ -244,7 +230,6 @@ virtual void add_offline(const xr_vector<ALife::_OBJECT_ID>& saved_children, con
 virtual bool redundant() const;
 void attach(CSE_ALifeInventoryItem* tpALifeInventoryItem, bool bALifeRequest, bool bAddChildren = true);
 void detach(CSE_ALifeInventoryItem* tpALifeInventoryItem, ALife::OBJECT_IT* I = 0, bool bALifeRequest = true, bool bRemoveChildren = true);
-#endif
 virtual CSE_ALifeDynamicObject* cast_alife_dynamic_object() { return this; }
 SERVER_ENTITY_DECLARE_END
 add_to_type_list(CSE_ALifeDynamicObject)
@@ -306,7 +291,6 @@ virtual float detect_probability();
 virtual void smart_touch(CSE_ALifeMonsterAbstract* monster);
 virtual bool used_ai_locations() const { return true; };
 virtual CSE_ALifeSmartZone* cast_smart_zone() { return this; };
-#ifdef XRGAME_EXPORTS
 virtual bool bfActive();
 virtual CSE_ALifeItemWeapon* tpfGetBestWeapon(ALife::EHitType& tHitType, float& fHitPower);
 virtual CSE_ALifeDynamicObject* tpfGetBestDetector();
@@ -317,7 +301,6 @@ virtual float suitable(CSE_ALifeMonsterAbstract* object) const { return 0.f; };
 virtual void register_npc(CSE_ALifeMonsterAbstract* object){};
 virtual void unregister_npc(CSE_ALifeMonsterAbstract* object){};
 virtual CALifeSmartTerrainTask* task(CSE_ALifeMonsterAbstract* object) { return 0; };
-#endif
 SERVER_ENTITY_DECLARE_END
 add_to_type_list(CSE_ALifeSmartZone)
 #define script_type_list save_type_list(CSE_ALifeSmartZone)
@@ -492,7 +475,6 @@ class CSE_InventoryBox : public CSE_ALifeDynamicObjectVisual, public CSE_Invento
 public:
     CSE_InventoryBox(LPCSTR caSection) : CSE_ALifeDynamicObjectVisual(caSection){};
     virtual ~CSE_InventoryBox(){};
-#ifdef XRGAME_EXPORTS
     virtual void add_offline(const xr_vector<ALife::_OBJECT_ID>& saved_children, const bool& update_registries)
     {
         add_offline_impl(smart_cast<CSE_ALifeDynamicObjectVisual*>(this), saved_children, update_registries);
@@ -503,7 +485,6 @@ public:
         add_online_impl(smart_cast<CSE_ALifeDynamicObjectVisual*>(this), update_registries);
         CSE_ALifeDynamicObjectVisual::add_online(update_registries);
     };
-#endif
 };
 
 #pragma warning(pop)

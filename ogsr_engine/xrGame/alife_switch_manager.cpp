@@ -6,20 +6,16 @@
 //	Description : ALife Simulator switch manager
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "alife_switch_manager.h"
 #include "xrServer_Objects_ALife.h"
 #include "alife_graph_registry.h"
 #include "alife_object_registry.h"
 #include "alife_schedule_registry.h"
 #include "game_level_cross_table.h"
-#include "xrserver.h"
+#include "xrServer.h"
 #include "ai_space.h"
 #include "level_graph.h"
-
-#ifdef DEBUG
-#include "level.h"
-#endif // DEBUG
 
 using namespace ALife;
 
@@ -69,11 +65,6 @@ void CALifeSwitchManager::add_online(CSE_ALifeDynamicObject* object, bool update
     }
     ASSERT_FMT(!object->used_ai_locations() || ai().level_graph().valid_vertex_id(object->m_tNodeID), "Invalid vertex %u for object %s", object->m_tNodeID, object->name_replace());
 
-#ifdef DEBUG
-    if (psAI_Flags.test(aiALife))
-        Msg("[LSS] Spawning object [%s][%s][%d]", object->name_replace(), *object->s_name, object->ID);
-#endif
-
     object->add_online(update_registries);
     STOP_PROFILE
 }
@@ -99,11 +90,6 @@ void CALifeSwitchManager::remove_online(CSE_ALifeDynamicObject* object, bool upd
     _OBJECT_ID object_id = object->ID;
     object->ID = server().PerformIDgen(object_id);
 
-#ifdef DEBUG
-    if (psAI_Flags.test(aiALife))
-        Msg("[LSS] Destroying object [%s][%s][%d]", object->name_replace(), *object->s_name, object->ID);
-#endif
-
     object->add_offline(m_saved_chidren, update_registries);
     STOP_PROFILE
 }
@@ -111,11 +97,6 @@ void CALifeSwitchManager::remove_online(CSE_ALifeDynamicObject* object, bool upd
 void CALifeSwitchManager::switch_online(CSE_ALifeDynamicObject* object)
 {
     START_PROFILE("ALife/switch/switch_online")
-#ifdef DEBUG
-    //	if (psAI_Flags.test(aiALife))
-    Msg("[LSS][%d] Going online [%d][%s][%d] ([%f][%f][%f] : [%f][%f][%f]), on '%s'", Device.dwFrame, Device.dwTimeGlobal, object->name_replace(), object->ID,
-        VPUSH(graph().actor()->o_Position), VPUSH(object->o_Position), "*SERVER*");
-#endif
     object->switch_online();
     STOP_PROFILE
 }
@@ -123,32 +104,64 @@ void CALifeSwitchManager::switch_online(CSE_ALifeDynamicObject* object)
 void CALifeSwitchManager::switch_offline(CSE_ALifeDynamicObject* object)
 {
     START_PROFILE("ALife/switch/switch_offline")
-#ifdef DEBUG
-    //	if (psAI_Flags.test(aiALife))
-    Msg("[LSS][%d] Going offline [%d][%s][%d] ([%f][%f][%f] : [%f][%f][%f]), on '%s'", Device.dwFrame, Device.dwTimeGlobal, object->name_replace(), object->ID,
-        VPUSH(graph().actor()->o_Position), VPUSH(object->o_Position), "*SERVER*");
-#endif
     object->switch_offline();
     STOP_PROFILE
+}
+
+// ---------------------------------------------------------------------------
+// HOW MANY OBJECTS ONE SWEEP MAY SEND OFFLINE BY DISTANCE (console `al_offline_budget`)
+//
+// An NPC going offline is destroyed on the client together with its whole
+// inventory in ONE frame: ownership rejects with on_item_drop in Lua, then
+// every destroyed object is relcased against every object of the level.
+// 📏09-10 Switch, walking away from the Cordon camp: 16-19 frames of 22-31 ms
+// frame_move, ~3 s in a row, two NPCs with ~15 items each per sweep.
+//
+// The weight is the object plus its children (an inventory owner and what it
+// carries), a monster group counts its members. The first switch of a sweep
+// always goes, so a heavy NPC cannot be stuck online; the rest wait for the
+// next sweep (al_switch_period, 100 ms). Forced offline (can_switch_online()
+// false) is not budgeted. 0 = no budget, as it was.
+// ---------------------------------------------------------------------------
+int g_al_offline_budget = 0;
+
+namespace
+{
+u32 s_off_switched = 0, s_off_objects = 0, s_off_deferred = 0, s_off_last_ms = 0;
+}
+
+bool CALifeSwitchManager::offline_budget_take(u32 weight)
+{
+    if (g_al_offline_budget <= 0)
+        return true;
+
+    const bool ok = !m_offline_spent || m_offline_spent + weight <= (u32)g_al_offline_budget;
+    if (ok)
+    {
+        m_offline_spent += weight;
+        ++s_off_switched;
+        s_off_objects += weight;
+    }
+    else
+        ++s_off_deferred;
+
+    const u32 now = Device.dwTimeContinual;
+    if (!s_off_last_ms)
+        s_off_last_ms = now;
+    if (now - s_off_last_ms >= 10000)
+    {
+        if (s_off_deferred)
+            Msg("~ [al offline] 10 s: %u switched offline by distance (%u objects with inventories), %u deferred to a later sweep (budget %d)", s_off_switched,
+                s_off_objects, s_off_deferred, g_al_offline_budget);
+        s_off_switched = s_off_objects = s_off_deferred = 0;
+        s_off_last_ms = now;
+    }
+    return ok;
 }
 
 bool CALifeSwitchManager::synchronize_location(CSE_ALifeDynamicObject* I)
 {
     START_PROFILE("ALife/switch/synchronize_location")
-#ifdef DEBUG
-    VERIFY3(ai().level_graph().level_id() == ai().game_graph().vertex(I->m_tGraphID)->level_id(), *I->s_name, I->name_replace());
-    if (!I->children.empty())
-    {
-        u32 size = I->children.size();
-        ALife::_OBJECT_ID* test = (ALife::_OBJECT_ID*)_alloca(size * sizeof(ALife::_OBJECT_ID));
-        Memory.mem_copy(test, &*I->children.begin(), size * sizeof(ALife::_OBJECT_ID));
-        std::sort(test, test + size);
-        for (u32 i = 1; i < size; ++i)
-        {
-            VERIFY3(test[i - 1] != test[i], "Child is registered twice in the child list", (*I).name_replace());
-        }
-    }
-#endif // DEBUG
 
     // check if we do not use ai locations
     if (!I->used_ai_locations())
@@ -175,18 +188,6 @@ void CALifeSwitchManager::try_switch_online(CSE_ALifeDynamicObject* I)
     {
         // so, object is attached
         // checking if parent is offline too
-#ifdef DEBUG
-        if (psAI_Flags.test(aiALife))
-        {
-            CSE_ALifeCreatureAbstract* l_tpALifeCreatureAbstract = smart_cast<CSE_ALifeCreatureAbstract*>(objects().object(I->ID_Parent));
-            if (l_tpALifeCreatureAbstract && (l_tpALifeCreatureAbstract->fHealth < EPS_L))
-                Msg("! uncontrolled situation [%d][%d][%s][%f]", I->ID, I->ID_Parent, l_tpALifeCreatureAbstract->name_replace(), l_tpALifeCreatureAbstract->fHealth);
-            VERIFY2(!l_tpALifeCreatureAbstract || (l_tpALifeCreatureAbstract->fHealth >= EPS_L), "Parent online, item offline...");
-            if (objects().object(I->ID_Parent)->m_bOnline)
-                Msg("! uncontrolled situation [%d][%d][%s][%f]", I->ID, I->ID_Parent, l_tpALifeCreatureAbstract->name_replace(), l_tpALifeCreatureAbstract->fHealth);
-        }
-        VERIFY2(!objects().object(I->ID_Parent)->m_bOnline, "Parent online, item offline...");
-#endif
         return;
     }
 
@@ -207,21 +208,6 @@ void CALifeSwitchManager::try_switch_offline(CSE_ALifeDynamicObject* I)
     // checking if the object is not attached
     if (0xffff != I->ID_Parent)
     {
-#ifdef DEBUG
-        // checking if parent is online too
-        CSE_ALifeCreatureAbstract* l_tpALifeCreatureAbstract = smart_cast<CSE_ALifeCreatureAbstract*>(objects().object(I->ID_Parent));
-        if (l_tpALifeCreatureAbstract && (l_tpALifeCreatureAbstract->fHealth < EPS_L))
-            Msg("! uncontrolled situation [%d][%d][%s][%f]", I->ID, I->ID_Parent, l_tpALifeCreatureAbstract->name_replace(), l_tpALifeCreatureAbstract->fHealth);
-
-        VERIFY2(!smart_cast<CSE_ALifeCreatureAbstract*>(objects().object(I->ID_Parent)) ||
-                    (smart_cast<CSE_ALifeCreatureAbstract*>(objects().object(I->ID_Parent))->fHealth >= EPS_L),
-                "Parent offline, item online...");
-
-        if (!objects().object(I->ID_Parent)->m_bOnline)
-            Msg("! uncontrolled situation [%d][%d][%s][%f]", I->ID, I->ID_Parent, l_tpALifeCreatureAbstract->name_replace(), l_tpALifeCreatureAbstract->fHealth);
-
-        VERIFY2(objects().object(I->ID_Parent)->m_bOnline, "Parent offline, item online...");
-#endif
         return;
     }
 

@@ -124,61 +124,6 @@ inline void vecadd(float t[], float u[], float v[])
 //
 
 float norm(float v[3]);
-/********************************
-//
-// length of a vector
-//
-inline float norm(float v[3])
-{
-    return sqrt(DOT(v,v));
-}
-
-//
-// translation component of a matrix
-//
-
-inline void get_translation(const Matrix M, float p[3])
-{
-    p[0] = M[3][0];
-    p[1] = M[3][1];
-    p[2] = M[3][2];
-}
-
-inline void set_translation(Matrix M, const float p[3])
-{
-    M[3][0] = p[0];
-    M[3][1] = p[1];
-    M[3][2] = p[2];
-}
-
-inline void get_translation(const Matrix M, float &x, float &y, float &z)
-{
-    x = M[3][0];
-    y = M[3][1];
-    z = M[3][2];
-}
-
-inline void set_translation(Matrix M, float x, float y, float z)
-{
-    M[3][0] = x;
-    M[3][1] = y;
-    M[3][2] = z;
-}
-
-inline void set_row(Matrix M, int row, const float v[3])
-{
-    M[row][0] = v[0];
-    M[row][1] = v[1];
-    M[row][2] = v[2];
-}
-
-inline void get_row(Matrix M, int row,  float v[3])
-{
-    v[0] = M[row][0];
-    v[1] = M[row][1];
-    v[2] = M[row][2];
-}
-**********************************************************/
 
 //
 // p = projection(u) onto v
@@ -201,33 +146,15 @@ float angle_between_vectors(float u[3], float v[3], float n[3]);
 //
 void rotation_axis_to_matrix(float axis[3], float angle, Matrix R);
 void rotation_principal_axis_to_matrix(char axis, float angle, Matrix R);
-void rotation_principal_axis_to_deriv_matrix(char axis, float angle, Matrix m);
 
 //
 // Finds the axis and angle of a rotation matrix
 //
-void rotation_matrix_to_axis(const Matrix R, float axis[], float& angle);
 
 //
 // Given a vector v find another vector n orthogonal to it
 //
-void find_normal_vector(float v[3], float n[3]);
-
-void print_matrix(Matrix M);
-void print_vector(float v[3]);
 
 void rmatmult(Matrix A, Matrix B, Matrix C);
 void invertrmatrix(Matrix N, Matrix M);
 
-void axisangletomatrix(Matrix m, float axis[], float theta);
-
-/***************
-inline float vecdist(const float t[], const float t2[])
-{
-    float t3[3];
-
-    vecsub(t3, (float*)t, (float*)t2);
-    return sqrt(DOT(t3,t3));
-}
-
-****************************/

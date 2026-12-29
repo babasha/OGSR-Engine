@@ -1,6 +1,6 @@
 #pragma once
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "level_graph_space.h"
 #include "../xr_3da/xrLevel.h"
 

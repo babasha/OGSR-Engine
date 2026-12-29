@@ -6,7 +6,7 @@
 //	Description : Script Actor (params)
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 
 #include "pda_space.h"
 #include "memory_space.h"

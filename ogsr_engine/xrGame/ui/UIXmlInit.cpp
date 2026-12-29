@@ -1,7 +1,7 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "UIXmlInit.h"
-#include "../hudmanager.h"
-#include "../level.h"
+#include "../HUDManager.h"
+#include "../Level.h"
 #include "../UICustomItem.h"
 
 #include "../string_table.h"
@@ -24,7 +24,6 @@
 #include "UIComboBox.h"
 #include "UITrackBar.h"
 
-#include "UIDragDropListEx.h"
 
 #define ARIAL14_FONT_NAME "arial_14"
 #define ARIAL21_FONT_NAME "arial_21"
@@ -59,19 +58,6 @@ CUIXmlInit::CUIXmlInit() { InitColorDefs(); }
 CUIXmlInit::~CUIXmlInit() {}
 
 //////////////////////////////////////////////////////////////////////////
-
-Frect CUIXmlInit::GetFRect(CUIXml& xml_doc, const char* path, int index)
-{
-    R_ASSERT3(xml_doc.NavigateToNode(path, index), "XML node not found", path);
-    Frect rect;
-    rect.set(0, 0, 0, 0);
-    rect.x1 = xml_doc.ReadAttribFlt(path, index, "x");
-    rect.y1 = xml_doc.ReadAttribFlt(path, index, "y");
-    rect.x2 = rect.x1 + xml_doc.ReadAttribFlt(path, index, "width");
-    rect.y2 = rect.y1 + xml_doc.ReadAttribFlt(path, index, "height");
-
-    return rect;
-}
 
 bool CUIXmlInit::InitWindow(CUIXml& xml_doc, LPCSTR path, int index, CUIWindow* pWnd)
 {
@@ -130,24 +116,6 @@ bool CUIXmlInit::InitFrameWindow(CUIXml& xml_doc, LPCSTR path, int index, CUIFra
     InitTexture(xml_doc, path, index, pWnd);
 
     string256 buf;
-    /*
-        strconcat(buf,path,":left_top_texture");
-        shared_str tex_name = xml_doc.Read(buf, index, NULL);
-
-        float x = xml_doc.ReadAttribFlt(buf, index, "x");
-        float y = xml_doc.ReadAttribFlt(buf, index, "y");
-
-        if(*tex_name) pWnd->InitLeftTop(*tex_name, x,y);
-
-
-        strconcat(buf,path,":left_bottom_texture");
-        tex_name = xml_doc.Read(buf, index, NULL);
-
-        x = xml_doc.ReadAttribFlt(buf, index, "x");
-        y = xml_doc.ReadAttribFlt(buf, index, "y");
-
-        if(*tex_name) pWnd->InitLeftBottom(*tex_name, x,y);
-    */
     //инициализировать заголовок окна
     strconcat(sizeof(buf), buf, path, ":title");
     if (xml_doc.NavigateToNode(buf, index))
@@ -425,122 +393,6 @@ bool CUIXmlInit::InitButton(CUIXml& xml_doc, LPCSTR path, int index, CUIButton* 
 
     pWnd->SetShadowOffset(Fvector2().set(shadowOffsetX, shadowOffsetY));
     pWnd->SetPushOffset(Fvector2().set(pushOffsetX, pushOffsetY));
-
-    return true;
-}
-
-//////////////////////////////////////////////////////////////////////////
-bool CUIXmlInit::InitDragDropListEx(CUIXml& xml_doc, const char* path, int index, CUIDragDropListEx* pWnd)
-{
-    R_ASSERT3(xml_doc.NavigateToNode(path, index), "XML node not found", path);
-
-    float x = xml_doc.ReadAttribFlt(path, index, "x");
-    float y = xml_doc.ReadAttribFlt(path, index, "y");
-    float width = xml_doc.ReadAttribFlt(path, index, "width");
-    float height = xml_doc.ReadAttribFlt(path, index, "height");
-
-    InitAlignment(xml_doc, path, index, x, y, pWnd);
-
-    // Add by Zander |
-    bool use_real_pix = (xml_doc.ReadAttribInt(path, index, "as_is", 0));
-    bool use_autocalc = (xml_doc.ReadAttribInt(path, index, "autocalc", 0));
-    // UP - user-pixels; (in user-screen-size coordinate system)
-    // CP - coordinate-pixels (in X-Ray 1024 x 768 pix coordinate system)
-    Fvector2 device_scale;
-    device_scale.x = 1024.0f / _max((float)Device.dwWidth, 1.0f);
-    device_scale.y = 768.0f / _max((float)Device.dwHeight, 1.0f);
-    Fvector2 real_wh; // Реальные размеры ДДлиста
-    if (use_real_pix)
-    {
-        real_wh.x = width;
-        real_wh.y = height;
-        width *= device_scale.x;
-        height *= device_scale.y;
-        pWnd->Init(x, y, width, height);
-    }
-    else
-    {
-        pWnd->Init(x, y, width, height);
-        real_wh.x = width / device_scale.x; // UP
-        real_wh.y = height / device_scale.y; // UP
-    }
-    Ivector2 w_cell_sz, w_cells, w_cell_sp;
-    if (use_autocalc)
-    {
-        Ivector2 max_cell_size;
-        w_cells.y = xml_doc.ReadAttribInt(path, index, "rows_num"); // cell count in grid
-        w_cells.x = xml_doc.ReadAttribInt(path, index, "cols_num");
-        int cell_size = xml_doc.ReadAttribInt(path, index, "cell_size", 50); // UP
-
-        // Определяем максимально допустимый размер ячеек, при котором у нас вместится нужное количество.
-        max_cell_size.x = iFloor(_max(1.f, (real_wh.x - 1.f)) / _max((float)w_cells.x, 1.0f)); // UP
-        max_cell_size.y = iFloor(_max(1.f, (real_wh.y - 1.f)) / _max((float)w_cells.y, 1.0f)); // UP
-        float safe_cell_scale = _max(float(cell_size) / _max(1.0f, float(max_cell_size.x)), float(cell_size) / _max(1.0f, float(max_cell_size.y)));
-        float real_cell_size = float(cell_size) / safe_cell_scale; // UP
-        // Вычисляем размеры ячеек в координатах 1024-768
-        w_cell_sz.x = iFloor(real_cell_size * device_scale.x); // CP // cell size in grid
-        w_cell_sz.y = iFloor(real_cell_size * device_scale.y); // CP
-        // Вычисляем количество ячеек в координатах 1024-768
-        w_cells.x = iFloor(_max(1.f, (width - 1.f)) / _max((float)w_cell_sz.x, 1.0f)); // cell count in grid
-        w_cells.y = iFloor(_max(1.f, (height - 1.f)) / _max((float)w_cell_sz.y, 1.0f));
-
-        w_cell_sp.x = xml_doc.ReadAttribInt(path, index, "cell_sp_x", 0);
-        w_cell_sp.y = xml_doc.ReadAttribInt(path, index, "cell_sp_y", 0);
-    }
-    else
-    {
-        w_cell_sz.x = xml_doc.ReadAttribInt(path, index, "cell_width");
-        w_cell_sz.y = xml_doc.ReadAttribInt(path, index, "cell_height");
-        w_cells.y = xml_doc.ReadAttribInt(path, index, "rows_num");
-        w_cells.x = xml_doc.ReadAttribInt(path, index, "cols_num");
-
-        w_cell_sp.x = xml_doc.ReadAttribInt(path, index, "cell_sp_x", 0);
-        w_cell_sp.y = xml_doc.ReadAttribInt(path, index, "cell_sp_y", 0);
-    }
-    /** end Add by Zander */
-    pWnd->SetCellSize(w_cell_sz);
-    pWnd->SetCellsSpacing(w_cell_sp);
-    pWnd->SetStartCellsCapacity(w_cells);
-
-    int tmp = xml_doc.ReadAttribInt(path, index, "unlimited", 0); // unlim hab
-    pWnd->SetAutoGrow(tmp != 0);
-
-    tmp = xml_doc.ReadAttribInt(path, index, "group_similar", 0); // gp... ?
-    pWnd->SetGrouping(tmp != 0);
-
-    tmp = xml_doc.ReadAttribInt(path, index, "custom_placement", 1); // cp...?
-    pWnd->SetCustomPlacement(tmp != 0);
-
-    tmp = xml_doc.ReadAttribInt(path, index, "vertical_placement", 0); // thorn
-    pWnd->SetVerticalPlacement(tmp != 0);
-
-    tmp = xml_doc.ReadAttribInt(path, index, "always_show_scroll", 0);
-    pWnd->SetAlwaysShowScroll(tmp != 0);
-
-    tmp = xml_doc.ReadAttribInt(path, index, "condition_progress_bar", 0);
-    pWnd->SetConditionProgBarVisibility(tmp != 0);
-
-    tmp = xml_doc.ReadAttribInt(path, index, "virtual_cells", 0);
-    pWnd->SetVirtualCells(tmp != 0);
-
-    if (tmp != 0)
-    {
-        xr_string vc_vert_align = xml_doc.ReadAttrib(path, index, "vc_vert_align", "");
-        pWnd->SetCellsVertAlignment(vc_vert_align);
-        xr_string vc_horiz_align = xml_doc.ReadAttrib(path, index, "vc_horiz_align", "");
-        pWnd->SetCellsHorizAlignment(vc_horiz_align);
-    }
-
-    tmp = xml_doc.ReadAttribInt(path, index, "highlight_cell_sp", 1);
-    pWnd->SetHighlightCellSp(tmp != 0);
-
-    tmp = xml_doc.ReadAttribInt(path, index, "highlight_all_cells", 0);
-    pWnd->SetHighlightAllCells(tmp != 0);
-
-    pWnd->back_color = GetColor(xml_doc, path, index, 0xFFFFFFFF);
-
-    if (xr_strlen(path))
-        pWnd->SetWindowName(path, TRUE);
 
     return true;
 }
@@ -1004,82 +856,7 @@ bool CUIXmlInit::InitEditBox(CUIXml& xml_doc, const char* path, int index, CUIEd
 
 //////////////////////////////////////////////////////////////////////////
 
-bool CUIXmlInit::InitTextBanner(CUIXml& xml_doc, const char* path, int index, CUITextBanner* pBnr)
-{
-    R_ASSERT3(xml_doc.NavigateToNode(path, index), "XML node not found", path);
-
-    xr_map<shared_str, CUITextBanner::TextBannerStyles> conformityTable;
-    conformityTable["none"] = CUITextBanner::tbsNone;
-    conformityTable["fade"] = CUITextBanner::tbsFade;
-    conformityTable["flicker"] = CUITextBanner::tbsFlicker;
-
-    int animationsCount = xml_doc.GetNodesNum(path, index, "animation");
-
-    XML_NODE* tab_node = xml_doc.NavigateToNode(path, index);
-    XML_NODE* old_node = xml_doc.GetLocalRoot();
-    xml_doc.SetLocalRoot(tab_node);
-
-    shared_str a;
-
-    for (int i = 0; i < animationsCount; ++i)
-    {
-        a = xml_doc.ReadAttrib("animation", i, "anim", "none");
-        EffectParams* param = pBnr->SetStyleParams(conformityTable[a]);
-
-        param->bCyclic = !!xml_doc.ReadAttribInt("animation", i, "cyclic", 1);
-        param->bOn = !!xml_doc.ReadAttribInt("animation", i, "on", 1);
-        param->fPeriod = static_cast<float>(atof(xml_doc.ReadAttrib("animation", i, "period", "1")));
-        param->iEffectStage = xml_doc.ReadAttribInt("animation", i, "stage", 0);
-    }
-
-    xml_doc.SetLocalRoot(old_node);
-
-    return true;
-}
-
 //////////////////////////////////////////////////////////////////////////
-
-bool CUIXmlInit::InitMultiTextStatic(CUIXml& xml_doc, const char* path, int index, CUIMultiTextStatic* pWnd)
-{
-    R_ASSERT3(xml_doc.NavigateToNode(path, index), "XML node not found", path);
-
-    bool status = true;
-    string128 buf;
-
-    status &= InitStatic(xml_doc, path, index, pWnd);
-    int phrasesCount = xml_doc.GetNodesNum(path, index, "phrase");
-
-    strconcat(sizeof(buf), buf, path, ":phrase");
-    XML_NODE* tab_node = xml_doc.NavigateToNode(path, index);
-    xml_doc.SetLocalRoot(tab_node);
-
-    CUIMultiTextStatic::SinglePhrase* p;
-    u32 argb = 0;
-    const char* const ph = "phrase";
-
-    for (int i = 0; i < phrasesCount; ++i)
-    {
-        p = pWnd->AddPhrase();
-
-        status &= InitTextBanner(xml_doc, ph, i, &p->effect);
-        p->outX = (xml_doc.ReadAttribFlt(ph, i, "x", 0));
-        p->outY = (xml_doc.ReadAttribFlt(ph, i, "y", 0));
-        p->maxWidth = xml_doc.ReadAttribFlt(ph, i, "width", -1);
-
-        CGameFont* pFont;
-        InitFont(xml_doc, ph, i, argb, pFont);
-        p->effect.SetFont(pFont);
-        p->effect.SetTextColor(argb);
-
-        CStringTable st;
-
-        p->str = st.translate(xml_doc.Read(ph, i, ""));
-    }
-
-    xml_doc.SetLocalRoot(xml_doc.GetRoot());
-
-    return status;
-}
 
 //////////////////////////////////////////////////////////////////////////
 

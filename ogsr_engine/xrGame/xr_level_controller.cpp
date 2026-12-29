@@ -1,8 +1,8 @@
-#include "stdafx.h"
-#include <dinput.h>
-#include "..\xr_3da\xr_ioconsole.h"
-#include "..\xr_3da\xr_input.h"
-#include "..\xr_3da\xr_ioc_cmd.h"
+#include "StdAfx.h"
+#include "xr_platform_keys.h"
+#include "../xr_3da/XR_IOConsole.h"
+#include "../xr_3da/xr_input.h"
+#include "../xr_3da/xr_ioc_cmd.h"
 #include "xr_level_controller.h"
 #include "string_table.h"
 
@@ -176,29 +176,6 @@ _keyboard keyboards[] = {{"kESCAPE", DIK_ESCAPE},
 
 void initialize_bindings()
 {
-#ifdef DEBUG
-    int i1 = 0;
-    while (true)
-    {
-        _keyboard& _k1 = keyboards[i1];
-        if (_k1.key_name == NULL)
-            break;
-        int i2 = i1;
-        while (true)
-        {
-            _keyboard& _k2 = keyboards[i2];
-            if (_k2.key_name == NULL)
-                break;
-            if (_k1.dik == _k2.dik && i1 != i2)
-            {
-                Msg("%s==%s", _k1.key_name, _k2.key_name);
-            }
-            ++i2;
-        }
-        ++i1;
-    }
-#endif
-
     constexpr LPCSTR keyboard_section = "custom_keyboard_action";
 
     if (pSettings->section_exist(keyboard_section))
@@ -403,6 +380,28 @@ void GetActionAllBinding(LPCSTR _action, char* dst_buff, int dst_buff_sz)
     string128 sec;
     prim[0] = 0;
     sec[0] = 0;
+
+#ifdef __SWITCH__
+    // ⭐06-10: on the console the texts name the PAD button the key arrives from
+    // (xr_input_sdl.cpp kPadKeys), not the keyboard key nobody has: "(F)" was
+    // "Search the body (F)" on a Switch. A key no button sends keeps its name.
+    static const struct
+    {
+        int dik;
+        const char* pad;
+    } kPad[] = {{DIK_F, "A"},           {DIK_SPACE, "B"},     {DIK_Y, "X"},       {DIK_R, "Y"},       {DIK_0, "L + Y"},     {DIK_Q, "L"},
+                {DIK_E, "R"},           {DIK_LCONTROL, "R3"}, {DIK_LSHIFT, "R3 (hold)"}, {DIK_X, "L3"}, {DIK_L, "R + R3"},
+                {DIK_ESCAPE, "+"},      {DIK_F6, "+ (hold)"}, {DIK_F7, "L + +"}, {DIK_I, "-"},         {DIK_P, "R + -"},   {DIK_F1, "D-pad up"},
+                {DIK_F2, "D-pad right"}, {DIK_F3, "D-pad down"}, {DIK_F4, "D-pad left"}, {MOUSE_1, "ZR"}, {MOUSE_2, "ZL"}};
+    for (const _keyboard* kb : pbinding->m_keyboard)
+        if (kb)
+            for (const auto& p : kPad)
+                if (p.dik == kb->dik)
+                {
+                    strcpy_s(dst_buff, dst_buff_sz, p.pad);
+                    return;
+                }
+#endif
 
     if (pbinding->m_keyboard[0])
     {

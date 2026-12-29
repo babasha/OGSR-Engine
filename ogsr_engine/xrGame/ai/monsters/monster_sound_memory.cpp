@@ -1,6 +1,6 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "monster_sound_memory.h"
-#include "BaseMonster/base_monster.h"
+#include "basemonster/base_monster.h"
 
 #define CHECK_SOUND_TYPE(a, b, c) \
     { \
@@ -85,17 +85,6 @@ void CMonsterSoundMemory::HearSound(const CObject* who, int eType, const Fvector
     HearSound(s);
 }
 
-// Lain: added
-void CMonsterSoundMemory::GetFirstSound(SoundElem& s, bool& bDangerous)
-{
-    VERIFY(!Sounds.empty());
-    s = *Sounds.begin();
-    if (s.type > WEAPON_EMPTY_CLICKING)
-        bDangerous = false;
-    else
-        bDangerous = true;
-}
-
 void CMonsterSoundMemory::GetSound(SoundElem& s, bool& bDangerous)
 {
     VERIFY(!Sounds.empty());
@@ -157,15 +146,6 @@ void CMonsterSoundMemory::UpdateHearing()
     // update help sound
     if (m_time_help_sound + time_help_sound_remember < time())
         m_time_help_sound = 0;
-}
-
-bool CMonsterSoundMemory::is_loud_sound(float val)
-{
-    for (u32 i = 0; i < Sounds.size(); i++)
-        if (Sounds[i].power > val)
-            return true;
-
-    return false;
 }
 
 bool CMonsterSoundMemory::get_sound_from_object(const CObject* obj, SoundElem& value)

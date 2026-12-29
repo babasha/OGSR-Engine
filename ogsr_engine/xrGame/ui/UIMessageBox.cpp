@@ -1,4 +1,4 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "UIMessageBox.h"
 #include "UIXmlInit.h"
 #include "UI3tButton.h"
@@ -291,21 +291,6 @@ LPCSTR CUIMessageBox::GetPassword()
         return NULL;
 }
 
-LPCSTR CUIMessageBox::GetUserPassword()
-{
-    if (m_UIEditUserPass)
-        return m_UIEditUserPass->GetText();
-    else
-        return NULL;
-}
-
-void CUIMessageBox::SetUserPasswordMode(bool b)
-{
-    if (m_UIEditUserPass)
-        m_UIEditUserPass->Show(b);
-    if (m_UIStaticUserPass)
-        m_UIStaticUserPass->Show(b);
-}
 void CUIMessageBox::SetPasswordMode(bool b)
 {
     if (m_UIEditPass)

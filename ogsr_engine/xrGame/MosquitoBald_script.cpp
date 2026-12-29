@@ -1,4 +1,4 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "MosquitoBald.h"
 
 using namespace luabind;

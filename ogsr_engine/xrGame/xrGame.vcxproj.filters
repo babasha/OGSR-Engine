@@ -1,4 +1,4 @@
-<?xml version="1.0" encoding="utf-8"?>
+﻿<?xml version="1.0" encoding="utf-8"?>
 <Project ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <ItemGroup>
     <Filter Include="AI">
@@ -2286,9 +2286,6 @@
     <ClInclude Include="movement_manager.h">
       <Filter>AI\AComponents\MovementManager</Filter>
     </ClInclude>
-    <ClInclude Include="movement_manager_impl.h">
-      <Filter>AI\AComponents\MovementManager</Filter>
-    </ClInclude>
     <ClInclude Include="movement_manager_inline.h">
       <Filter>AI\AComponents\MovementManager</Filter>
     </ClInclude>
@@ -2724,6 +2721,9 @@
     <ClInclude Include="alife_simulator_header_inline.h">
       <Filter>AI\ALife\simulator_base\header</Filter>
     </ClInclude>
+    <ClInclude Include="alife_version.h">
+      <Filter>AI\ALife\simulator_base\header</Filter>
+    </ClInclude>
     <ClInclude Include="alife_abstract_registry.h">
       <Filter>AI\ALife\simulator_base\registries\abstract_registry</Filter>
     </ClInclude>
@@ -2756,6 +2756,9 @@
     </ClInclude>
     <ClInclude Include="alife_object_registry_inline.h">
       <Filter>AI\ALife\simulator_base\registries\object_registry</Filter>
+    </ClInclude>
+    <ClInclude Include="alife_ext_hooks.h">
+      <Filter>AI\ALife</Filter>
     </ClInclude>
     <ClInclude Include="safe_map_iterator.h">
       <Filter>AI\ALife\simulator_base\registries\safe_map_iterator</Filter>
@@ -3012,12 +3015,6 @@
     <ClInclude Include="ai\Monsters\States\state_hide_from_point_inline.h">
       <Filter>AI\AMonsters\common\monster states\General\Movement</Filter>
     </ClInclude>
-    <ClInclude Include="ai\Monsters\States\state_move_around_point.h">
-      <Filter>AI\AMonsters\common\monster states\General\Movement</Filter>
-    </ClInclude>
-    <ClInclude Include="ai\Monsters\States\state_move_around_point_inline.h">
-      <Filter>AI\AMonsters\common\monster states\General\Movement</Filter>
-    </ClInclude>
     <ClInclude Include="ai\Monsters\States\state_move_to_point.h">
       <Filter>AI\AMonsters\common\monster states\General\Movement</Filter>
     </ClInclude>
@@ -3053,12 +3050,6 @@
     </ClInclude>
     <ClInclude Include="ai\Monsters\States\state_custom_action_look_inline.h">
       <Filter>AI\AMonsters\common\monster states\General\Custom Action</Filter>
-    </ClInclude>
-    <ClInclude Include="ai\Monsters\States\state_hit_object.h">
-      <Filter>AI\AMonsters\common\monster states\General\Test</Filter>
-    </ClInclude>
-    <ClInclude Include="ai\Monsters\States\state_hit_object_inline.h">
-      <Filter>AI\AMonsters\common\monster states\General\Test</Filter>
     </ClInclude>
     <ClInclude Include="ai\Monsters\States\state_test_look_actor.h">
       <Filter>AI\AMonsters\common\monster states\General\Test</Filter>
@@ -3258,9 +3249,6 @@
     <ClInclude Include="ai\Monsters\telekinesis.h">
       <Filter>AI\AMonsters\common\components\Abilities\Telekinesis</Filter>
     </ClInclude>
-    <ClInclude Include="ai\Monsters\telekinesis_inline.h">
-      <Filter>AI\AMonsters\common\components\Abilities\Telekinesis</Filter>
-    </ClInclude>
     <ClInclude Include="ai\Monsters\telekinetic_object.h">
       <Filter>AI\AMonsters\common\components\Abilities\Telekinesis</Filter>
     </ClInclude>
@@ -3293,9 +3281,6 @@
     </ClInclude>
     <ClInclude Include="ai\Monsters\monster_event_manager_defs.h">
       <Filter>AI\AMonsters\common\components\Event Handler</Filter>
-    </ClInclude>
-    <ClInclude Include="ai\Monsters\custom_events.h">
-      <Filter>AI\AMonsters\common\components\Event Handler\Custom Events</Filter>
     </ClInclude>
     <ClInclude Include="ai\Monsters\melee_checker.h">
       <Filter>AI\AMonsters\common\components\Melee Checker</Filter>
@@ -3456,18 +3441,6 @@
     <ClInclude Include="ai\Monsters\Pseudodog\psy_dog_state_manager.h">
       <Filter>AI\AMonsters\monsters\PseudoDog\DogPsy</Filter>
     </ClInclude>
-    <ClInclude Include="ai\Monsters\Pseudodog\psy_dog_state_psy_attack.h">
-      <Filter>AI\AMonsters\monsters\PseudoDog\DogPsy\Psy Attack Hide</Filter>
-    </ClInclude>
-    <ClInclude Include="ai\Monsters\Pseudodog\psy_dog_state_psy_attack_hide.h">
-      <Filter>AI\AMonsters\monsters\PseudoDog\DogPsy\Psy Attack Hide</Filter>
-    </ClInclude>
-    <ClInclude Include="ai\Monsters\Pseudodog\psy_dog_state_psy_attack_hide_inline.h">
-      <Filter>AI\AMonsters\monsters\PseudoDog\DogPsy\Psy Attack Hide</Filter>
-    </ClInclude>
-    <ClInclude Include="ai\Monsters\Pseudodog\psy_dog_state_psy_attack_inline.h">
-      <Filter>AI\AMonsters\monsters\PseudoDog\DogPsy\Psy Attack Hide</Filter>
-    </ClInclude>
     <ClInclude Include="ai\Monsters\Burer\burer.h">
       <Filter>AI\AMonsters\monsters\Burer</Filter>
     </ClInclude>
@@ -3537,24 +3510,6 @@
     <ClInclude Include="ai\Monsters\Chimera\chimera_state_threaten_walk_inline.h">
       <Filter>AI\AMonsters\monsters\Chimera\state threaten</Filter>
     </ClInclude>
-    <ClInclude Include="ai\Monsters\Chimera\chimera_state_hunting.h">
-      <Filter>AI\AMonsters\monsters\Chimera\state hunting</Filter>
-    </ClInclude>
-    <ClInclude Include="ai\Monsters\Chimera\chimera_state_hunting_come_out.h">
-      <Filter>AI\AMonsters\monsters\Chimera\state hunting</Filter>
-    </ClInclude>
-    <ClInclude Include="ai\Monsters\Chimera\chimera_state_hunting_come_out_inline.h">
-      <Filter>AI\AMonsters\monsters\Chimera\state hunting</Filter>
-    </ClInclude>
-    <ClInclude Include="ai\Monsters\Chimera\chimera_state_hunting_inline.h">
-      <Filter>AI\AMonsters\monsters\Chimera\state hunting</Filter>
-    </ClInclude>
-    <ClInclude Include="ai\Monsters\Chimera\chimera_state_hunting_move_to_cover.h">
-      <Filter>AI\AMonsters\monsters\Chimera\state hunting</Filter>
-    </ClInclude>
-    <ClInclude Include="ai\Monsters\Chimera\chimera_state_hunting_move_to_cover_inline.h">
-      <Filter>AI\AMonsters\monsters\Chimera\state hunting</Filter>
-    </ClInclude>
     <ClInclude Include="ai\Monsters\PseudoGigant\pseudo_gigant.h">
       <Filter>AI\AMonsters\monsters\PseudoGigant</Filter>
     </ClInclude>
@@ -3618,19 +3573,7 @@
     <ClInclude Include="ai\Monsters\Controller\controller_state_attack.h">
       <Filter>AI\AMonsters\monsters\Controller\State Attack</Filter>
     </ClInclude>
-    <ClInclude Include="ai\Monsters\Controller\controller_state_attack_fast_move.h">
-      <Filter>AI\AMonsters\monsters\Controller\State Attack</Filter>
-    </ClInclude>
-    <ClInclude Include="ai\Monsters\Controller\controller_state_attack_fast_move_inline.h">
-      <Filter>AI\AMonsters\monsters\Controller\State Attack</Filter>
-    </ClInclude>
     <ClInclude Include="ai\Monsters\Controller\controller_state_attack_inline.h">
-      <Filter>AI\AMonsters\monsters\Controller\State Attack</Filter>
-    </ClInclude>
-    <ClInclude Include="ai\Monsters\Controller\controller_state_control_hit.h">
-      <Filter>AI\AMonsters\monsters\Controller\State Attack</Filter>
-    </ClInclude>
-    <ClInclude Include="ai\Monsters\Controller\controller_state_control_hit_inline.h">
       <Filter>AI\AMonsters\monsters\Controller\State Attack</Filter>
     </ClInclude>
     <ClInclude Include="ai\Monsters\Controller\controller_tube.h">
@@ -3668,12 +3611,6 @@
     </ClInclude>
     <ClInclude Include="ai\Monsters\Controller\controller_state_attack_moveout_inline.h">
       <Filter>AI\AMonsters\monsters\Controller\State Attack\Cover</Filter>
-    </ClInclude>
-    <ClInclude Include="ai\Monsters\Controller\controller_state_panic.h">
-      <Filter>AI\AMonsters\monsters\Controller\State Panic</Filter>
-    </ClInclude>
-    <ClInclude Include="controller_state_panic_inline.h">
-      <Filter>AI\AMonsters\monsters\Controller\State Panic</Filter>
     </ClInclude>
     <ClInclude Include="ai\Monsters\Controller\controller_animation.h">
       <Filter>AI\AMonsters\monsters\Controller\Base Controllers\Animation</Filter>
@@ -3899,30 +3836,6 @@
     </ClInclude>
     <ClInclude Include="ai_object_location_inline.h">
       <Filter>AI\ANavigation\ObjectLocation</Filter>
-    </ClInclude>
-    <ClInclude Include="path_manager_game_vertex.h">
-      <Filter>AI\ANavigation\Pathfinding\PathManagers\path_manager_game\vertex</Filter>
-    </ClInclude>
-    <ClInclude Include="path_manager_game_vertex_inline.h">
-      <Filter>AI\ANavigation\Pathfinding\PathManagers\path_manager_game\vertex</Filter>
-    </ClInclude>
-    <ClInclude Include="path_manager_level_nearest_vertex.h">
-      <Filter>AI\ANavigation\Pathfinding\PathManagers\path_manager_level\nearest_vertex</Filter>
-    </ClInclude>
-    <ClInclude Include="path_manager_level_nearest_vertex_inline.h">
-      <Filter>AI\ANavigation\Pathfinding\PathManagers\path_manager_level\nearest_vertex</Filter>
-    </ClInclude>
-    <ClInclude Include="path_manager_params_game_vertex.h">
-      <Filter>AI\ANavigation\Pathfinding\PathManagers\path_manager_params</Filter>
-    </ClInclude>
-    <ClInclude Include="path_manager_params_nearest_vertex.h">
-      <Filter>AI\ANavigation\Pathfinding\PathManagers\path_manager_params</Filter>
-    </ClInclude>
-    <ClInclude Include="path_manager_solver.h">
-      <Filter>AI\ANavigation\Pathfinding\PathManagers\path_manager_solver</Filter>
-    </ClInclude>
-    <ClInclude Include="path_manager_solver_inline.h">
-      <Filter>AI\ANavigation\Pathfinding\PathManagers\path_manager_solver</Filter>
     </ClInclude>
     <ClInclude Include="..\COMMON_AI\script_export_macroses.h">
       <Filter>AI\AScript</Filter>
@@ -4223,9 +4136,6 @@
     </ClInclude>
     <ClInclude Include="xr_level_controller.h">
       <Filter>Core\Client\Level Controller</Filter>
-    </ClInclude>
-    <ClInclude Include="level_debug.h">
-      <Filter>Core\Client\Level Debug</Filter>
     </ClInclude>
     <ClInclude Include="Actor.h">
       <Filter>Core\Client\Objects\actor\base</Filter>
@@ -4896,16 +4806,73 @@
     <ClInclude Include="xrServer.h">
       <Filter>Core\Server</Filter>
     </ClInclude>
+    <ClInclude Include="sv_telemetry.h">
+      <Filter>Core\Server</Filter>
+    </ClInclude>
+    <ClInclude Include="sv_health.h">
+      <Filter>Core\Server</Filter>
+    </ClInclude>
+    <ClInclude Include="sv_damage_model.h">
+      <Filter>Core\Server</Filter>
+    </ClInclude>
+    <ClInclude Include="sv_world_lookup.h">
+      <Filter>Core\Server</Filter>
+    </ClInclude>
+    <ClInclude Include="shot_latency.h">
+      <Filter>Core\Server</Filter>
+    </ClInclude>
+    <ClInclude Include="sv_npc_health.h">
+      <Filter>Core\Server</Filter>
+    </ClInclude>
+    <ClInclude Include="sv_bone_names.h">
+      <Filter>Core\Server</Filter>
+    </ClInclude>
+    <ClInclude Include="sv_visual_armour.h">
+      <Filter>Core\Server</Filter>
+    </ClInclude>
+    <ClInclude Include="sv_revive.h">
+      <Filter>Core\Server</Filter>
+    </ClInclude>
+    <ClInclude Include="cl_fire_test.h">
+      <Filter>Core\Server</Filter>
+    </ClInclude>
+    <ClInclude Include="cl_bolt_test.h">
+      <Filter>Core\Server</Filter>
+    </ClInclude>
+    <ClInclude Include="cl_zone_debug.h">
+      <Filter>Core\Server</Filter>
+    </ClInclude>
+    <ClInclude Include="cl_zone_edit.h">
+      <Filter>Core\Server</Filter>
+    </ClInclude>
+    <ClInclude Include="ai_debug_draw.h">
+      <Filter>Core\Server</Filter>
+    </ClInclude>
+    <ClInclude Include="ai_test.h">
+      <Filter>Core\Server</Filter>
+    </ClInclude>
+    <ClInclude Include="ai_position_query.h">
+      <Filter>Core\Server</Filter>
+    </ClInclude>
+    <ClInclude Include="ai_house.h">
+      <Filter>Core\Server</Filter>
+    </ClInclude>
+    <ClInclude Include="ai_commander.h">
+      <Filter>Core\Server</Filter>
+    </ClInclude>
+    <ClInclude Include="ai_threat_map.h">
+      <Filter>Core\Server</Filter>
+    </ClInclude>
+    <ClInclude Include="sound_propagation.h">
+      <Filter>Core\Server</Filter>
+    </ClInclude>
+    <ClInclude Include="stalker_combat_task_actions.h">
+      <Filter>Core\Server</Filter>
+    </ClInclude>
     <ClInclude Include="..\COMMON_AI\xrServer_Space.h">
       <Filter>Core\Server</Filter>
     </ClInclude>
     <ClInclude Include="game_base.h">
-      <Filter>Core\Server\Games</Filter>
-    </ClInclude>
-    <ClInclude Include="game_base_kill_type.h">
-      <Filter>Core\Server\Games</Filter>
-    </ClInclude>
-    <ClInclude Include="game_base_menu_events.h">
       <Filter>Core\Server\Games</Filter>
     </ClInclude>
     <ClInclude Include="..\COMMON_AI\game_base_space.h">
@@ -4972,9 +4939,6 @@
       <Filter>Core\Client\Objects\physics\Base</Filter>
     </ClInclude>
     <ClInclude Include="ode_redefine.h">
-      <Filter>Core\Client\Objects\physics\Base</Filter>
-    </ClInclude>
-    <ClInclude Include="PHDebug.h">
       <Filter>Core\Client\Objects\physics\Base</Filter>
     </ClInclude>
     <ClInclude Include="phvalide.h">
@@ -5139,9 +5103,6 @@
     <ClInclude Include="PHImpact.h">
       <Filter>Core\Client\Objects\physics\Base\Impact</Filter>
     </ClInclude>
-    <ClInclude Include="character_hit_animations.h">
-      <Filter>Core\Client\Objects\physics\CharacterSupport</Filter>
-    </ClInclude>
     <ClInclude Include="CharacterPhysicsSupport.h">
       <Filter>Core\Client\Objects\physics\CharacterSupport</Filter>
     </ClInclude>
@@ -5250,68 +5211,17 @@
     <ClInclude Include="UIDialogHolder.h">
       <Filter>AI\AScript\ScriptClasses\UI</Filter>
     </ClInclude>
-    <ClInclude Include="ui\UIInventoryWnd.h">
-      <Filter>AI\AScript\ScriptClasses\UI\Common\InventoryWnd</Filter>
-    </ClInclude>
-    <ClInclude Include="ui\UIOutfitSlot.h">
-      <Filter>AI\AScript\ScriptClasses\UI\Common\InventoryWnd</Filter>
-    </ClInclude>
-    <ClInclude Include="ui\UITradeWnd.h">
-      <Filter>AI\AScript\ScriptClasses\UI\Common\TradeWnd</Filter>
-    </ClInclude>
     <ClInclude Include="ui\UIPdaAux.h">
-      <Filter>AI\AScript\ScriptClasses\UI\Common\PdaWnd</Filter>
-    </ClInclude>
-    <ClInclude Include="ui\UIPdaContactsWnd.h">
-      <Filter>AI\AScript\ScriptClasses\UI\Common\PdaWnd</Filter>
-    </ClInclude>
-    <ClInclude Include="ui\UIPdaListItem.h">
       <Filter>AI\AScript\ScriptClasses\UI\Common\PdaWnd</Filter>
     </ClInclude>
     <ClInclude Include="ui\UIPdaWnd.h">
       <Filter>AI\AScript\ScriptClasses\UI\Common\PdaWnd</Filter>
-    </ClInclude>
-    <ClInclude Include="ui\map_hint.h">
-      <Filter>AI\AScript\ScriptClasses\UI\Common\MapWnd</Filter>
     </ClInclude>
     <ClInclude Include="map_spot.h">
       <Filter>AI\AScript\ScriptClasses\UI\Common\MapWnd</Filter>
     </ClInclude>
     <ClInclude Include="ui\UIMap.h">
       <Filter>AI\AScript\ScriptClasses\UI\Common\MapWnd</Filter>
-    </ClInclude>
-    <ClInclude Include="ui\UIMapWnd.h">
-      <Filter>AI\AScript\ScriptClasses\UI\Common\MapWnd</Filter>
-    </ClInclude>
-    <ClInclude Include="ui\UIMapWndActions.h">
-      <Filter>AI\AScript\ScriptClasses\UI\Common\MapWnd</Filter>
-    </ClInclude>
-    <ClInclude Include="ui\UIMapWndActionsSpace.h">
-      <Filter>AI\AScript\ScriptClasses\UI\Common\MapWnd</Filter>
-    </ClInclude>
-    <ClInclude Include="ui\UITalkDialogWnd.h">
-      <Filter>AI\AScript\ScriptClasses\UI\Common\TalkWnd</Filter>
-    </ClInclude>
-    <ClInclude Include="ui\UITalkWnd.h">
-      <Filter>AI\AScript\ScriptClasses\UI\Common\TalkWnd</Filter>
-    </ClInclude>
-    <ClInclude Include="ui\UICarBodyWnd.h">
-      <Filter>AI\AScript\ScriptClasses\UI\Common\CarBodyWnd</Filter>
-    </ClInclude>
-    <ClInclude Include="ui\UIDiaryWnd.h">
-      <Filter>AI\AScript\ScriptClasses\UI\Common\Diary</Filter>
-    </ClInclude>
-    <ClInclude Include="ui\UIEncyclopediaArticleWnd.h">
-      <Filter>AI\AScript\ScriptClasses\UI\Common\Diary</Filter>
-    </ClInclude>
-    <ClInclude Include="ui\UIEncyclopediaWnd.h">
-      <Filter>AI\AScript\ScriptClasses\UI\Common\Diary</Filter>
-    </ClInclude>
-    <ClInclude Include="ui\UINewsItemWnd.h">
-      <Filter>AI\AScript\ScriptClasses\UI\Common\Diary</Filter>
-    </ClInclude>
-    <ClInclude Include="ui\UINewsWnd.h">
-      <Filter>AI\AScript\ScriptClasses\UI\Common\Diary</Filter>
     </ClInclude>
     <ClInclude Include="ui\UIArtefactPanel.h">
       <Filter>AI\AScript\ScriptClasses\UI\Common\MainIngame</Filter>
@@ -5322,13 +5232,7 @@
     <ClInclude Include="ui\UIMainIngameWnd.h">
       <Filter>AI\AScript\ScriptClasses\UI\Common\MainIngame</Filter>
     </ClInclude>
-    <ClInclude Include="ui\UIMessagesWindow.h">
-      <Filter>AI\AScript\ScriptClasses\UI\Common\MainIngame</Filter>
-    </ClInclude>
     <ClInclude Include="ui\UIMotionIcon.h">
-      <Filter>AI\AScript\ScriptClasses\UI\Common\MainIngame</Filter>
-    </ClInclude>
-    <ClInclude Include="ui\UIPdaMsgListItem.h">
       <Filter>AI\AScript\ScriptClasses\UI\Common\MainIngame</Filter>
     </ClInclude>
     <ClInclude Include="UIZoneMap.h">
@@ -5336,15 +5240,6 @@
     </ClInclude>
     <ClInclude Include="ui\UIColorAnimatorWrapper.h">
       <Filter>AI\AScript\ScriptClasses\UI\Common\Animations</Filter>
-    </ClInclude>
-    <ClInclude Include="ui\UIActorInfo.h">
-      <Filter>AI\AScript\ScriptClasses\UI\Common\Statistics</Filter>
-    </ClInclude>
-    <ClInclude Include="ui\UIStalkersRankingWnd.h">
-      <Filter>AI\AScript\ScriptClasses\UI\Common\Statistics</Filter>
-    </ClInclude>
-    <ClInclude Include="ui\UIDebugFonts.h">
-      <Filter>AI\AScript\ScriptClasses\UI\Common\_Debug Fonts</Filter>
     </ClInclude>
     <ClInclude Include="ui\UIOptionsItem.h">
       <Filter>AI\AScript\ScriptClasses\UI\Common\OptionsItem</Filter>
@@ -5354,21 +5249,6 @@
     </ClInclude>
     <ClInclude Include="ui\UIOptionsManagerScript.h">
       <Filter>AI\AScript\ScriptClasses\UI\Common\OptionsItem</Filter>
-    </ClInclude>
-    <ClInclude Include="ui\UIEventsWnd.h">
-      <Filter>AI\AScript\ScriptClasses\UI\Common\EventsWnd</Filter>
-    </ClInclude>
-    <ClInclude Include="ui\UITaskDescrWnd.h">
-      <Filter>AI\AScript\ScriptClasses\UI\Common\EventsWnd</Filter>
-    </ClInclude>
-    <ClInclude Include="ui\UITaskItem.h">
-      <Filter>AI\AScript\ScriptClasses\UI\Common\EventsWnd</Filter>
-    </ClInclude>
-    <ClInclude Include="ui\MMSound.h">
-      <Filter>AI\AScript\ScriptClasses\UI\Common\MM</Filter>
-    </ClInclude>
-    <ClInclude Include="ui\UIMMShniaga.h">
-      <Filter>AI\AScript\ScriptClasses\UI\Common\MM</Filter>
     </ClInclude>
     <ClInclude Include="ui\UIEditKeyBind.h">
       <Filter>AI\AScript\ScriptClasses\UI\Common\MM\KeyBinding</Filter>
@@ -5382,14 +5262,8 @@
     <ClInclude Include="ui\ui_af_params.h">
       <Filter>AI\AScript\ScriptClasses\UI\Common\ItemInfo</Filter>
     </ClInclude>
-    <ClInclude Include="ui\UIItemInfo.h">
-      <Filter>AI\AScript\ScriptClasses\UI\Common\ItemInfo</Filter>
-    </ClInclude>
     <ClInclude Include="ui\UIWpnParams.h">
       <Filter>AI\AScript\ScriptClasses\UI\Common\ItemInfo</Filter>
-    </ClInclude>
-    <ClInclude Include="ui\UIOutfitInfo.h">
-      <Filter>AI\AScript\ScriptClasses\UI\Common\OutfitInfo</Filter>
     </ClInclude>
     <ClInclude Include="ui\UIInventoryUtilities.h">
       <Filter>AI\AScript\ScriptClasses\UI\Common\InventoryUtilities</Filter>
@@ -5511,9 +5385,6 @@
     <ClInclude Include="ui\UITrackBar.h">
       <Filter>AI\AScript\ScriptClasses\UI\UIWindows\TrackBar</Filter>
     </ClInclude>
-    <ClInclude Include="ui\UITrackButton.h">
-      <Filter>AI\AScript\ScriptClasses\UI\UIWindows\TrackBar</Filter>
-    </ClInclude>
     <ClInclude Include="ui\UIFrameLine.h">
       <Filter>AI\AScript\ScriptClasses\UI\UIWindows\Frames</Filter>
     </ClInclude>
@@ -5540,21 +5411,6 @@
     </ClInclude>
     <ClInclude Include="ui\UISubLine.h">
       <Filter>AI\AScript\ScriptClasses\UI\UIWindows\Lines</Filter>
-    </ClInclude>
-    <ClInclude Include="ui\UIVideoPlayerWnd.h">
-      <Filter>AI\AScript\ScriptClasses\UI\UIWindows\VideoPlayer</Filter>
-    </ClInclude>
-    <ClInclude Include="ui\UICellCustomItems.h">
-      <Filter>AI\AScript\ScriptClasses\UI\UIWindows\DragDrop2</Filter>
-    </ClInclude>
-    <ClInclude Include="ui\UICellItem.h">
-      <Filter>AI\AScript\ScriptClasses\UI\UIWindows\DragDrop2</Filter>
-    </ClInclude>
-    <ClInclude Include="ui\UICellItemFactory.h">
-      <Filter>AI\AScript\ScriptClasses\UI\UIWindows\DragDrop2</Filter>
-    </ClInclude>
-    <ClInclude Include="ui\UIDragDropListEx.h">
-      <Filter>AI\AScript\ScriptClasses\UI\UIWindows\DragDrop2</Filter>
     </ClInclude>
     <ClInclude Include="ui\UILabel.h">
       <Filter>AI\AScript\ScriptClasses\UI\UIWindows\Label</Filter>
@@ -5586,9 +5442,6 @@
     <ClInclude Include="ui\UIListItemEx.h">
       <Filter>AI\AScript\ScriptClasses\UI\UIWindows\ListBox\Ex</Filter>
     </ClInclude>
-    <ClInclude Include="ContextMenu.h">
-      <Filter>AI\AScript\ScriptClasses\UI\HUD</Filter>
-    </ClInclude>
     <ClInclude Include="HitMarker.h">
       <Filter>AI\AScript\ScriptClasses\UI\HUD</Filter>
     </ClInclude>
@@ -5600,9 +5453,6 @@
     </ClInclude>
     <ClInclude Include="UIGameSP.h">
       <Filter>AI\AScript\ScriptClasses\UI\GameTypes\Single</Filter>
-    </ClInclude>
-    <ClInclude Include="ui\UIGameLog.h">
-      <Filter>AI\AScript\ScriptClasses\UI\Multiplayer\HUD\GameLog</Filter>
     </ClInclude>
     <ClInclude Include="HUDCrosshair.h">
       <Filter>AI\AScript\ScriptClasses\UI\Cursor</Filter>
@@ -5669,12 +5519,6 @@
     </ClInclude>
     <ClInclude Include="..\COMMON_AI\PATH\path_manager_level_inline.h">
       <Filter>AI\ANavigation\Pathfinding\PathManagers\path_manager_level</Filter>
-    </ClInclude>
-    <ClInclude Include="..\COMMON_AI\PATH\path_manager_level_straight_line.h">
-      <Filter>AI\ANavigation\Pathfinding\PathManagers\path_manager_level\straight_line</Filter>
-    </ClInclude>
-    <ClInclude Include="..\COMMON_AI\PATH\path_manager_level_straight_line_inline.h">
-      <Filter>AI\ANavigation\Pathfinding\PathManagers\path_manager_level\straight_line</Filter>
     </ClInclude>
     <ClInclude Include="..\COMMON_AI\PATH\path_manager_level_flooder.h">
       <Filter>AI\ANavigation\Pathfinding\PathManagers\path_manager_level\flooder</Filter>
@@ -5865,9 +5709,6 @@
     <ClInclude Include="InventoryContainer.h">
       <Filter>Core\Client\Objects\inventory\InventoryContainer</Filter>
     </ClInclude>
-    <ClInclude Include="ui\UIPdaSpot.h">
-      <Filter>AI\AScript\ScriptClasses\UI\Common\PdaWnd</Filter>
-    </ClInclude>
     <ClInclude Include="ai\monsters\states\monster_state_attack_on_run.h">
       <Filter>AI\AMonsters\common\monster states\Attack</Filter>
     </ClInclude>
@@ -5878,24 +5719,6 @@
       <Filter>AI\AMonsters\common\components</Filter>
     </ClInclude>
     <ClInclude Include="steering_behaviour.h">
-      <Filter>AI\AMonsters\common\steering behaviours</Filter>
-    </ClInclude>
-    <ClInclude Include="steering_behaviour_alignment.h">
-      <Filter>AI\AMonsters\common\steering behaviours</Filter>
-    </ClInclude>
-    <ClInclude Include="steering_behaviour_base.h">
-      <Filter>AI\AMonsters\common\steering behaviours</Filter>
-    </ClInclude>
-    <ClInclude Include="steering_behaviour_base_inline.h">
-      <Filter>AI\AMonsters\common\steering behaviours</Filter>
-    </ClInclude>
-    <ClInclude Include="steering_behaviour_cohesion.h">
-      <Filter>AI\AMonsters\common\steering behaviours</Filter>
-    </ClInclude>
-    <ClInclude Include="steering_behaviour_manager.h">
-      <Filter>AI\AMonsters\common\steering behaviours</Filter>
-    </ClInclude>
-    <ClInclude Include="steering_behaviour_separation.h">
       <Filter>AI\AMonsters\common\steering behaviours</Filter>
     </ClInclude>
     <ClInclude Include="ai\monsters\group_states\group_state_attack.h">
@@ -5976,9 +5799,6 @@
     <ClInclude Include="ai\monsters\group_states\group_state_squad_move_to_radius_inline.h">
       <Filter>AI\AMonsters\common\monster states\Group Monsters Home</Filter>
     </ClInclude>
-    <ClInclude Include="ai\monsters\group_states\state_adapter.h">
-      <Filter>AI\AMonsters\common\monster states\Group Monsters Home</Filter>
-    </ClInclude>
     <ClInclude Include="trajectories.h">
       <Filter>AI\AMonsters\common\trajectories</Filter>
     </ClInclude>
@@ -6000,9 +5820,6 @@
       <Filter>Core\Client\Objects\physics\IK</Filter>
     </ClInclude>
     <ClInclude Include="ik_foot_collider.h">
-      <Filter>Core\Client\Objects\physics\IK</Filter>
-    </ClInclude>
-    <ClInclude Include="ik_dbg_matrix.h">
       <Filter>Core\Client\Objects\physics\IK</Filter>
     </ClInclude>
     <ClInclude Include="ik_calculate_state.h">
@@ -6241,9 +6058,6 @@
     <ClCompile Include="cover_point_script.cpp">
       <Filter>AI\ACover\cover_point</Filter>
     </ClCompile>
-    <ClCompile Include="dbg_draw_frustum.cpp">
-      <Filter>AI\ADebug</Filter>
-    </ClCompile>
     <ClCompile Include="ef_primary.cpp">
       <Filter>AI\AEval\functions\primary</Filter>
     </ClCompile>
@@ -6403,6 +6217,9 @@
     <ClCompile Include="alife_object_registry.cpp">
       <Filter>AI\ALife\simulator_base\registries\object_registry</Filter>
     </ClCompile>
+    <ClCompile Include="alife_ext_hooks.cpp">
+      <Filter>AI\ALife</Filter>
+    </ClCompile>
     <ClCompile Include="alife_schedule_registry.cpp">
       <Filter>AI\ALife\simulator_base\registries\schedule_registry</Filter>
     </ClCompile>
@@ -6473,9 +6290,6 @@
       <Filter>AI\AMonsters\common\base monster</Filter>
     </ClCompile>
     <ClCompile Include="ai\Monsters\BaseMonster\base_monster_anim.cpp">
-      <Filter>AI\AMonsters\common\base monster</Filter>
-    </ClCompile>
-    <ClCompile Include="ai\Monsters\BaseMonster\base_monster_debug.cpp">
       <Filter>AI\AMonsters\common\base monster</Filter>
     </ClCompile>
     <ClCompile Include="ai\Monsters\BaseMonster\base_monster_feel.cpp">
@@ -6868,9 +6682,6 @@
     <ClCompile Include="stalker_animation_manager.cpp">
       <Filter>AI\AMonsters\humans\stalker\AnimationManager</Filter>
     </ClCompile>
-    <ClCompile Include="stalker_animation_manager_debug.cpp">
-      <Filter>AI\AMonsters\humans\stalker\AnimationManager</Filter>
-    </ClCompile>
     <ClCompile Include="stalker_animation_manager_update.cpp">
       <Filter>AI\AMonsters\humans\stalker\AnimationManager</Filter>
     </ClCompile>
@@ -6986,9 +6797,6 @@
       <Filter>AI\AMonsters\humans\stalker\Miscellaneous</Filter>
     </ClCompile>
     <ClCompile Include="ai\stalker\ai_stalker_cover.cpp">
-      <Filter>AI\AMonsters\humans\stalker\Miscellaneous</Filter>
-    </ClCompile>
-    <ClCompile Include="ai\stalker\ai_stalker_debug.cpp">
       <Filter>AI\AMonsters\humans\stalker\Miscellaneous</Filter>
     </ClCompile>
     <ClCompile Include="Ai\Stalker\ai_stalker_events.cpp">
@@ -7356,9 +7164,6 @@
     </ClCompile>
     <ClCompile Include="xr_level_controller.cpp">
       <Filter>Core\Client\Level Controller</Filter>
-    </ClCompile>
-    <ClCompile Include="level_debug.cpp">
-      <Filter>Core\Client\Level Debug</Filter>
     </ClCompile>
     <ClCompile Include="Actor.cpp">
       <Filter>Core\Client\Objects\actor\base</Filter>
@@ -7936,9 +7741,6 @@
     <ClCompile Include="CarWheels.cpp">
       <Filter>Core\Client\Objects\vehicles\Car</Filter>
     </ClCompile>
-    <ClCompile Include="DBG_Car.cpp">
-      <Filter>Core\Client\Objects\vehicles\Car</Filter>
-    </ClCompile>
     <ClCompile Include="CarWeapon.cpp">
       <Filter>Core\Client\Objects\vehicles\Car\CarWeapon</Filter>
     </ClCompile>
@@ -8119,6 +7921,69 @@
     <ClCompile Include="xrServer_process_event_ownership.cpp">
       <Filter>Core\Server\ServerProcess</Filter>
     </ClCompile>
+    <ClCompile Include="sv_telemetry.cpp">
+      <Filter>Core\Server</Filter>
+    </ClCompile>
+    <ClCompile Include="shot_latency.cpp">
+      <Filter>Core\Server</Filter>
+    </ClCompile>
+    <ClCompile Include="sv_npc_health.cpp">
+      <Filter>Core\Server</Filter>
+    </ClCompile>
+    <ClCompile Include="sv_bone_names.cpp">
+      <Filter>Core\Server</Filter>
+    </ClCompile>
+    <ClCompile Include="sv_visual_armour.cpp">
+      <Filter>Core\Server</Filter>
+    </ClCompile>
+    <ClCompile Include="sv_revive.cpp">
+      <Filter>Core\Server</Filter>
+    </ClCompile>
+    <ClCompile Include="cl_fire_test.cpp">
+      <Filter>Core\Server</Filter>
+    </ClCompile>
+    <ClCompile Include="cl_bolt_test.cpp">
+      <Filter>Core\Server</Filter>
+    </ClCompile>
+    <ClCompile Include="cl_zone_debug.cpp">
+      <Filter>Core\Server</Filter>
+    </ClCompile>
+    <ClCompile Include="cl_zone_edit.cpp">
+      <Filter>Core\Server</Filter>
+    </ClCompile>
+    <ClCompile Include="ai_debug_draw.cpp">
+      <Filter>Core\Server</Filter>
+    </ClCompile>
+    <ClCompile Include="ai_test.cpp">
+      <Filter>Core\Server</Filter>
+    </ClCompile>
+    <ClCompile Include="ai_position_query.cpp">
+      <Filter>Core\Server</Filter>
+    </ClCompile>
+    <ClCompile Include="ai_house.cpp">
+      <Filter>Core\Server</Filter>
+    </ClCompile>
+    <ClCompile Include="ai_commander.cpp">
+      <Filter>Core\Server</Filter>
+    </ClCompile>
+    <ClCompile Include="ai_threat_map.cpp">
+      <Filter>Core\Server</Filter>
+    </ClCompile>
+    <ClCompile Include="sound_propagation.cpp">
+      <Filter>Core\Server</Filter>
+    </ClCompile>
+    <ClCompile Include="stalker_combat_task_actions.cpp">
+      <Filter>Core\Server</Filter>
+    </ClCompile>
+    <ClCompile Include="sv_health.cpp">
+      <Filter>Core\Server</Filter>
+    </ClCompile>
+    <ClCompile Include="sv_damage_model.cpp">
+      <Filter>Core\Server</Filter>
+    </ClCompile>
+    <ClCompile Include="sv_world_lookup.cpp">
+      <Filter>Core\Server</Filter>
+    </ClCompile>
     <ClCompile Include="xrServer_process_event_reject.cpp">
       <Filter>Core\Server\ServerProcess</Filter>
     </ClCompile>
@@ -8127,9 +7992,6 @@
     </ClCompile>
     <ClCompile Include="xrServer_process_update.cpp">
       <Filter>Core\Server\ServerProcess</Filter>
-    </ClCompile>
-    <ClCompile Include="PHDebug.cpp">
-      <Filter>Core\Client\Objects\physics\Base</Filter>
     </ClCompile>
     <ClCompile Include="PHWorld.cpp">
       <Filter>Core\Client\Objects\physics\Base</Filter>
@@ -8151,12 +8013,6 @@
     </ClCompile>
     <ClCompile Include="PHStaticGeomShell.cpp">
       <Filter>Core\Client\Objects\physics\Base\Objects</Filter>
-    </ClCompile>
-    <ClCompile Include="MathUtils.cpp">
-      <Filter>Core\Client\Objects\physics\Base\Objects\Utils</Filter>
-    </ClCompile>
-    <ClCompile Include="PHDynamicData.cpp">
-      <Filter>Core\Client\Objects\physics\Base\Objects\Utils</Filter>
     </ClCompile>
     <ClCompile Include="PHInterpolation.cpp">
       <Filter>Core\Client\Objects\physics\Base\Objects\Utils</Filter>
@@ -8269,9 +8125,6 @@
     <ClCompile Include="PHSimpleCallsScript.cpp">
       <Filter>Core\Client\Objects\physics\Base\Objects\PHCommander</Filter>
     </ClCompile>
-    <ClCompile Include="character_hit_animations.cpp">
-      <Filter>Core\Client\Objects\physics\CharacterSupport</Filter>
-    </ClCompile>
     <ClCompile Include="CharacterPhysicsSupport.cpp">
       <Filter>Core\Client\Objects\physics\CharacterSupport</Filter>
     </ClCompile>
@@ -8359,71 +8212,14 @@
     <ClCompile Include="UIDialogHolder.cpp">
       <Filter>AI\AScript\ScriptClasses\UI</Filter>
     </ClCompile>
-    <ClCompile Include="ui\UIInventoryWnd.cpp">
-      <Filter>AI\AScript\ScriptClasses\UI\Common\InventoryWnd</Filter>
-    </ClCompile>
-    <ClCompile Include="ui\uiinventorywnd2.cpp">
-      <Filter>AI\AScript\ScriptClasses\UI\Common\InventoryWnd</Filter>
-    </ClCompile>
-    <ClCompile Include="ui\UIInventoryWnd3.cpp">
-      <Filter>AI\AScript\ScriptClasses\UI\Common\InventoryWnd</Filter>
-    </ClCompile>
-    <ClCompile Include="ui\UIOutfitSlot.cpp">
-      <Filter>AI\AScript\ScriptClasses\UI\Common\InventoryWnd</Filter>
-    </ClCompile>
-    <ClCompile Include="ui\UITradeWnd.cpp">
-      <Filter>AI\AScript\ScriptClasses\UI\Common\TradeWnd</Filter>
-    </ClCompile>
-    <ClCompile Include="ui\UIPdaAux.cpp">
-      <Filter>AI\AScript\ScriptClasses\UI\Common\PdaWnd</Filter>
-    </ClCompile>
-    <ClCompile Include="ui\UIPdaContactsWnd.cpp">
-      <Filter>AI\AScript\ScriptClasses\UI\Common\PdaWnd</Filter>
-    </ClCompile>
-    <ClCompile Include="ui\UIPdaListItem.cpp">
-      <Filter>AI\AScript\ScriptClasses\UI\Common\PdaWnd</Filter>
-    </ClCompile>
     <ClCompile Include="ui\UIPdaWnd.cpp">
       <Filter>AI\AScript\ScriptClasses\UI\Common\PdaWnd</Filter>
-    </ClCompile>
-    <ClCompile Include="ui\map_hint.cpp">
-      <Filter>AI\AScript\ScriptClasses\UI\Common\MapWnd</Filter>
     </ClCompile>
     <ClCompile Include="map_spot.cpp">
       <Filter>AI\AScript\ScriptClasses\UI\Common\MapWnd</Filter>
     </ClCompile>
     <ClCompile Include="ui\UIMap.cpp">
       <Filter>AI\AScript\ScriptClasses\UI\Common\MapWnd</Filter>
-    </ClCompile>
-    <ClCompile Include="ui\UIMapWnd.cpp">
-      <Filter>AI\AScript\ScriptClasses\UI\Common\MapWnd</Filter>
-    </ClCompile>
-    <ClCompile Include="ui\UIMapWndActions.cpp">
-      <Filter>AI\AScript\ScriptClasses\UI\Common\MapWnd</Filter>
-    </ClCompile>
-    <ClCompile Include="ui\UITalkDialogWnd.cpp">
-      <Filter>AI\AScript\ScriptClasses\UI\Common\TalkWnd</Filter>
-    </ClCompile>
-    <ClCompile Include="ui\UITalkWnd.cpp">
-      <Filter>AI\AScript\ScriptClasses\UI\Common\TalkWnd</Filter>
-    </ClCompile>
-    <ClCompile Include="ui\UICarBodyWnd.cpp">
-      <Filter>AI\AScript\ScriptClasses\UI\Common\CarBodyWnd</Filter>
-    </ClCompile>
-    <ClCompile Include="ui\UIDiaryWnd2.cpp">
-      <Filter>AI\AScript\ScriptClasses\UI\Common\Diary</Filter>
-    </ClCompile>
-    <ClCompile Include="ui\UIEncyclopediaArticleWnd.cpp">
-      <Filter>AI\AScript\ScriptClasses\UI\Common\Diary</Filter>
-    </ClCompile>
-    <ClCompile Include="ui\UIEncyclopediaWnd.cpp">
-      <Filter>AI\AScript\ScriptClasses\UI\Common\Diary</Filter>
-    </ClCompile>
-    <ClCompile Include="ui\UINewsItemWnd.cpp">
-      <Filter>AI\AScript\ScriptClasses\UI\Common\Diary</Filter>
-    </ClCompile>
-    <ClCompile Include="ui\UINewsWnd.cpp">
-      <Filter>AI\AScript\ScriptClasses\UI\Common\Diary</Filter>
     </ClCompile>
     <ClCompile Include="ui\UIArtefactPanel.cpp">
       <Filter>AI\AScript\ScriptClasses\UI\Common\MainIngame</Filter>
@@ -8434,13 +8230,7 @@
     <ClCompile Include="ui\UIMainIngameWnd.cpp">
       <Filter>AI\AScript\ScriptClasses\UI\Common\MainIngame</Filter>
     </ClCompile>
-    <ClCompile Include="ui\UIMessagesWindow.cpp">
-      <Filter>AI\AScript\ScriptClasses\UI\Common\MainIngame</Filter>
-    </ClCompile>
     <ClCompile Include="ui\UIMotionIcon.cpp">
-      <Filter>AI\AScript\ScriptClasses\UI\Common\MainIngame</Filter>
-    </ClCompile>
-    <ClCompile Include="ui\UIPdaMsgListItem.cpp">
       <Filter>AI\AScript\ScriptClasses\UI\Common\MainIngame</Filter>
     </ClCompile>
     <ClCompile Include="UIZoneMap.cpp">
@@ -8448,15 +8238,6 @@
     </ClCompile>
     <ClCompile Include="ui\UIColorAnimatorWrapper.cpp">
       <Filter>AI\AScript\ScriptClasses\UI\Common\Animations</Filter>
-    </ClCompile>
-    <ClCompile Include="ui\UIActorInfo.cpp">
-      <Filter>AI\AScript\ScriptClasses\UI\Common\Statistics</Filter>
-    </ClCompile>
-    <ClCompile Include="ui\UIStalkersRankingWnd.cpp">
-      <Filter>AI\AScript\ScriptClasses\UI\Common\Statistics</Filter>
-    </ClCompile>
-    <ClCompile Include="ui\UIDebugFonts.cpp">
-      <Filter>AI\AScript\ScriptClasses\UI\Common\_Debug Fonts</Filter>
     </ClCompile>
     <ClCompile Include="ui\UIOptionsItem.cpp">
       <Filter>AI\AScript\ScriptClasses\UI\Common\OptionsItem</Filter>
@@ -8466,21 +8247,6 @@
     </ClCompile>
     <ClCompile Include="ui\UIOptionsManagerScript.cpp">
       <Filter>AI\AScript\ScriptClasses\UI\Common\OptionsItem</Filter>
-    </ClCompile>
-    <ClCompile Include="ui\UIEventsWnd.cpp">
-      <Filter>AI\AScript\ScriptClasses\UI\Common\EventsWnd</Filter>
-    </ClCompile>
-    <ClCompile Include="ui\UITaskDescrWnd.cpp">
-      <Filter>AI\AScript\ScriptClasses\UI\Common\EventsWnd</Filter>
-    </ClCompile>
-    <ClCompile Include="ui\UITaskItem.cpp">
-      <Filter>AI\AScript\ScriptClasses\UI\Common\EventsWnd</Filter>
-    </ClCompile>
-    <ClCompile Include="ui\MMSound.cpp">
-      <Filter>AI\AScript\ScriptClasses\UI\Common\MM</Filter>
-    </ClCompile>
-    <ClCompile Include="ui\UIMMShniaga.cpp">
-      <Filter>AI\AScript\ScriptClasses\UI\Common\MM</Filter>
     </ClCompile>
     <ClCompile Include="ui\UIEditKeyBind.cpp">
       <Filter>AI\AScript\ScriptClasses\UI\Common\MM\KeyBinding</Filter>
@@ -8494,14 +8260,8 @@
     <ClCompile Include="ui\ui_af_params.cpp">
       <Filter>AI\AScript\ScriptClasses\UI\Common\ItemInfo</Filter>
     </ClCompile>
-    <ClCompile Include="ui\UIItemInfo.cpp">
-      <Filter>AI\AScript\ScriptClasses\UI\Common\ItemInfo</Filter>
-    </ClCompile>
     <ClCompile Include="ui\UIWpnParams.cpp">
       <Filter>AI\AScript\ScriptClasses\UI\Common\ItemInfo</Filter>
-    </ClCompile>
-    <ClCompile Include="ui\UIOutfitInfo.cpp">
-      <Filter>AI\AScript\ScriptClasses\UI\Common\OutfitInfo</Filter>
     </ClCompile>
     <ClCompile Include="ui\UIInventoryUtilities.cpp">
       <Filter>AI\AScript\ScriptClasses\UI\Common\InventoryUtilities</Filter>
@@ -8665,18 +8425,6 @@
     <ClCompile Include="ui\UISubLine.cpp">
       <Filter>AI\AScript\ScriptClasses\UI\UIWindows\Lines</Filter>
     </ClCompile>
-    <ClCompile Include="ui\UICellCustomItems.cpp">
-      <Filter>AI\AScript\ScriptClasses\UI\UIWindows\DragDrop2</Filter>
-    </ClCompile>
-    <ClCompile Include="ui\UICellItem.cpp">
-      <Filter>AI\AScript\ScriptClasses\UI\UIWindows\DragDrop2</Filter>
-    </ClCompile>
-    <ClCompile Include="ui\UICellItemFactory.cpp">
-      <Filter>AI\AScript\ScriptClasses\UI\UIWindows\DragDrop2</Filter>
-    </ClCompile>
-    <ClCompile Include="ui\UIDragDropListEx.cpp">
-      <Filter>AI\AScript\ScriptClasses\UI\UIWindows\DragDrop2</Filter>
-    </ClCompile>
     <ClCompile Include="ui\UILabel.cpp">
       <Filter>AI\AScript\ScriptClasses\UI\UIWindows\Label</Filter>
     </ClCompile>
@@ -8721,9 +8469,6 @@
     </ClCompile>
     <ClCompile Include="UIGameSP.cpp">
       <Filter>AI\AScript\ScriptClasses\UI\GameTypes\Single</Filter>
-    </ClCompile>
-    <ClCompile Include="ui\UIGameLog.cpp">
-      <Filter>AI\AScript\ScriptClasses\UI\Multiplayer\HUD\GameLog</Filter>
     </ClCompile>
     <ClCompile Include="HUDCrosshair.cpp">
       <Filter>AI\AScript\ScriptClasses\UI\Cursor</Filter>
@@ -8788,9 +8533,6 @@
     <ClCompile Include="InventoryContainer.cpp">
       <Filter>Core\Client\Objects\inventory\InventoryContainer</Filter>
     </ClCompile>
-    <ClCompile Include="ui\UIPdaSpot.cpp">
-      <Filter>AI\AScript\ScriptClasses\UI\Common\PdaWnd</Filter>
-    </ClCompile>
     <ClCompile Include="ai\monsters\anti_aim_ability.cpp">
       <Filter>AI\AMonsters\common\components</Filter>
     </ClCompile>
@@ -8814,9 +8556,6 @@
       <Filter>Core\Client\Objects\physics\IK</Filter>
     </ClCompile>
     <ClCompile Include="ik_foot_collider.cpp">
-      <Filter>Core\Client\Objects\physics\IK</Filter>
-    </ClCompile>
-    <ClCompile Include="ik_dbg_matrix.cpp">
       <Filter>Core\Client\Objects\physics\IK</Filter>
     </ClCompile>
     <ClCompile Include="ik_calculate_data.cpp">

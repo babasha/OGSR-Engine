@@ -1,4 +1,4 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "DisablingParams.h"
 
 SAllDDWParams worldDisablingParams = {
@@ -10,6 +10,13 @@ SAllDDWParams worldDisablingParams = {
     },
     1.5f // reanable factor
 };
+
+// ph_disable_k (11-10-2026, Switch). The thresholds above are what a body moves (and how much its velocity changes)
+// in ONE physics step, and they were tuned for the stock 100 Hz. The Switch steps at 50 Hz (Physics.cpp, v64): the same
+// real velocity is twice the per-step displacement, and a body lying on the ground jitters ~4x more per step (g*dt^2),
+// so props that should sleep never did -- [ph avg] in the Cordon village: ~37 islands awake every step, ~20
+// CPhysicObject + ~14 CDestroyablePhysicsObject, ~1.5 of the 2.4 ms a step. 2 = the stock real-velocity thresholds.
+float g_ph_disable_k = 1.f;
 
 void SOneDDOParams::Mul(float v)
 {

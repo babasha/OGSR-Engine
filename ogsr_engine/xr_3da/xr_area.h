@@ -18,11 +18,6 @@ private:
     CDB::MODEL Static;
     Fbox m_BoundingVolume;
 public:
-#ifdef DEBUG
-    ref_shader sh_debug;
-    clQueryCollision q_debug; // MT: dangerous
-    xr_vector<std::pair<Fsphere, u32>> dbg_S; // MT: dangerous
-#endif
 
 private:
     BOOL _RayTest(const Fvector& start, const Fvector& dir, float range, collide::rq_target tgt, collide::ray_cache* cache, const CObject* ignore_object);
@@ -38,6 +33,9 @@ public:
     // Tiled-CDB residency tick (no-op when cdb_tiles is off): prefetch the
     // bubble around `focus`, evict LRU tiles beyond the budget.
     void UpdateStreaming(const Fvector& focus);
+    // Tiled CDB: read a small level's whole tree on a background thread (cdb_tile_preload_mb).
+    // Called when the client starts spawning: before that the render phase reads its textures from the same SD.
+    void PreloadStatic(const Fvector* focus); // focus: the player's position if known, its tiles first
 
     // Occluded/No
     BOOL RayTest(const Fvector& start, const Fvector& dir, float range, collide::rq_target tgt, collide::ray_cache* cache, const CObject* ignore_object);
@@ -59,37 +57,4 @@ public:
     CDB::MODEL* GetStaticModel() { return &Static; }
 
     const Fbox& GetBoundingVolume() const { return m_BoundingVolume; }
-
-    // Debugging
-#ifdef DEBUG
-    void dbgRender();
-    ref_shader dbgGetShader() { return sh_debug; }
-#endif
-};
-
-
-class ENGINE_API RayPickAsync
-{
-private:
-    bool future_ready{false};
-
-    collide::rq_result result{};
-
-    Fvector start{};
-    Fvector dir{};
-    float range{};
-    collide::rq_target tgt{};
-    const CObject* ignore_object{};
-
-public:
-    RayPickAsync(){};
-    ~RayPickAsync() { Discard(); };
-
-public:
-    void RayPickSubmit(Fvector start, Fvector dir, float range, collide::rq_target tgt, const CObject* ignore_object);
-    bool Ready(collide::rq_result& R);
-    void Discard();
-
-private:
-    void do_work_async();
 };

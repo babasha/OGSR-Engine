@@ -1,6 +1,8 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "PhysicsGamePars.h"
 float object_damage_factor = 1.f; // times increace damage from object collision
+float ph_character_collision_damage = 0.f; // see the header
+float ph_max_correcting_vel = 10.f; // see the header; ODE's own default is dInfinity
 float collide_volume_max = 200.f; // max collide sound level
 float collide_volume_min = 0.f; // min collide sound level
 

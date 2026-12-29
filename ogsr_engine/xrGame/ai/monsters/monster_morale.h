@@ -39,13 +39,7 @@ public:
 
     void update_schedule(u32 dt);
 
-    IC void set_despondent();
-    IC void set_take_heart();
-    IC void set_normal_state();
-
     IC bool is_despondent();
-
-    IC float get_morale();
 
 private:
     IC void change(float value);

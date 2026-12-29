@@ -1,20 +1,14 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 
-#ifdef DEBUG
-#include "ode_include.h"
-#include "../xr_3da/StatGraph.h"
-#include "PHDebug.h"
-#include "phworld.h"
-#endif
 #include "alife_space.h"
-#include "hit.h"
+#include "Hit.h"
 #include "PHDestroyable.h"
-#include "car.h"
-#include "actor.h"
+#include "Car.h"
+#include "Actor.h"
 #include "cameralook.h"
-#include "camerafirsteye.h"
-#include "level.h"
-#include "../xr_3da/cameramanager.h"
+#include "CameraFirstEye.h"
+#include "Level.h"
+#include "../xr_3da/CameraManager.h"
 
 bool CCar::HUDView() const { return active_camera->tag == ectFirst; }
 

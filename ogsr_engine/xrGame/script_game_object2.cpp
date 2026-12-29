@@ -6,22 +6,22 @@
 //	Description : Script game object class script export
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "script_game_object.h"
 #include "ai_space.h"
 #include "script_engine.h"
-#include "explosive.h"
+#include "Explosive.h"
 #include "script_zone.h"
 #include "object_handler.h"
 #include "script_hit.h"
 #include "../Include/xrRender/Kinematics.h"
-#include "pda.h"
+#include "PDA.h"
 #include "InfoPortion.h"
 #include "memory_manager.h"
-#include "ai_phrasedialogmanager.h"
-#include "../xr_3da/NET_Server_Trash/net_utils.h"
+#include "AI_PhraseDialogManager.h"
+#include "../xr_3da/NET_Server_Trash/NET_utils.h"
 #include "xrMessages.h"
-#include "custommonster.h"
+#include "CustomMonster.h"
 #include "memory_manager.h"
 #include "visual_memory_manager.h"
 #include "sound_memory_manager.h"
@@ -30,11 +30,11 @@
 #include "item_manager.h"
 #include "danger_manager.h"
 #include "memory_space.h"
-#include "actor.h"
-#include "..\Include/xrRender/KinematicsAnimated.h"
-#include "../xr_3da/camerabase.h"
+#include "Actor.h"
+#include "../Include/xrRender/KinematicsAnimated.h"
+#include "../xr_3da/CameraBase.h"
 #include "ai/stalker/ai_stalker.h"
-#include "car.h"
+#include "Car.h"
 #include "movement_manager.h"
 #include "detail_path_manager.h"
 #include "CharacterPhysicsSupport.h"
@@ -488,20 +488,6 @@ CCar* CScriptGameObject::get_car()
     }
     return car;
 }
-
-#ifdef DEBUG
-void CScriptGameObject::debug_planner(const script_planner* planner)
-{
-    CAI_Stalker* stalker = smart_cast<CAI_Stalker*>(&object());
-    if (!stalker)
-    {
-        ai().script_engine().script_log(ScriptStorage::eLuaMessageTypeError, "CAI_Stalker : cannot access class member debug_planner!");
-        return;
-    }
-
-    stalker->debug_planner(planner);
-}
-#endif
 
 u32 CScriptGameObject::location_on_path(float distance, Fvector* location)
 {

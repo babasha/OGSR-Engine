@@ -24,6 +24,7 @@ protected:
 
 private:
     OBJECT_VECTOR m_saved_chidren;
+    u32 m_offline_spent = 0; // objects (inventories included) sent offline by distance in this sweep
 
 protected:
     bool synchronize_location(CSE_ALifeDynamicObject* object);
@@ -35,6 +36,9 @@ public:
     void switch_offline(CSE_ALifeDynamicObject* object);
     void remove_online(CSE_ALifeDynamicObject* object, bool update_registries = true);
     void add_online(CSE_ALifeDynamicObject* object, bool update_registries = true);
+    // Budget of one sweep's distance-driven offline switches (`al_offline_budget`), see alife_switch_manager.cpp.
+    bool offline_budget_take(u32 weight);
+    void offline_budget_reset() { m_offline_spent = 0; }
 
 public:
     IC CALifeSwitchManager(xrServer* server, LPCSTR section);

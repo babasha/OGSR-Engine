@@ -6,10 +6,10 @@
 //	Description : Group hierarchy holder
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "group_hierarchy_holder.h"
 #include "squad_hierarchy_holder.h"
-#include "entity.h"
+#include "Entity.h"
 #include "agent_manager.h"
 #include "agent_member_manager.h"
 #include "agent_memory_manager.h"
@@ -27,21 +27,6 @@ CGroupHierarchyHolder::~CGroupHierarchyHolder()
     VERIFY(!m_hit_objects);
     VERIFY(!m_agent_manager);
 }
-
-#ifdef SQUAD_HIERARCHY_HOLDER_USE_LEADER
-void CGroupHierarchyHolder::update_leader()
-{
-    m_leader = 0;
-    MEMBER_REGISTRY::iterator I = m_members.begin();
-    MEMBER_REGISTRY::iterator E = m_members.end();
-    for (; I != E; ++I)
-        if ((*I)->g_Alive())
-        {
-            m_leader = *I;
-            break;
-        }
-}
-#endif // SQUAD_HIERARCHY_HOLDER_USE_LEADER
 
 void CGroupHierarchyHolder::register_in_group(CEntity* member)
 {
@@ -64,14 +49,6 @@ void CGroupHierarchyHolder::register_in_group(CEntity* member)
 
 void CGroupHierarchyHolder::register_in_squad(CEntity* member)
 {
-#ifdef SQUAD_HIERARCHY_HOLDER_USE_LEADER
-    if (!leader() && member->g_Alive())
-    {
-        m_leader = member;
-        if (!squad().leader())
-            squad().leader(member);
-    }
-#endif // SQUAD_HIERARCHY_HOLDER_USE_LEADER
 }
 
 void CGroupHierarchyHolder::register_in_agent_manager(CEntity* member)
@@ -111,17 +88,6 @@ void CGroupHierarchyHolder::unregister_in_group(CEntity* member)
 
 void CGroupHierarchyHolder::unregister_in_squad(CEntity* member)
 {
-#ifdef SQUAD_HIERARCHY_HOLDER_USE_LEADER
-    if (leader() && (leader()->ID() == member->ID()))
-    {
-        update_leader();
-        if (squad().leader()->ID() == member->ID())
-            if (leader())
-                squad().leader(leader());
-            else
-                squad().update_leader();
-    }
-#endif // SQUAD_HIERARCHY_HOLDER_USE_LEADER
 }
 
 void CGroupHierarchyHolder::unregister_in_agent_manager(CEntity* member)

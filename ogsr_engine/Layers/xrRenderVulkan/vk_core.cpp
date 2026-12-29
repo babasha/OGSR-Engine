@@ -10,6 +10,11 @@
 #include "HWCaps_Vulkan.h"
 #include <vector>
 #include <cstdlib>   // _putenv_s — VK_LAYER_DUPLICATE_MESSAGE_LIMIT fallback
+#include <algorithm>
+#ifndef _WIN32
+#  include <SDL2/SDL.h>
+#  include <SDL2/SDL_vulkan.h>
+#endif
 
 // Debug messenger callback (always compiled — validation is essential for Vulkan dev)
 static VKAPI_ATTR VkBool32 VKAPI_CALL DebugCallback(
@@ -54,8 +59,8 @@ bool VK_CreateInstance(VkInstance* outInstance)
     VkInstanceCreateInfo createInfo = {};
     createInfo.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
     createInfo.pApplicationInfo = &appInfo;
-    createInfo.enabledExtensionCount = g_InstanceExtensionCount;
-    createInfo.ppEnabledExtensionNames = g_InstanceExtensions;
+    createInfo.enabledExtensionCount = u32(VK_BaseInstanceExtensions().size());
+    createInfo.ppEnabledExtensionNames = VK_BaseInstanceExtensions().data();
 
     // Check if validation layer is actually installed on this system
     u32 layerCount = 0;
@@ -183,8 +188,7 @@ bool VK_CreateInstance(VkInstance* outInstance)
     validationFeatures.enabledValidationFeatureCount = 1;
     validationFeatures.pEnabledValidationFeatures    = enableSync;
 
-    std::vector<const char*> instanceExts(g_InstanceExtensions,
-                                          g_InstanceExtensions + g_InstanceExtensionCount);
+    std::vector<const char*> instanceExts(VK_BaseInstanceExtensions());
 
     const char* syncMechanism = nullptr;   // set below; the verdict is printed after creation
     if (validationAvailable) {
@@ -235,10 +239,10 @@ bool VK_CreateInstance(VkInstance* outInstance)
     // exactly what a stale layer did here once (-7 EXTENSION_NOT_PRESENT), and it
     // presented as "Vulkan not supported by system".
     bool extensionRouteLost = false;
-    if (result != VK_SUCCESS && validationAvailable && instanceExts.size() > g_InstanceExtensionCount) {
+    if (result != VK_SUCCESS && validationAvailable && instanceExts.size() > VK_BaseInstanceExtensions().size()) {
         Msg("![Vulkan] instance creation failed (%d) WITH the validation extras — retrying without them", result);
-        createInfo.enabledExtensionCount   = g_InstanceExtensionCount;
-        createInfo.ppEnabledExtensionNames = g_InstanceExtensions;
+        createInfo.enabledExtensionCount   = u32(VK_BaseInstanceExtensions().size());
+        createInfo.ppEnabledExtensionNames = VK_BaseInstanceExtensions().data();
         debugCreateInfo.pNext = nullptr;
         result = vkCreateInstance(&createInfo, nullptr, outInstance);
         extensionRouteLost = (result == VK_SUCCESS);
@@ -268,6 +272,59 @@ bool VK_CreateInstance(VkInstance* outInstance)
 
     Msg("[Vulkan] Instance created successfully");
     return true;
+}
+
+const std::vector<const char*>& VK_BaseInstanceExtensions()
+{
+    static const std::vector<const char*> exts = [] {
+        std::vector<const char*> v(g_InstanceExtensions, g_InstanceExtensions + g_InstanceExtensionCount);
+#if !defined(_WIN32) && !defined(__SWITCH__)
+        // SDL knows which window system it runs on (X11 or Wayland) and so which
+        // *_surface extension the loader has to enable. The window argument is
+        // optional since SDL 2.0.8.
+        unsigned int n = 0;
+        if (SDL_Vulkan_GetInstanceExtensions(nullptr, &n, nullptr) && n) {
+            std::vector<const char*> sdl(n);
+            SDL_Vulkan_GetInstanceExtensions(nullptr, &n, sdl.data());
+            for (const char* e : sdl)
+                if (std::none_of(v.begin(), v.end(), [e](const char* x) { return strcmp(x, e) == 0; }))
+                    v.push_back(e);
+        } else {
+            Msg("![Vulkan] SDL_Vulkan_GetInstanceExtensions failed: %s", SDL_GetError());
+        }
+#endif
+        return v;
+    }();
+    return exts;
+}
+
+#ifdef __SWITCH__
+extern "C" void* nwindowGetDefault(void); // libnx: NWindow* of this title's compositor layer
+#endif
+
+VkResult VK_CreatePlatformSurface(VkInstance instance, HWND hWnd, VkSurfaceKHR* outSurface)
+{
+#ifdef _WIN32
+    VkWin32SurfaceCreateInfoKHR surfaceInfo = {};
+    surfaceInfo.sType = VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR;
+    surfaceInfo.hinstance = GetModuleHandle(nullptr);
+    surfaceInfo.hwnd = hWnd;
+    return vkCreateWin32SurfaceKHR(instance, &surfaceInfo, nullptr, outSurface);
+#elif defined(__SWITCH__)
+    // Horizon has ONE window: libnx's default NWindow (the compositor layer of this title). NVK's
+    // WSI backend (VK_NN_vi_surface) wraps it; hWnd is unused. Declared here rather than including
+    // <switch.h>, whose type/macro soup collides with the engine's (Result, Handle, bool...).
+    VkViSurfaceCreateInfoNN surfaceInfo = {};
+    surfaceInfo.sType = VK_STRUCTURE_TYPE_VI_SURFACE_CREATE_INFO_NN;
+    surfaceInfo.window = nwindowGetDefault();
+    (void)hWnd;
+    return vkCreateViSurfaceNN(instance, &surfaceInfo, nullptr, outSurface);
+#else
+    if (SDL_Vulkan_CreateSurface(static_cast<SDL_Window*>(hWnd), instance, outSurface))
+        return VK_SUCCESS;
+    Msg("![Vulkan] SDL_Vulkan_CreateSurface failed: %s", SDL_GetError());
+    return VK_ERROR_INITIALIZATION_FAILED;
+#endif
 }
 
 void VK_DestroyInstance(VkInstance instance)

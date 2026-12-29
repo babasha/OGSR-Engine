@@ -1,10 +1,11 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "UIDialogHolder.h"
-#include "ui\UIDialogWnd.h"
+#include "ui/UIDialogWnd.h"
 #include "UICursor.h"
-#include "level.h"
-#include "actor.h"
+#include "Level.h"
+#include "Actor.h"
 #include "xr_level_controller.h"
+#include "ui_rml.h"
 
 dlgItem::dlgItem(CUIWindow* pWnd)
 {
@@ -91,6 +92,10 @@ void CDialogHolder::StartMenu(CUIDialogWnd* pDialog, bool bDoHideIndicators)
 
 void CDialogHolder::StopMenu(CUIDialogWnd* pDialog)
 {
+    // The stand-in for an RmlUi screen (level.main_input_receiver()): close it.
+    if (UIRml::CloseIfProxy(pDialog))
+        return;
+
     R_ASSERT(pDialog->IsShown());
 
     if (MainInputReceiver() == pDialog)
@@ -210,6 +215,8 @@ void CDialogHolder::SetMainInputReceiver(CUIDialogWnd* ir, bool _find_remove, co
 void CDialogHolder::StartStopMenu(CUIDialogWnd* pDialog, bool bDoHideIndicators)
 {
     //.	ai().script_engine().script_log	(eLuaMessageTypeError,"foo");
+    if (UIRml::CloseIfProxy(pDialog))
+        return;
     if (pDialog->IsShown())
         StopMenu(pDialog);
     else

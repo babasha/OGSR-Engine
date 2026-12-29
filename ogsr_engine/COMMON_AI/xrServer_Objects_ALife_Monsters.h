@@ -44,7 +44,6 @@ CHARACTER_REPUTATION_VALUE m_reputation;
 CHARACTER_RANK_VALUE m_rank;
 xr_string m_character_name, m_character_name_translated;
 
-#ifdef XRGAME_EXPORTS
 //для работы с relation system
 u16 object_id() const;
 CHARACTER_COMMUNITY_INDEX Community() const;
@@ -52,8 +51,6 @@ LPCSTR CommunityName() const;
 CHARACTER_RANK_VALUE Rank();
 CHARACTER_REPUTATION_VALUE Reputation();
 void SetRank(CHARACTER_RANK_VALUE val);
-
-#endif
 
 shared_str m_sCharacterProfile;
 shared_str m_SpecificCharacter;
@@ -73,15 +70,10 @@ virtual CSE_Abstract* cast_abstract() { return 0; };
 virtual CSE_ALifeTraderAbstract* cast_trader_abstract() { return this; };
     // end of the virtual inheritance dependant code
 
-#ifdef XRGAME_EXPORTS
 virtual void add_online(const bool& update_registries);
 virtual void add_offline(const xr_vector<ALife::_OBJECT_ID>& saved_children, const bool& update_registries);
-#if 0 // def DEBUG
-			bool					check_inventory_consistency	();
-#endif
 void vfInitInventory();
 virtual void spawn_supplies();
-#endif
 shared_str name_translated();
 
 SERVER_ENTITY_DECLARE_END
@@ -97,14 +89,9 @@ virtual const CSE_Abstract* base() const;
 virtual bool natural_weapon() const { return false; }
 virtual bool natural_detector() const { return false; }
 
-#ifdef XRGAME_EXPORTS
 virtual void spawn_supplies();
 virtual void add_online(const bool& update_registries);
 virtual void add_offline(const xr_vector<ALife::_OBJECT_ID>& saved_children, const bool& update_registries);
-#endif
-#ifdef DEBUG
-virtual bool match_configuration() const;
-#endif
 virtual CSE_Abstract* cast_abstract() { return this; };
 virtual CSE_ALifeTraderAbstract* cast_trader_abstract() { return this; };
 virtual CSE_ALifeTrader* cast_trader() { return this; };
@@ -141,14 +128,12 @@ virtual CSE_ALifeAnomalousZone* cast_anomalous_zone() { return this; };
 virtual u32 ef_anomaly_type() const;
 virtual u32 ef_weapon_type() const;
 virtual u32 ef_creature_type() const;
-#ifdef XRGAME_EXPORTS
 virtual void on_spawn();
 void spawn_artefacts();
 virtual CSE_ALifeItemWeapon* tpfGetBestWeapon(ALife::EHitType& tHitType, float& fHitPower);
 virtual ALife::EMeetActionType tfGetActionType(CSE_ALifeSchedulable* tpALifeSchedulable, int iGroupIndex, bool bMutualDetection);
 virtual bool bfActive();
 virtual CSE_ALifeDynamicObject* tpfGetBestDetector();
-#endif
 SERVER_ENTITY_DECLARE_END
 add_to_type_list(CSE_ALifeAnomalousZone)
 #define script_type_list save_type_list(CSE_ALifeAnomalousZone)
@@ -172,7 +157,131 @@ add_to_type_list(CSE_ALifeZoneVisual)
     //---------------------------------------------------------------------------------------------------------
     //---------------------------------------------------------------------------------------------------------
 
-    SERVER_ENTITY_DECLARE_BEGIN(CSE_ALifeCreatureAbstract, CSE_ALifeDynamicObjectVisual) u8 s_team;
+    // ⭐⭐⭐WHAT THE CREATURE IS DOING, SAID BY THE MACHINE THAT KNOWS.
+//
+// A thin client has no brain for a networked creature, so every presentation
+// decision -- which leg cycle, how fast to play it, whether the rifle is up --
+// used to be RECONSTRUCTED from the only thing it did receive: a position and a
+// heading, twenty times a second. That reconstruction is where this project has
+// spent most of its animation budget, and it is structurally unwinnable: an
+// estimator downstream of an interpolator cannot recover a fact the sender
+// simply never sent. Every fix was another guess with a threshold on it.
+//
+// Five bytes end the guessing. The server knows the velocity, the turn rate,
+// the posture and the weapon exactly; it says so, and the client draws it. This
+// is the same move that made aiming work in one go (feed the engine's own
+// inputs rather than imitate their effect), applied to the whole layer.
+//
+// ⚠THE VELOCITY IS MEASURED, NOT DECLARED. The obvious source -- the AI's
+// movement_type -- is a lie on this build and cost two evenings: the server
+// DRIVES the transform of the creatures it commands, so a creature its AI
+// believes is standing can be covering ground. What goes here is the derivative
+// of the position that is going out in this very same snapshot, so the client's
+// picture and the client's animation cannot disagree by construction. See
+// CCustomMonster::net_Export_authority.
+//
+// ⚠The scales are wire scales, not physics: ±15.9 m/s and ±7.9 rad/s are past
+// anything a man does, and the quantum (12 cm/s, 3.6 deg/s) is below what an
+// animation can show.
+struct SNetCreatureIntent
+{
+    enum : u8
+    {
+        fValid = 1 << 0, // the sender authors this block (a player's own body does not)
+        fCrouch = 1 << 1,
+        fWounded = 1 << 2,
+        fAim = 1 << 3, // weapon up, whether or not it is firing
+        fFire = 1 << 4, // shot within the last moment -- latched, a burst is faster than the wire
+        fFlinch = 1 << 5, // took a hit within the last moment
+        fMentalShift = 6, // 2 bits, same numbering as npc_mental_* in sv_npc.h
+        fMentalMask = 0x3,
+    };
+
+    // ⭐The sprint bit, and why it is not a mental state.
+    //
+    // A stalker has two locomotion clips and eight speeds; what people call its
+    // sprint is `run_fwd_0` at `panic_stand_run_forward`. The client picks that
+    // tariff from the MENTAL state -- which is right when the creature is
+    // actually panicking, and wrong when the server is simply carrying it fast
+    // to keep up with a sprinting player. Lying about the mental state to get
+    // the speed would be worse than the problem: it also selects the aim set
+    // and the strafe cycles.
+    //
+    // So the fact travels on its own bit: "this body is being moved at the
+    // sprint tariff", independent of what its brain is feeling.
+    enum : u8
+    {
+        sSprint = 1 << 7, // in `slot` -- the weapon nibble uses 0-3, the action 4-6
+    };
+
+    u8 flags{0};
+    u8 slot{0}; // low nibble: weapon animation slot. bits 4-6: object-handler action, npc_action_*. bit 7: sSprint
+    s8 v_fwd{0}; // body-frame velocity, m/s x 8 -- positive is forwards
+    s8 v_str{0}; // ...and to the creature's right
+    s8 turn{0}; // yaw rate, rad/s x 16
+
+    static IC s8 quantize(float v, float scale)
+    {
+        float q = v * scale;
+        clamp(q, -127.f, 127.f);
+        return s8(iFloor(q + (q < 0.f ? -0.5f : 0.5f)));
+    }
+
+    IC bool valid() const { return 0 != (flags & fValid); }
+    IC float fwd() const { return float(v_fwd) / 8.f; }
+    IC float strafe() const { return float(v_str) / 8.f; }
+    IC float turn_rate() const { return float(turn) / 16.f; }
+    IC float speed() const { return _sqrt(fwd() * fwd() + strafe() * strafe()); }
+    IC u8 weapon_slot() const { return u8(slot & 0x0f); }
+    IC u8 action() const { return u8((slot >> 4) & 0x7); }
+    IC bool sprinting() const { return 0 != (slot & sSprint); }
+    IC u8 mental() const { return u8((flags >> fMentalShift) & fMentalMask); }
+
+    IC void clear() { *this = SNetCreatureIntent(); }
+};
+
+// ⭐⭐⭐WHAT THE SERVER'S OWN ANIMATOR IS PLAYING, per bone part.
+//
+// SNetCreatureIntent above tells a client what a creature is DOING, and leaves
+// it to pick the clips -- a second animator, re-deriving a choice it was never in
+// a position to make. On a server that runs the game's animators (headless host
+// with XROS_OGF_MOTIONS) the choice already exists, made by the single-player
+// CStalkerAnimationManager from the AI's real state. This carries it: for each
+// part, the clip that part is currently crossing into, where in it the server
+// is, and how fast it runs. The client starts the same clip with the same blend
+// and follows the phase -- it decides nothing.
+//
+// ⚠A MotionID is (slot, index) into the visual's motion sets. The server loads
+// them in the client's order (null_kinematics_stub), so the numbers agree; the
+// client still range-checks them, because a mod with a different .omf list
+// would make them disagree and that must cost a wrong clip, not a crash.
+//
+// Wire: u8 mask, then per set bit: u8 slot, u16 idx, u16 time (ms), u8 speed x64.
+struct SNetAnimState
+{
+    enum : u8
+    {
+        kParts = 4, // MAX_PARTS
+    };
+    struct Part
+    {
+        u8 slot{0};
+        u16 idx{0};
+        u16 time_ms{0}; // clip phase at the snapshot's stamp
+        u8 speed_q{64}; // playback rate x64
+    };
+
+    u8 mask{0}; // bit p: part p carries a clip; 0 = the sender runs no animator
+    Part part[kParts];
+
+    IC bool valid() const { return 0 != mask; }
+    IC bool has(u32 p) const { return p < kParts && 0 != (mask & (1u << p)); }
+    IC float time(u32 p) const { return float(part[p].time_ms) / 1000.f; }
+    IC float speed(u32 p) const { return float(part[p].speed_q) / 64.f; }
+    IC void clear() { mask = 0; }
+};
+
+SERVER_ENTITY_DECLARE_BEGIN(CSE_ALifeCreatureAbstract, CSE_ALifeDynamicObjectVisual) u8 s_team;
 u8 s_squad;
 u8 s_group;
 float fHealth;
@@ -184,6 +293,14 @@ u32 timestamp{}; // server(game) timestamp
 u8 flags;
 float o_model; // model yaw
 SRotation o_torso; // torso in world coords
+// Presentation intent for this snapshot -- see SNetCreatureIntent. Travels
+// WITH the position it was measured against, so the receiver can hand the
+// animator the intent belonging to the segment it is currently rendering
+// rather than the newest one to arrive.
+SNetCreatureIntent o_intent;
+// ...and the clips the server's animator is playing at that same moment -- see
+// SNetAnimState. Not serialised by UPDATE_Write either, for the same reason.
+SNetAnimState o_anim;
 bool m_bDeathIsProcessed;
 
 xr_vector<ALife::_OBJECT_ID> m_dynamic_out_restrictions;
@@ -211,13 +328,8 @@ virtual u32 ef_creature_type() const;
 virtual u32 ef_weapon_type() const;
 virtual u32 ef_detector_type() const;
 virtual CSE_ALifeCreatureAbstract* cast_creature_abstract() { return this; };
-#ifdef XRGAME_EXPORTS
 virtual void on_death(CSE_Abstract* killer);
 virtual void on_spawn();
-#endif
-#ifdef DEBUG
-virtual bool match_configuration() const;
-#endif
 SERVER_ENTITY_DECLARE_END
 add_to_type_list(CSE_ALifeCreatureAbstract)
 #define script_type_list save_type_list(CSE_ALifeCreatureAbstract)
@@ -277,9 +389,6 @@ virtual u32 ef_detector_type() const;
 
 IC int Rank() { return m_rank; }
 
-#ifndef XRGAME_EXPORTS
-virtual void update(){};
-#else
 virtual void update();
 virtual CSE_ALifeItemWeapon* tpfGetBestWeapon(ALife::EHitType& tHitType, float& fHitPower);
 virtual ALife::EMeetActionType tfGetActionType(CSE_ALifeSchedulable* tpALifeSchedulable, int iGroupIndex, bool bMutualDetection);
@@ -292,7 +401,6 @@ virtual void on_register();
 virtual void on_unregister();
 virtual Fvector draw_level_position() const;
 virtual bool redundant() const;
-#endif
 virtual bool need_update(CSE_ALifeDynamicObject* object);
 
 private:
@@ -331,14 +439,9 @@ virtual void load(NET_Packet& tNetPacket);
 virtual bool can_save() const { return true; }
 virtual bool natural_weapon() const { return false; }
 virtual bool natural_detector() const { return false; }
-#ifdef XRGAME_EXPORTS
 virtual void spawn_supplies();
 virtual void add_online(const bool& update_registries);
 virtual void add_offline(const xr_vector<ALife::_OBJECT_ID>& saved_children, const bool& update_registries);
-#endif
-#ifdef DEBUG
-virtual bool match_configuration() const;
-#endif
 virtual CSE_Abstract* cast_abstract() { return this; };
 virtual CSE_ALifeTraderAbstract* cast_trader_abstract() { return this; };
 SERVER_ENTITY_DECLARE_END
@@ -388,11 +491,9 @@ virtual void load(NET_Packet& tNetPacket);
 virtual CSE_Abstract* cast_abstract() { return this; }
 virtual void spawn_supplies(LPCSTR) {}
 virtual void spawn_supplies() {}
-#ifdef XRGAME_EXPORTS
 virtual void on_spawn();
 virtual void add_online(const bool& update_registries);
 virtual void add_offline(const xr_vector<ALife::_OBJECT_ID>& saved_children, const bool& update_registries);
-#endif // XRGAME_EXPORTS
 SERVER_ENTITY_DECLARE_END
 add_to_type_list(CSE_ALifeMonsterBase)
 #define script_type_list save_type_list(CSE_ALifeMonsterBase)
@@ -423,7 +524,6 @@ IC CALifeHumanBrain& brain() const
 }
 virtual CALifeMonsterBrain* create_brain();
 
-#ifdef XRGAME_EXPORTS
 virtual void update();
 virtual CSE_ALifeItemWeapon* tpfGetBestWeapon(ALife::EHitType& tHitType, float& fHitPower);
 virtual bool bfPerformAttack();
@@ -438,7 +538,6 @@ virtual void on_register();
 virtual void on_unregister();
 virtual void add_online(const bool& update_registries);
 virtual void add_offline(const xr_vector<ALife::_OBJECT_ID>& saved_children, const bool& update_registries);
-#endif
 
 private:
 CALifeHumanBrain* m_brain{};
@@ -473,8 +572,6 @@ typedef associative_vector<ALife::_OBJECT_ID, MEMBER*> MEMBERS;
 private:
 MEMBERS m_members;
 
-#ifdef XRGAME_EXPORTS
-
 private:
 CALifeOnlineOfflineGroupBrain* m_brain{};
 
@@ -500,9 +597,6 @@ virtual void switch_online();
 virtual void switch_offline();
 virtual bool redundant() const;
 ALife::_OBJECT_ID commander_id();
-#else
-virtual void update(){};
-#endif
 
 SERVER_ENTITY_DECLARE_END
 add_to_type_list(CSE_ALifeOnlineOfflineGroup)

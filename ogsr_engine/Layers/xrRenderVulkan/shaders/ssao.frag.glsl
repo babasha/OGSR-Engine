@@ -1,4 +1,5 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
 // xrRenderVulkan — GTAO (port of R4's gtao.h, "GTAO shader by Doenitz").
 //
 // Runs at HALF resolution between the depth prepass and the world color pass,
@@ -13,18 +14,13 @@
 // camera-RELATIVE world positions; the original's view-space screen axes map
 // to the camera right/top unit vectors.
 //
-// Output: R8 visibility (1 = open, 0 = fully occluded). Pairs with
-// ssao_blur.frag (depth-aware 3×3) before receivers sample it.
-
-// MRT: target 0 = AO + bent normal (unchanged); target 1 = SSIL indirect light,
-// gathered in the SAME horizon march (the occluder that raises the horizon is the
-// surface that bounces light at us) from the PREVIOUS frame's lit colour — there
-// is no lit colour in the prepass, and prev-frame is the temporal foundation.
+// MRT: R16F visibility and independent indirect radiance. An RT frame
+// needs only the latter and exits before evaluating any GTAO horizon.
 layout(location = 0) out vec4 outAO;   // r = AO visibility (target is R16F — gba dropped with the retired bent normal)
 layout(location = 1) out vec4 outIL;   // rgb = indirect radiance (HDR, pre-exposure), a = 1
 
 layout(set = 0, binding = 0) uniform sampler2D uDepth;     // full-res scene depth (D32, prepass)
-layout(set = 0, binding = 2) uniform sampler2D uNormal;    // NPC normal G-buffer (rgb=worldN*0.5+0.5, a=valid); a=0 elsewhere
+layout(set = 0, binding = 2) uniform sampler2D uNormal;    // normal G-buffer (rgb=worldN*0.5+0.5); a = SOURCE tag: 1 skinned, 0.5 static, 0 none
 layout(set = 0, binding = 3) uniform sampler2D uPrevColor; // PREVIOUS frame's lit scene, half-res (linear HDR) — IL source
 
 layout(push_constant) uniform PC {
@@ -35,6 +31,7 @@ layout(push_constant) uniform PC {
     vec4 res;        // xy = AO target size, zw = 1 / AO target size
     vec4 dbg;        // x = r_ssao_debug mode (2 = depth, 3 = normal); y = SSIL on; z = SSIL firefly clamp; w = SSIL strength
     vec4 temporal;   // x = EMA α (0 = temporal off); y = per-frame jitter phase [0,1); z = MV valid; w = history valid (blur only)
+    vec4 filterParams; // RT filter, SSIL persistence, skip GTAO, valid IL history
 } pc;
 
 const float PI = 3.14159265;
@@ -51,23 +48,32 @@ float fast_acos(float v)
     return acos(clamp(v, -1.0, 1.0));
 }
 
-// Camera-relative world position + view depth from the scene depth at uv.
-// The reconstruction ray is built at the CENTER of the full-res depth texel the
-// NEAREST sampler picks — not at the query uv. The prepass rasterized that depth
-// at the texel center, so center-ray × depth lands exactly ON the surface; a
-// query-uv ray would slide the point off it by the sub-texel mismatch, a snap-
-// phase staircase on grazing ground that ends up as STRIPES in the reconstructed
-// normal → in the AO of partially occluded areas (the fully-open integral is
-// horizon-saturated and hides N noise, which is why open floors stayed clean).
-vec4 fetchPos(vec2 uv)
+// fetchPos: camera-relative position + view depth, shared with the other depth
+// readers. Its reconNormal is not used here: this pass takes a wider baseline.
+#include "gbuffer_recon.glsl"
+
+// Sample incident colour independently of which pass supplies visibility.
+// Use a spiral with a per-pixel rotation to avoid fixed screen-space bands.
+vec3 gatherIL(vec2 uv, vec3 pos, vec3 N, float screenRadius, float radius, float rotation)
 {
-    vec2 fs = vec2(textureSize(uDepth, 0));
-    vec2 tc = (clamp(floor(uv * fs), vec2(0.0), fs - 1.0) + 0.5) / fs;   // CLAMP_TO_EDGE-consistent
-    float zndc  = texture(uDepth, tc).r;
-    float zview = clamp(pc.zp.y / (zndc - pc.zp.x), 0.0, 10000.0);
-    vec2  ndc   = vec2(tc.x * 2.0 - 1.0, 1.0 - 2.0 * tc.y);   // D3D ndc (y up)
-    vec3  ray   = pc.camDir.xyz + pc.camRightT.xyz * ndc.x + pc.camTopT.xyz * ndc.y;
-    return vec4(ray * zview, zview);
+    vec3 sum = vec3(0.0);
+    float weight = 0.0;
+    const int samples = 12;
+    for (int i = 0; i < samples; ++i) {
+        float phi = rotation * (2.0 * PI) + float(i) * 2.39996323;
+        float r = (float(i) + 0.5) / float(samples);
+        vec2 tc = uv + vec2(cos(phi), sin(phi)) * max(1.0, screenRadius * r * r) * pc.res.zw;
+        if (any(lessThan(tc, vec2(0.0))) || any(greaterThanEqual(tc, vec2(1.0)))) continue;
+        vec3 delta = fetchPos(tc).xyz - pos;
+        float d2 = dot(delta, delta);
+        float w = max(dot(N, delta) * inversesqrt(max(d2, 1e-6)) - 0.02, 0.0)
+                * max(1.0 - 2.0 * d2 / (radius * radius), 0.0);
+        if (w > 0.0) {
+            sum += min(textureLod(uPrevColor, tc, 0.0).rgb, vec3(pc.dbg.z)) * w;
+            weight += w;
+        }
+    }
+    return pc.dbg.w * sum / max(weight, 0.2);
 }
 
 void main()
@@ -107,46 +113,70 @@ void main()
     // there are the 4-slice visibility integral amplifying a quantization-banded
     // normal (a flat floor's TRUE normal is constant, so any N variation = noise).
     // Costs a touch of N sharpness at small features — fine at half-res.
-    const float NB = 3.0;   // wider baseline shrinks the RELATIVE depth quantization in the smooth-case N
-    vec4 R = fetchPos(uv + vec2(NB * pc.res.z, 0.0));
-    vec4 L = fetchPos(uv - vec2(NB * pc.res.z, 0.0));
-    vec4 U = fetchPos(uv + vec2(0.0, NB * pc.res.w));
-    vec4 D = fetchPos(uv - vec2(0.0, NB * pc.res.w));
-    float dxR = abs(R.w - C.w), dxL = abs(C.w - L.w);
-    float dyU = abs(U.w - C.w), dyD = abs(C.w - D.w);
-    vec3 ddx = (max(dxR, dxL) > 1.5 * min(dxR, dxL) + 1e-5)
-             ? ((dxR < dxL) ? (R.xyz - cPos) : (cPos - L.xyz))
-             : (R.xyz - L.xyz) * 0.5;
-    vec3 ddy = (max(dyU, dyD) > 1.5 * min(dyU, dyD) + 1e-5)
-             ? ((dyU < dyD) ? (U.xyz - cPos) : (cPos - D.xyz))
-             : (U.xyz - D.xyz) * 0.5;
-    vec3 N = normalize(cross(ddy, ddx));
-    if (dot(N, viewV) < 0.0) N = -N;               // face the camera regardless of winding
-
-    // HYBRID: where the NPC normal G-buffer has a real normal (a=1), use it
-    // instead of the noisy depth-derivative one — kills the speckle/"dirt" on
-    // small curvy skinned geometry. Everywhere else (statics/trees/ground) a=0
-    // and we keep the depth-reconstructed N above.
     vec4 gbN = texture(uNormal, uv);
-    if (gbN.a > 0.5) {
-        vec3 rn = gbN.xyz * 2.0 - 1.0;
-        // Skip degenerate (zero/near-zero) normals — normalize(0)=NaN stamped
-        // black patches; keep the depth-reconstructed N there instead.
-        if (dot(rn, rn) > 0.05) {
-            rn = normalize(rn);
-            // Do NOT flip outward normals (flip negated side/silhouette normals →
-            // hard black patches). Instead BEND grazing normals toward the viewer
-            // so the half-res depth horizons don't collapse the GTAO integral to 0.
+    vec3 rn = gbN.xyz * 2.0 - 1.0;
+    bool valid = gbN.a > 0.25 && dot(rn, rn) > 0.05;
+    bool debugAngle = pc.dbg.x > 5.5 && pc.dbg.x < 6.5;
+    vec3 N = viewV;
+    if (!valid || debugAngle) {
+        N = reconDepthNormal(uv, C, viewV, 3.0);
+        if (dot(N, viewV) < 0.0) N = -N;
+    }
+    vec3 nRecon = N;
+
+    // HYBRID: where the normal G-buffer holds a REAL normal, use it instead of
+    // the noisy depth-derivative one. Alpha is a SOURCE TAG, not a bare valid
+    // flag (see world_normal.frag / shadow_skinned_normal.frag):
+    //   1.0 = skinned (NPCs)  — kills the speckle/"dirt" on small curvy geometry
+    //   0.5 = static  (level) — the normal the colour pass actually shades with
+    //   0.0 = neither         — trees/grass keep the depth-reconstructed N above
+    if (valid) {
+        rn = normalize(rn);
+        // SKINNED ONLY: do NOT flip outward normals (flip negated side/
+        // silhouette normals → hard black patches). Instead BEND grazing
+        // normals toward the viewer so the half-res depth horizons don't
+        // collapse the GTAO integral to 0 on an NPC's edge.
+        //
+        // STATICS ARE EXCLUDED ON PURPOSE. An unoccluded plane integrates to
+        // exactly 1.0 only while N agrees with its OWN horizons; bending N at
+        // a grazing floor breaks that agreement and re-creates the residual
+        // self-occlusion that r_ssao_bias has been fading away. Feeding the
+        // true vertex normal is what makes the fade droppable — bending it
+        // here would hand the bands straight back.
+        if (gbN.a > 0.75) {
             const float kMinNdV = 0.15;
             float ndv = dot(rn, viewV);
             if (ndv < kMinNdV) rn = normalize(rn + viewV * (kMinNdV - ndv));
-            N = rn;
         }
+        N = rn;
     }
 
     // r_ssao_debug 3: reconstructed world normal "up-ness" — flat ground ≈ 1,
     // walls ≈ 0.5, noise here means the depth-derivative normals are broken.
     if (pc.dbg.x > 2.5 && pc.dbg.x < 3.5) { outAO = vec4(N.y * 0.5 + 0.5, 0.5, 0.5, 0.5); outIL = vec4(0.0); return; }
+
+    // r_ssao_debug 5: NORMAL SOURCE map — WHERE the real normals landed.
+    //   0.0 (black)      = depth-reconstructed (terrain, trees, grass)
+    //   0.5 (mid grey)   = statics G-buffer  (r_ssao_static_normals)
+    //   1.0 (white)      = skinned G-buffer  (r_ssao_npc_normals)
+    // Coverage is a QUESTION ABOUT THE PASS, not about the picture: with the
+    // cvar off this view is black except NPCs, with it on every static surface
+    // lights up. The readback avg over the frame is the coverage fraction.
+    if (pc.dbg.x > 4.5 && pc.dbg.x < 5.5) {
+        float src = (gbN.a > 0.75) ? 1.0 : ((gbN.a > 0.25) ? 0.5 : 0.0);
+        outAO = vec4(src, 0.0, 0.0, 0.0); outIL = vec4(0.0); return;
+    }
+
+    // r_ssao_debug 6: the CORRECTION, in degrees/45 — the angle between the
+    // depth-reconstructed normal and the real one, 0 where there is no real
+    // normal. This is the 15-25 degree grazing error the statics pass exists to
+    // remove, measured instead of eyeballed: readback avg × 45 = mean degrees.
+    if (debugAngle) {
+        float d = (gbN.a > 0.25)
+                ? degrees(acos(clamp(dot(normalize(nRecon), N), -1.0, 1.0)))
+                : 0.0;
+        outAO = vec4(clamp(d / 45.0, 0.0, 1.0), 0.0, 0.0, 0.0); outIL = vec4(0.0); return;
+    }
 
     // Screen axes as world directions — the original's view-space (x,y).
     vec3 rightU = normalize(pc.camRightT.xyz);
@@ -185,22 +215,23 @@ void main()
     // EMA-accumulates the frames into a smooth result (kills the 4-slice directional
     // banding that a static pattern can't escape). temporal.y is 0 when r_ssil_temporal
     // is off → these become no-ops and the output is identical to the spatial path.
-    noiseDirection = fract(noiseDirection + pc.temporal.y);
-    noiseOffset    = fract(noiseOffset    + pc.temporal.y * 0.61803399);
+    float ilPhase = pc.filterParams.y > 0.0 ? pc.temporal.y : 0.0;
+    outIL = pc.dbg.y > 0.5
+        ? vec4(gatherIL(uv, cPos, N, screen_radius, radius, noiseDirection + ilPhase), 1.0)
+        : vec4(0.0);
+    if (pc.filterParams.z > 0.5) {
+        outAO = vec4(1.0);
+        return;
+    }
+    float phase = pc.temporal.x > 0.0 ? pc.temporal.y : 0.0;
+    noiseDirection = fract(noiseDirection + phase);
+    noiseOffset = fract(noiseOffset + phase * 0.61803399);
 
     float falloff_mul   = 2.0 / (radius * radius);
-    vec2  screen_res_mul = (1.0 / float(nSample)) * pc.res.zw;
+
     float pi_by_slices  = PI / float(SLICES);
 
     float visibility = 0.0;
-
-    // SSIL: accumulate the colour of horizon-raising occluders (the surfaces that
-    // actually bounce light at this pixel), read from the PREVIOUS frame's lit
-    // scene. ilOn gates the prev-colour taps so r_ssil 0 costs nothing extra.
-    bool  ilOn      = pc.dbg.y > 0.5;
-    float fireClamp = pc.dbg.z;
-    vec3  ilAccum   = vec3(0.0);
-    float ilWsum    = 0.0;
 
     for (int slice = 0; slice < SLICES; ++slice)
     {
@@ -225,31 +256,21 @@ void main()
 
             for (int samp = 0; samp < nSample && !dbgOpen; ++samp)
             {
-                // Min offset: R4 uses 4+sample FULL-res texels; we run at half
-                // res, so 2+sample keeps the same world-space footprint — the
-                // nearest taps are what catch tight contact occlusion.
-                vec2 s = max(vec2(screen_radius * (float(samp) + noiseOffset)),
-                             vec2(2.0 + float(samp))) * screen_res_mul;
+                // Bias the horizon search toward contacts. Keep the outer
+                // radius and tap count, but never sample the centre texel.
+                float t = (float(samp) + noiseOffset) / float(nSample);
+                float reach = screen_radius * mix(t, t * t, 0.85);
+                vec2 s = max(reach, 1.0 + float(samp)) * pc.res.zw;
                 vec2 sTexCoord = uv + sideSign * s * vec2(omega.x, -omega.y);
+                // Clamped border samples would invent an extended occluder.
+                if (any(lessThan(sTexCoord, vec2(0.0))) ||
+                    any(greaterThanEqual(sTexCoord, vec2(1.0)))) continue;
                 vec3 sPos = fetchPos(sTexCoord).xyz;
                 vec3 sHorizonV = sPos - cPos;
                 float d2 = dot(sHorizonV, sHorizonV);
                 float falloff = clamp(d2 * falloff_mul, 0.0, 1.0);
                 float H = dot(sHorizonV * inversesqrt(max(d2, 1e-12)), viewV);
                 if (H > cHorizonCos) {
-                    // This sample raised the horizon → it's a visible occluder
-                    // that bounces light. Accumulate its colour as a WEIGHTED
-                    // AVERAGE (range falloff × cosine to the receiver normal) — a
-                    // proper average, NOT a sum, so a single near sample can't
-                    // blow it up and flat ground (every neighbour is an "occluder")
-                    // doesn't glow.
-                    if (ilOn) {
-                        vec3  dirS = sHorizonV * inversesqrt(max(dot(sHorizonV, sHorizonV), 1e-6));
-                        float w    = (1.0 - falloff) * max(dot(dirS, N), 0.0);
-                        vec3  sc   = textureLod(uPrevColor, sTexCoord, 0.0).rgb;
-                        ilAccum += min(sc, vec3(fireClamp)) * w;
-                        ilWsum  += w;
-                    }
                     cHorizonCos = mix(H, cHorizonCos, falloff);
                 }
             }
@@ -274,19 +295,6 @@ void main()
     float grazeFade = smoothstep(pc.camDir.w, pc.camDir.w + 0.25, ndv);
     aoOut = mix(1.0, aoOut, grazeFade);
 
-    // No bent normal anymore: it was retired (env_common gtaoBentN → geomN, see
-    // the полосы saga) and the target is R16F now — dropping its per-slice
-    // arc-bisector math and the RGBA payload is the free perf half of that call.
-    outAO = vec4(aoOut, 0.0, 0.0, 0.0);
-
-    // IL = weighted AVERAGE of the occluders' colour (the light bouncing toward
-    // this pixel). No occlusion gate here — gating by (1-AO) concentrated the
-    // bounce into a bright rim at contacts (a "neon underglow"). Energy is handled
-    // at composite instead (fill shadows, not lit surfaces). Where there are no
-    // occluders (open sky-facing ground) ilWsum≈0 → IL 0. Composite applies the
-    // shadow gate + r_ssil_strength + exposure.
-    // Bake r_ssil_strength (dbg.w) here so the forward receivers apply a fixed
-    // ssilBoost() — keeps the strength a single live knob without a UBO field.
-    vec3 ilAvg = (ilWsum > 1e-3) ? ilAccum / ilWsum : vec3(0.0);
-    outIL = vec4(ilAvg * pc.dbg.w, 1.0);
+    // MIN blend in hybrid mode preserves the signed RT tilt in gba.
+    outAO = vec4(aoOut, vec3(1.0));
 }

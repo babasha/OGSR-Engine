@@ -16,7 +16,7 @@ class CPathManager<CGameGraph, _DataStorage, _Parameters, _dist_type, _index_typ
 {
 protected:
     typedef CGameGraph _Graph;
-    typedef typename CPathManagerGeneric<_Graph, _DataStorage, _Parameters, _dist_type, _index_type, _iteration_type> inherited;
+    typedef CPathManagerGeneric<_Graph, _DataStorage, _Parameters, _dist_type, _index_type, _iteration_type> inherited;
 
     using inherited::goal_node_index;
     using inherited::graph;

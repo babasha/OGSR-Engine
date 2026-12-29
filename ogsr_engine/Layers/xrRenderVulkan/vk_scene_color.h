@@ -16,18 +16,24 @@
 //
 // One image per swapchain image index (mirrors the swapchain's own image set),
 // so the in-flight discipline is identical to the swapchain images.
+//
+// FORMAT: chosen ONCE per process by r_scene_color_32 (see vk_console_min.cpp),
+// B10G11R11_UFLOAT_PACK32 by default and R16G16B16A16_SFLOAT when it is 0 or the
+// GPU lacks a needed feature. Ask Format() - never hard-code it: every scene
+// pipeline bakes the answer in at build time and they must all agree.
 #pragma once
 #include "HW_Vulkan.h"
 
 namespace VK { namespace SceneColor {
 
-VkFormat    Format();                          // R16G16B16A16_SFLOAT
+VkFormat    Format();                          // B10G11R11_UFLOAT_PACK32, or R16G16B16A16_SFLOAT (r_scene_color_32 0 / unsupported)
 void        EnsureSize(VkExtent2D extent, u32 count);  // (re)create on size/count change
 void        Destroy();
 VkImage     GetImage(u32 index);
 VkImageView GetView(u32 index);                // mip-0 only — colour attachment for scene passes
 VkImageView GetSampleView(u32 index);          // full mip chain — sampled by the tonemap (avg luminance)
 u32         MipLevels();                        // mip count (for the avg-luminance top mip = whole-image average)
+VkExtent2D  Extent();                           // mip-0 size (the meter derives its readback mip's extent from it)
 u32         Count();
 u32         Generation();                      // bumped on every (re)create — tonemap rebinds on change
 
@@ -36,5 +42,6 @@ u32         Generation();                      // bumped on every (re)create —
 // whole-frame average luminance (R4 auto-exposure source). Call once per frame
 // after the scene passes, before the tonemap samples.
 void        GenerateMips(VkCommandBuffer cmd, u32 index);
+bool        HasMips(u32 index);                 // false until GenerateMips has run once on this image: mips 1.. are still UNDEFINED
 
 }}  // namespace VK::SceneColor

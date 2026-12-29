@@ -6,7 +6,7 @@
 //	Description : Stalker movement manager
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "stalker_movement_manager.h"
 #include "stalker_movement_manager_space.h"
 #include "script_entity_action.h"
@@ -17,17 +17,10 @@
 #include "level_path_manager.h"
 #include "movement_manager_space.h"
 #include "detail_path_manager_space.h"
-#include "entitycondition.h"
+#include "EntityCondition.h"
 #include "ai_object_location.h"
 #include "stalker_velocity_holder.h"
 #include "stalker_velocity_collection.h"
-
-#ifdef DEBUG
-#include "stalker_decision_space.h"
-#include "stalker_planner.h"
-#include "script_game_object.h"
-#include "stalker_combat_planner.h"
-#endif // DEBUG
 
 using namespace StalkerMovement;
 
@@ -47,7 +40,7 @@ IC void CStalkerMovementManager::setup_head_speed()
         m_head.speed = m_danger_head_speed;
 }
 
-IC void CStalkerMovementManager::add_velocity(int mask, float linear, float compute_angular, float angular)
+void CStalkerMovementManager::add_velocity(int mask, float linear, float compute_angular, float angular)
 {
     detail().add_velocity(mask, CDetailPathManager::STravelParams(linear, compute_angular, angular));
 }
@@ -74,10 +67,6 @@ void CStalkerMovementManager::initialize()
     set_mental_state(eMentalStateDanger);
     set_desired_direction(0);
 
-#ifdef DEBUG
-    restrictions().initialize();
-#endif
-
     restrictions().remove_all_restrictions();
     set_nearest_accessible_position();
 }
@@ -93,9 +82,6 @@ void CStalkerMovementManager::set_desired_position(const Fvector* desired_positi
     else
     {
         m_target.m_use_desired_position = false;
-#ifdef DEBUG
-        m_target.m_desired_position = Fvector().set(flt_max, flt_max, flt_max);
-#endif
     }
 }
 
@@ -417,6 +403,47 @@ void CStalkerMovementManager::parse_velocity_mask()
         }
     }
 
+    // ⭐⭐⭐A BACKWARD RUN AT THE FORWARD TARIFF IS THE SLIDE.
+    //
+    // Danger is the one state the block above leaves alone, and deliberately:
+    // panic drops to the danger row when the course disagrees with the body,
+    // free stops and turns on the spot, and danger keeps going at any angle --
+    // because danger is the state that OWNS the backward and strafe cycles.
+    //
+    // But the tariff never followed the direction. USER-REPORTED
+    // "неестественно быстро назад и проскальзывают", measured 31-07 in play:
+    //
+    //   ~ [backspeed] id=1825 fwd=-2.51 str=-2.35 |v|=3.44 | want=3.60
+    //                 mental=danger movement=run body=stand driven=0
+    //
+    // want == |v|, so the AI ordered exactly this and nothing else moved the
+    // body; the course ran about 135 degrees off the facing. The content pairs
+    // the backward run clip with 2.40, so the receiver time-warps the legs by
+    // 3.60/2.40 = 1.50 to cover the ground -- measured independently on the
+    // client as rate=1.53. That ratio IS the slide, and no receiver-side work
+    // can remove it: the feet are being asked to cover ground the clip does
+    // not have.
+    //
+    // ⭐The answer was already in the table and nothing had ever read it. The
+    // collection is indexed by direction and the backward rows exist; the four
+    // eVelocity*Negative entries meant to carry them (init_velocity_masks) are
+    // unreachable, because setup_velocities builds the mask as
+    // eVelocityPositiveVelocity and the negative bit is only ever CLEARED. So
+    // ask the table directly, here, where the angle is known.
+    //
+    // ⚠Only walk and run: the collection is not a flat namespace, and asking
+    // for a combination a row does not have returns a neighbouring cell in a
+    // release build instead of failing.
+    if ((mental_state() == eMentalStateDanger) && !fis_zero(current_velocity.linear_velocity) && (_abs(path_direction_angle()) > PI_DIV_2) &&
+        ((movement_type() == eMovementTypeWalk) || (movement_type() == eMovementTypeRun)))
+    {
+        const float backward = m_velocities->velocity(eMentalStateDanger, body_state(), movement_type(), eMovementDirectionBackward);
+        // Never a speed-UP: this is a ceiling taken from the clip that is
+        // actually going to play, not a second opinion about how fast to go.
+        if ((backward > EPS) && (backward < current_velocity.linear_velocity))
+            current_velocity.linear_velocity = backward;
+    }
+
     object().m_fCurSpeed = current_velocity.linear_velocity;
     m_body.speed = current_velocity.real_angular_velocity;
     set_desirable_speed(object().m_fCurSpeed);
@@ -437,14 +464,6 @@ void CStalkerMovementManager::parse_velocity_mask()
     switch (point.velocity & eVelocityMentalState)
     {
     case eVelocityFree: {
-#ifdef DEBUG
-        if (m_object->brain().current_action_id() == StalkerDecisionSpace::eWorldOperatorCombatPlanner)
-        {
-            CStalkerCombatPlanner& planner = smart_cast<CStalkerCombatPlanner&>(m_object->brain().current_action());
-            if (planner.current_action_id() != StalkerDecisionSpace::eWorldOperatorKillWoundedEnemy)
-                Msg("~ stalker %s is doing bad thing (action %s)", *m_object->cName(), planner.current_action().m_action_name);
-        }
-#endif // DEBUG
         m_current.m_mental_state = eMentalStateFree;
         break;
     }
@@ -523,6 +542,11 @@ void CStalkerMovementManager::update(u32 time_delta)
     VERIFY((m_target.m_mental_state != eMentalStateFree) || (m_target.m_body_state != eBodyStateCrouch));
     m_current = m_target;
 
+    // standing still face to a high wall: upright, not crouched -- the crouched
+    // aim pose leans the head and arms through a thin one (CAI_Stalker::update_lean)
+    if (m_current.m_body_state == eBodyStateCrouch && m_current.m_movement_type == eMovementTypeStand && object().wall_ahead())
+        m_current.m_body_state = eBodyStateStand;
+
     if (m_force_update || (movement_type() != eMovementTypeStand))
         setup_movement_params();
 
@@ -557,6 +581,22 @@ float CStalkerMovementManager::speed(const EMovementDirection& movement_directio
 }
 
 void CStalkerMovementManager::setup_speed_from_animation(const float& speed) { set_desirable_speed(object().m_fCurSpeed = speed); }
+
+void CStalkerMovementManager::net_set_state(EBodyState body, EMentalState mental, EMovementType movement, float speed)
+{
+    m_current.m_body_state = body;
+    m_current.m_mental_state = mental;
+    m_current.m_movement_type = movement;
+    m_target.m_body_state = body;
+    m_target.m_mental_state = mental;
+    m_target.m_movement_type = movement;
+
+    // ⚠m_speed is what the animator's standing() test consults first, and a
+    // puppet's own value is always zero: nothing drives it. Without this the
+    // shipped animator would decide every networked creature is standing
+    // still and play the idle set over a walking body.
+    m_speed = speed;
+}
 
 void CStalkerMovementManager::on_build_path()
 {
@@ -712,9 +752,6 @@ void CStalkerMovementManager::check_for_bad_path()
         float angle = acosf(cos_angle);
         if (angle > BAD_PATH_ANGLE)
         {
-#ifdef DEBUG
-            Msg("bad path check changed movement type from RUN to WALK");
-#endif // DEBUG
             m_current.m_movement_type = eMovementTypeWalk;
             return;
         }

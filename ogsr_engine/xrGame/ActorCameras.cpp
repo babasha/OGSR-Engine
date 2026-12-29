@@ -1,10 +1,7 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "Actor.h"
-#include "../xr_3da/camerabase.h"
-#ifdef DEBUG
-#include "PHDebug.h"
-#endif
-#include "hit.h"
+#include "../xr_3da/CameraBase.h"
+#include "Hit.h"
 #include "PHDestroyable.h"
 #include "Car.h"
 
@@ -13,14 +10,14 @@
 
 #include "SleepEffector.h"
 #include "ActorEffector.h"
-#include "level.h"
+#include "Level.h"
 #include "../xrCDB/cl_intersect.h"
-#include "../xr_3da/gamemtllib.h"
-#include "elevatorstate.h"
-#include "actorcameracollision.h"
+#include "../xr_3da/GameMtlLib.h"
+#include "ElevatorState.h"
+#include "ActorCameraCollision.h"
 #include "CharacterPhysicsSupport.h"
 #include "EffectorShot.h"
-#include "phcollidevalidator.h"
+#include "PHCollideValidator.h"
 #include "PHShell.h"
 
 ENGINE_API extern float psHUD_FOV; //--#SM+#--
@@ -267,7 +264,7 @@ void CActor::cam_Lookout(const Fmatrix& xform, float camera_height)
 // Alex ADD: smooth crouch fix
 float cam_HeightInterpolationSpeed = 8.f;
 
-#include "physics.h"
+#include "Physics.h"
 #include "PHActivationShape.h"
 #include "debug_renderer.h"
 
@@ -534,22 +531,6 @@ void CActor::update_camera(CCameraShotEffector* effector)
     if (pACam->bClampPitch)
         clamp(pACam->pitch, pACam->lim_pitch[0], pACam->lim_pitch[1]);
 }
-
-#ifdef DEBUG
-void dbg_draw_frustum(float FOV, float _FAR, float A, Fvector& P, Fvector& D, Fvector& U);
-extern Flags32 dbg_net_Draw_Flags;
-
-void CActor::OnRender()
-{
-    if (!bDebug)
-        return;
-
-    if ((dbg_net_Draw_Flags.is_any((1 << 5))))
-        character_physics_support()->movement()->dbg_Draw();
-
-    inherited::OnRender();
-}
-#endif
 
 void CActor::LoadSleepEffector(LPCSTR section)
 {

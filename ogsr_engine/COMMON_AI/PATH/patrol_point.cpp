@@ -6,7 +6,7 @@
 //	Description : Patrol point
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "patrol_point.h"
 #include "level_graph.h"
 #include "level_graph.h"
@@ -14,39 +14,11 @@
 #include "game_graph.h"
 #include "object_broker.h"
 
-#ifdef XRGAME_EXPORTS
 #include "ai_space.h"
-#endif
-
-#ifdef DEBUG
-#include "patrol_path.h"
-#endif
 
 CPatrolPoint::CPatrolPoint(const CPatrolPath* path)
 {
-#ifdef DEBUG
-    m_path = path;
-    m_initialized = false;
-#endif
 }
-
-#ifdef DEBUG
-void CPatrolPoint::verify_vertex_id(const CLevelGraph* level_graph, const CGameLevelCrossTable* cross, const CGameGraph* game_graph) const
-{
-    if (!level_graph)
-        return;
-
-    if (level_graph->valid_vertex_id(m_level_vertex_id))
-    {
-        return;
-    }
-
-    VERIFY(m_path);
-    string1024 temp;
-    sprintf(temp, "\n! Patrol point %s in path %s is not on the level graph vertex!", *m_name, *m_path->m_name);
-    THROW2(level_graph->valid_vertex_id(m_level_vertex_id), temp);
-}
-#endif
 
 IC void CPatrolPoint::correct_position(const CLevelGraph* level_graph, const CGameLevelCrossTable* cross, const CGameGraph* game_graph)
 {
@@ -61,17 +33,10 @@ IC void CPatrolPoint::correct_position(const CLevelGraph* level_graph, const CGa
 
 CPatrolPoint::CPatrolPoint(const CPatrolPath* path, const Fvector& position, u32 level_vertex_id, u32 flags, shared_str name)
 {
-#ifdef DEBUG
-    VERIFY(path);
-    m_path = path;
-#endif
     m_position = position;
     m_level_vertex_id = level_vertex_id;
     m_flags = flags;
     m_name = name;
-#ifdef DEBUG
-    m_initialized = true;
-#endif
 }
 
 CPatrolPoint& CPatrolPoint::load_raw(const CLevelGraph* level_graph, const CGameLevelCrossTable* cross, const CGameGraph* game_graph, IReader& stream)
@@ -87,9 +52,6 @@ CPatrolPoint& CPatrolPoint::load_raw(const CLevelGraph* level_graph, const CGame
     }
     else
         m_level_vertex_id = u32(-1);
-#ifdef DEBUG
-    m_initialized = true;
-#endif
     correct_position(level_graph, cross, game_graph);
     return (*this);
 }
@@ -108,9 +70,6 @@ CPatrolPoint& CPatrolPoint::load_ini(CInifile::Sect& section, LPSTR prefix)
     if (section.line_exist(full_name))
         m_flags = strtol(section.r_string(full_name), nullptr, 16);
 
-#ifdef DEBUG
-    m_initialized = true;
-#endif
     // correct_position(level_graph, cross, game_graph); ???
     return (*this);
 }
@@ -122,10 +81,6 @@ void CPatrolPoint::load(IReader& stream)
     load_data(m_flags, stream);
     load_data(m_level_vertex_id, stream);
     load_data(m_game_vertex_id, stream);
-
-#ifdef DEBUG
-    m_initialized = true;
-#endif
 }
 
 void CPatrolPoint::save(IWriter& stream)
@@ -137,7 +92,6 @@ void CPatrolPoint::save(IWriter& stream)
     save_data(m_game_vertex_id, stream);
 }
 
-#ifdef XRGAME_EXPORTS
 const u32& CPatrolPoint::level_vertex_id() const
 {
     if (ai().game_graph().vertex(m_game_vertex_id)->level_id() == ai().level_graph().level_id())
@@ -153,7 +107,6 @@ const GameGraph::_GRAPH_ID& CPatrolPoint::game_vertex_id() const
 
     return (m_game_vertex_id);
 }
-#endif
 
 CPatrolPoint& CPatrolPoint::position(Fvector position)
 {

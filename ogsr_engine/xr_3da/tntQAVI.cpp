@@ -1,5 +1,7 @@
 #include "stdafx.h"
 
+#ifdef _MSC_VER
+
 #include "tntQAVI.h"
 
 //xrSimpodin: тут походу юзается какой то древний формат avi, потому что в актуальном WinSDK эта структура отличается.
@@ -466,3 +468,5 @@ DWORD CAviPlayerCustom::CalcFrame()
 
     return DWORD(floor((Device.dwTimeContinual - m_dwFirstFrameOffset) * m_fCurrentRate / 1000.0f)) % m_dwFrameTotal;
 }
+
+#endif // _MSC_VER

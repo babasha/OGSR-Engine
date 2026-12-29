@@ -15,7 +15,8 @@
 // (github.com/kentril0/WaterSurfaceRendering, MIT). That project computes its FFT
 // on the CPU with FFTW3 + OpenMP and uploads the result every frame. Here it is
 // all compute shaders: no third-party dependency, no per-frame upload, and no
-// cost on the game thread.
+// cost on the game thread — which a renderer that also has to run a headless
+// server cares about rather a lot.
 #ifndef WATER_FFT_COMMON_GLSL
 #define WATER_FFT_COMMON_GLSL
 

@@ -9,8 +9,8 @@
 #pragma once
 
 #define TEMPLATE_SPECIALIZATION \
-    template <typename _manager, typename _builder, typename _allocator, template <typename _builder, typename _allocator> class _builder_allocator_constructor> \
-    template <template <typename T> class _vertex, template <typename T1, typename T2> class _index_vertex>
+    template <typename _manager, typename _builder, typename _allocator, template <typename, typename> class _builder_allocator_constructor> \
+    template <template <typename> class _vertex, template <typename, typename> class _index_vertex>
 
 #define CConstructorManagerBuilderAllocator \
     CManagerBuilderAllocatorConstructor<_manager, _builder, _allocator, _builder_allocator_constructor>::CDataStorage<_vertex, _index_vertex>
@@ -25,7 +25,7 @@ TEMPLATE_SPECIALIZATION
 IC void CConstructorManagerBuilderAllocator::init() { inherited::init(); }
 
 TEMPLATE_SPECIALIZATION
-IC typename CConstructorManagerBuilderAllocator::CGraphVertex& CConstructorManagerBuilderAllocator::create_vertex(const _index_type& vertex_id)
+IC auto CConstructorManagerBuilderAllocator::create_vertex(const _index_type& vertex_id) -> CGraphVertex&
 {
     return (inherited::create_vertex(inherited_allocator::create_vertex(), vertex_id));
 }

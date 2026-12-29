@@ -1,12 +1,14 @@
 #include "stdafx.h"
-#include "igame_level.h"
+#include "IGame_Level.h"
 
 #include "xr_area.h"
+#include "../xrCDB/xrCDB_tiled.h" // PreloadStatic
 #include "xr_object.h"
 #include "xrLevel.h"
-#include "feel_sound.h"
+#include "Feel_Sound.h"
 #include "x_ray.h"
 #include "GameFont.h"
+#include "GameMtlLib.h"
 
 using namespace collide;
 
@@ -76,7 +78,7 @@ void IGame_Level::SoundEvent_Register(ref_sound_data_ptr S, float range)
             Power *= occ;
             if (Power > EPS_S)
             {
-                _esound_delegate D = {L, S, Power};
+                _esound_delegate D = {L, S, Power, dist, p->max_ai_distance, p->volume * occ};
                 snd_Events.push_back(D);
             }
         }
@@ -94,8 +96,19 @@ void IGame_Level::SoundEvent_Dispatch()
         VERIFY(D.dest && D.source);
         if (D.source->feedback && D.source->g_object)
         {
-            D.dest->feel_sound_new(D.source->g_object, D.source->g_type, D.source->g_userdata,
-                                   D.source->feedback->is_2D() ? Device.vCameraPosition : D.source->feedback->get_params()->position, D.power);
+            // the listener's own range, asked here on the main thread (Register may run on
+            // the sound thread, and the answer reads the listener's memory): the falloff
+            // stays linear, it just ends sooner
+            const float scale = D.dest->feel_sound_range(D.source->g_object, D.source->g_type);
+            float power = D.power;
+            if (scale < 1.f)
+            {
+                const float range = D.max_dist * scale;
+                power = D.dist < range ? (1.f - D.dist / range) * D.loudness : 0.f;
+            }
+            if (power > EPS_S)
+                D.dest->feel_sound_new(D.source->g_object, D.source->g_type, D.source->g_userdata,
+                                       D.source->feedback->is_2D() ? Device.vCameraPosition : D.source->feedback->get_params()->position, power);
         }
         snd_Events.pop_back();
     }
@@ -118,13 +131,7 @@ void __stdcall _sound_event(ref_sound_data_ptr S, float range)
 // Purpose	: stores space slots
 //----------------------------------------------------------------------
 CObjectSpace::CObjectSpace()
-#ifdef PROFILE_CRITICAL_SECTIONS
-    : Lock(MUTEX_PROFILE_ID(CObjectSpace::Lock))
-#endif // PROFILE_CRITICAL_SECTIONS
 {
-#ifdef DEBUG
-    sh_debug.create("debug\\wireframe", "$null");
-#endif
     m_BoundingVolume.invalidate();
 }
 //----------------------------------------------------------------------
@@ -134,9 +141,6 @@ CObjectSpace::~CObjectSpace()
     Sound->set_geometry_som(nullptr);
     Sound->set_geometry_env(nullptr);
     Sound->set_handler(nullptr);
-#ifdef DEBUG
-    sh_debug.destroy();
-#endif
 }
 //----------------------------------------------------------------------
 int CObjectSpace::GetNearest(xr_vector<ISpatial*>& q_spatial, xr_vector<CObject*>& q_nearest, const Fvector& point, float range, CObject* ignore_object)
@@ -173,7 +177,9 @@ int CObjectSpace::GetNearest(xr_vector<ISpatial*>& q_spatial, xr_vector<CObject*
 //----------------------------------------------------------------------
 int CObjectSpace::GetNearest(xr_vector<CObject*>& q_nearest, const Fvector& point, float range, CObject* ignore_object)
 {
-    xr_vector<ISpatial*> r_spatial;
+    // 12-10-2026 (Switch sampler, 12-bandit fight): every NPC step on its path (move_along_path) asks this, and a fresh
+    // vector here was a malloc + free each time -- newlib's one lock. One per thread, reused (GetNearest does not nest).
+    thread_local xr_vector<ISpatial*> r_spatial;
     return (GetNearest(r_spatial, q_nearest, point, range, ignore_object));
 }
 
@@ -199,6 +205,15 @@ int psCDB_TileRadius = 300; // m: prefetch/pin bubble around the camera
 void CObjectSpace::UpdateStreaming(const Fvector& focus)
 {
     Static.update_streaming(focus, (size_t)psCDB_TileBudget, (float)psCDB_TileRadius, psCDB_Tiles > 1);
+}
+
+// 📏08-10-2026 Switch v233: started at the cform cache hit, the preload took the
+// SD from the render phase (its textures: 1066 -> 1631 ms) and gave back 841 ms
+// of st_client_synchronising -- 0.3 s net. Behind the CPU-bound spawning instead.
+void CObjectSpace::PreloadStatic(const Fvector* focus)
+{
+    if (CDB::TILE_GRID* G = Static.tiled())
+        G->preload_all(focus);
 }
 
 void CObjectSpace::Load()
@@ -293,45 +308,52 @@ void CObjectSpace::Load()
     g_SpatialSpacePhysic->initialize(H.aabb);
 
     Sound->set_geometry_occ(&Static);
+    {
+        // snd_occ_mode 1: what one surface of each material lets through.
+        // ⚠Not gamemtl's fSndOcclusionFactor as it stands: the engine never used it and its numbers are not
+        // acoustic (08-10-2026 Cordon: concrete 0.60 lets more through than wood 0.50, a tiled floor 0.80). So the
+        // kind of material decides, by its name; the gamemtl factors only say "open" (a chain-link fence 1.0, glass
+        // objects, phantoms), and so does what you can see through and what you can walk through.
+        auto by_name = [](const char* n) -> float {
+            if (strstr(n, "tree"))
+                return .5f; // a trunk takes part of a path
+            if (strstr(n, "bush") || strstr(n, "grass") || strstr(n, "leaf") || strstr(n, "foliage"))
+                return .85f;
+            if (strstr(n, "cloth") || strstr(n, "tent") || strstr(n, "carpet") || strstr(n, "mattress"))
+                return .6f;
+            if (strstr(n, "glass"))
+                return .35f;
+            if (strstr(n, "wood") || strstr(n, "door") || strstr(n, "plank") || strstr(n, "fanera"))
+                return .3f;
+            if (strstr(n, "metal") || strstr(n, "iron") || strstr(n, "tin") || strstr(n, "jelez"))
+                return .2f; // sheet metal: a car body, a shed
+            return .08f; // concrete, brick, earth, rock, asphalt, default
+        };
+        xr_vector<float> t(GMLib.CountMaterial(), 0.f);
+        string2048 list{};
+        for (u32 i = 0; i < t.size(); ++i)
+        {
+            SGameMtl* M = GMLib.GetMaterialByIdx(u16(i));
+            if (!M)
+                continue;
+            float v = by_name(M->m_Name.c_str());
+            if (M->fSndOcclusionFactor >= .85f)
+                v = _max(v, M->fSndOcclusionFactor);
+            if (M->fVisTransparencyFactor >= .5f)
+                v = _max(v, M->fVisTransparencyFactor);
+            if (M->Flags.test(SGameMtl::flPassable))
+                v = _max(v, .9f);
+            t[i] = _min(v, 1.f);
+            string128 one;
+            xr_sprintf(one, " %s=%.2f", M->m_Name.c_str(), t[i]);
+            if (xr_strlen(list) + xr_strlen(one) < sizeof(list) - 1)
+                xr_strcat(list, one);
+        }
+        Sound->set_occlusion_materials(t.data(), u32(t.size()));
+        Msg("[snd] occlusion materials (%u):%s", u32(t.size()), list);
+    }
     Sound->set_handler(_sound_event);
 
     FS.r_close(F);
 }
 
-//----------------------------------------------------------------------
-
-void RayPickAsync::RayPickSubmit(const Fvector start, const Fvector dir, float range, collide::rq_target tgt, const CObject* ignore_object)
-{
-    this->start = start;
-    this->dir = dir;
-    this->range = range;
-    this->tgt = tgt;
-    this->ignore_object = ignore_object;
-
-    future_ready = false;
-    Device.add_to_seq_parallel(fastdelegate::MakeDelegate(this, &RayPickAsync::do_work_async));
-}
-
-bool RayPickAsync::Ready(collide::rq_result& R)
-{
-    if (result.valid())
-        R = result;
-    return result.valid();
-}
-
-void RayPickAsync::Discard()
-{
-    Device.remove_from_seq_parallel(fastdelegate::MakeDelegate(this, &RayPickAsync::do_work_async));
-}
-
-void RayPickAsync::do_work_async()
-{
-    if (!g_pGameLevel || g_pGameLevel->is_removing_objects())
-        return;
-
-    ZoneScoped;
-
-    g_pGameLevel->ObjectSpace.RayPick(this->start, this->dir, this->range, this->tgt, result, this->ignore_object);
-
-    future_ready = true;
-}

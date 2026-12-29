@@ -23,6 +23,14 @@ public:
     void Update();
     float Shift() { return _object_shift.shift(); }
 
+    // ph_ik_mt: Update() does the animation part here and queues the legs (rays + solve);
+    // FlushBatch() runs every queued creature's legs at once, on the main thread and the
+    // core-1/core-2 workers, after all objects are updated (CLevel::OnFrame_impl).
+    static void FlushBatch();
+
+private:
+    void UpdateLimbs();
+
 private:
     void Calculate();
     void LimbCalculate(SCalculateData& cd);
@@ -40,12 +48,11 @@ private:
 private:
     CBlend* m_legs_blend;
     CGameObject* m_object;
+    // the frame of the last Update(): the bone callback applies the legs only
+    // while they are fresh -- a creature left out of the update (far, or out of
+    // view) gets its plain animation, not the ground under it some steps ago
+    u32 m_updated_frame{};
     xr_vector<CIKLimb> _bone_chains;
     object_shift _object_shift;
     extrapolation::points _pose_extrapolation;
-
-#ifdef DEBUG
-    LPCSTR anim_name;
-    LPCSTR anim_set_name;
-#endif
 };

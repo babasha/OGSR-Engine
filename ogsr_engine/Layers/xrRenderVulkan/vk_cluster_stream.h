@@ -115,12 +115,14 @@ VkBuffer TouchedBuffer();   // page bitset (atomicOr by drawn entries → LRU)
 // Host mirror of the 2-bit state (the cpu-cut diag replica reads it so its
 // counts keep matching the GPU cut under streaming). Null when inactive.
 const u32* HostBits();
+// Monotonic counter bumped on every page residency flip. Consumers that CACHE a
+// snapshot of the resident world (the RT scene bakes one into a BLAS) compare it
+// against the value they built with to notice that streaming moved underneath
+// them - the alternative is a structure built on a cold cache and kept forever.
+u32 ResidencyGen();
+// On the render thread, test changed drawable/leaf bounds since the last snapshot.
+bool ChangedInSphere(u32 generation, const Fvector& center, float radius);
 
-// Host mirror of the per-page slot-base PAIRS (count = u32 words). Null when
-// inactive. Valid in eager mode too (constant blob offsets there).
-const u32* HostSlotBase(u32& count);
-// Current page state for diagnostics (white-polygon hunt).
-void DebugPageInfo(u32 page, u32& resident, u32& slot, u32& vbSlot);
 // Dump the entry's member/child group state incl. every missing page (why is
 // this cohort broken / why does this entry draw as a streaming leaf).
 void DebugEntryChain(u32 e);

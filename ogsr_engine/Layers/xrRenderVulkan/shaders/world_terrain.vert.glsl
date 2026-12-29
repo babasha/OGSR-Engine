@@ -10,10 +10,20 @@
 // the COLOR pass (B1; depth/shadow passes follow once z-behaviour is confirmed).
 
 layout(location = 0) in vec3 inPos;
-layout(location = 1) in vec2 inUV_short;     // base UV (SHORT2 SSCALED)
+layout(location = 1) in vec2 inUV_short_raw;     // base UV (SHORT2 SSCALED)
+#ifndef XR_SHORT_ATTR_DECLARED
+#define XR_SHORT_ATTR_DECLARED
+layout(constant_id = 200) const float XR_SHORT_ATTR = 1.0; // 32767 where SSCALED is missing and SHORT2 comes as SNORM (vk_gfx_pipeline.cpp)
+#endif
+#define inUV_short (inUV_short_raw * XR_SHORT_ATTR)
 layout(location = 2) in vec4 inTangent;      // .a = du (sub-pixel U fraction)
 layout(location = 3) in vec4 inBinormal;     // .a = dv (sub-pixel V fraction)
-layout(location = 4) in vec2 inLmapUV_short; // lightmap UV (SHORT2 SSCALED)
+layout(location = 4) in vec2 inLmapUV_short_raw; // lightmap UV (SHORT2 SSCALED)
+#ifndef XR_SHORT_ATTR_DECLARED
+#define XR_SHORT_ATTR_DECLARED
+layout(constant_id = 200) const float XR_SHORT_ATTR = 1.0; // 32767 where SSCALED is missing and SHORT2 comes as SNORM (vk_gfx_pipeline.cpp)
+#endif
+#define inLmapUV_short (inLmapUV_short_raw * XR_SHORT_ATTR)
 layout(location = 5) in vec4 inNormal;       // D3DCOLOR @ 12 (BGRA in memory)
 
 layout(push_constant) uniform PushConstants {

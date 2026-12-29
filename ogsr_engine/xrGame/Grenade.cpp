@@ -1,18 +1,23 @@
-#include "stdafx.h"
-#include "grenade.h"
+#include "StdAfx.h"
+#include "Grenade.h"
 #include "PhysicsShell.h"
-#include "entity.h"
+#include "Entity.h"
 #include "ParticlesObject.h"
-#include "actor.h"
-#include "inventory.h"
-#include "level.h"
-#include "xrmessages.h"
+#include "Actor.h"
+#include "Inventory.h"
+#include "Level.h"
+#include "xrMessages.h"
 #include "xr_level_controller.h"
 #include "game_cl_base.h"
-#include "xrserver_objects_alife.h"
+#include "xrServer_Objects_ALife.h"
 #include "game_object_space.h"
 #include "script_callback_ex.h"
 #include "script_game_object.h"
+#include "ai/stalker/ai_stalker.h"
+#include "agent_manager.h"
+#include "agent_explosive_manager.h"
+#include "memory_manager.h"
+#include "danger_manager.h"
 
 CGrenade::CGrenade(void)
 {
@@ -60,7 +65,7 @@ void CGrenade::net_Destroy()
     if (m_destroy_callback)
     {
         m_destroy_callback(this);
-        m_destroy_callback = nullptr;
+        m_destroy_callback.clear();
     }
 
     inherited::net_Destroy();
@@ -100,9 +105,6 @@ void CGrenade::State(u32 state, u32 oldState)
 
             if (Local())
             {
-#ifdef DEBUG
-                Msg("Destroying local grenade[%d][%d]", ID(), Device.dwFrame);
-#endif
                 DestroyObject();
             }
         };
@@ -158,7 +160,7 @@ void CGrenade::Destroy()
     if (m_destroy_callback)
     {
         m_destroy_callback(this);
-        m_destroy_callback = nullptr;
+        m_destroy_callback.clear();
     }
 
     FindNormal(normal);
@@ -254,10 +256,45 @@ void CGrenade::OnAnimationEnd(u32 state)
     }
 }
 
+// ⭐A live grenade is HEARD landing, not only seen. Stalkers perceive a grenade
+// only through visual memory (CAI_Stalker::useful): a man at a campfire with
+// his back to it sat on it until it went off, while the next time, facing it,
+// he ran (13-10: the "it works on the PC, not on the Switch" was this). Every
+// 250 ms a thrown, armed grenade (destroy time set by Throw; the mod's scripted
+// _fake grenades have none and are dodged by its own scripts) makes a danger
+// "grenade nearby" for every stalker within ai_grenade_hear_dist -- the same
+// danger the visual path adds, so the same planners take cover. 0 = off.
+float g_ai_grenade_hear_dist = 7.f;
+
+void CGrenade::alert_nearby()
+{
+    CEntityAlive* thrower = smart_cast<CEntityAlive*>(Level().Objects.net_Find(CurrentParentID()));
+    if (!thrower)
+        return;
+    xr_vector<ISpatial*> found;
+    g_SpatialSpace->q_sphere(found, 0, STYPE_COLLIDEABLE, Position(), g_ai_grenade_hear_dist);
+    for (ISpatial* s : found)
+    {
+        CAI_Stalker* stalker = smart_cast<CAI_Stalker*>(s->dcast_CObject());
+        if (!stalker || !stalker->g_Alive() || stalker->ID() == thrower->ID())
+            continue;
+        stalker->agent_manager().explosive().register_explosive(this, this);
+        stalker->memory().danger().add(
+            CDangerObject(thrower, Position(), Device.dwTimeGlobal, CDangerObject::eDangerTypeGrenade, CDangerObject::eDangerPerceiveTypeSound, this));
+    }
+}
+
 void CGrenade::UpdateCL()
 {
     inherited::UpdateCL();
     CExplosive::UpdateCL();
+
+    if (g_ai_grenade_hear_dist > 0.f && Level().Server && !H_Parent() && m_dwDestroyTime != 0xffffffff && CurrentParentID() != 0xffff &&
+        Device.dwTimeGlobal >= m_next_heard)
+    {
+        m_next_heard = Device.dwTimeGlobal + 250;
+        alert_nearby();
+    }
 }
 
 bool CGrenade::Action(s32 cmd, u32 flags)

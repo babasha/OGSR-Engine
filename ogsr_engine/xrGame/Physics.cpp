@@ -3,13 +3,10 @@
 #include "Physics.h"
 #include "tri-colliderknoopc/dTriList.h"
 #include "PHContactBodyEffector.h"
-#include "../xr_3da/gamemtllib.h"
-#include "gameobject.h"
+#include "../xr_3da/GameMtlLib.h"
+#include "GameObject.h"
 #include "PhysicsShellHolder.h"
 #include "PHCollideValidator.h"
-#ifdef DEBUG
-#include "PHDebug.h"
-#endif
 ///////////////////////////////////////////////////////////////
 #pragma warning(disable : 4995)
 #include "ode/src/collision_kernel.h"
@@ -39,7 +36,11 @@ const dReal base_fixed_step = 0.02f;
 const dReal base_erp = 0.54545456f;
 const dReal base_cfm = 1.1363636e-006f;
 // base params
+#ifdef __SWITCH__
+dReal fixed_step = 0.02f; // 50 Hz physics instead of 100: phys was 10-16 ms of a 35-50 ms CPU frame on the console (v64)
+#else
 dReal fixed_step = 0.01f;
+#endif
 dReal world_cfm = CFM(SPRING_S(base_cfm, base_erp, base_fixed_step), DAMPING(base_cfm, base_erp));
 dReal world_erp = ERP(SPRING_S(base_cfm, base_erp, base_fixed_step), DAMPING(base_cfm, base_erp));
 dReal world_spring = 1.0f * SPRING(world_cfm, world_erp);
@@ -49,8 +50,25 @@ const dReal default_world_gravity = 2 * 9.81f;
 
 /////////////////////////////////////////////////////
 
+#ifdef __SWITCH__
+int phIterations = 15; // the command's own floor
+#else
 int phIterations = 18;
+#endif
 float phTimefactor = 1.f;
+
+// Crowd taming (measurement + hot-spot relief). Both default OFF => stock behaviour.
+//  ph_npc_crowd_gate: drop character<->character contacts for a capsule once its
+//    local character-neighbour count reaches this value. 0 = never gate (stock).
+//    1 = suppress in any crowd (clean A/B ceiling: "how much of phys is NPC-vs-NPC?").
+//  ph_max_substeps: hard cap on fixed sub-steps per frame, breaking the death spiral.
+//    0 = uncapped (stock).
+int ph_npc_crowd_gate = 0;
+#ifdef __SWITCH__
+int ph_max_substeps = 6; // a loaded save hands physics a multi-second first frame; uncapped catch-up = 12 frames x 380 ms and the player fell through the map (v64)
+#else
+int ph_max_substeps = 0;
+#endif
 float phBreakCommonFactor = 0.01f;
 float phRigidBreakWeaponFactor = 1.f;
 Fbox phBoundaries = {1000.f, 1000.f, -1000.f, -1000.f};
@@ -262,9 +280,6 @@ IC static int CollideIntoGroup(dGeomID o1, dGeomID o2, dJointGroupID jointGroup,
         if (do_collide && collided_contacts < MAX_CONTACTS)
         {
             ++collided_contacts;
-#ifdef DEBUG
-            DBG_DrawContact(c);
-#endif
             dJointID contact_joint = dJointCreateContact(0, jointGroup, &c);
             world->ConnectJoint(contact_joint);
             dJointAttach(contact_joint, dGeomGetBody(g1), dGeomGetBody(g2));
@@ -278,6 +293,10 @@ void NearCallback(CPHObject* obj1, CPHObject* obj2, dGeomID o1, dGeomID o2)
     CPHIsland* island1 = obj1->DActiveIsland();
     CPHIsland* island2 = obj2->DActiveIsland();
     obj2->near_callback(obj1);
+#ifdef __SWITCH__
+    if (!island1 || !island2)
+        return;
+#endif
     int MAX_CONTACTS = -1;
 
     if (!island1->CanMerge(island2, MAX_CONTACTS))

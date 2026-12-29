@@ -6,7 +6,7 @@
 //	Description : ALife smart terrain task
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "alife_smart_terrain_task.h"
 
 using namespace luabind;

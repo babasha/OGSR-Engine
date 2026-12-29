@@ -98,7 +98,6 @@ public:
     LPCSTR _update(string_path& dest, LPCSTR src) const;
 
     void _set(LPSTR add);
-    void _set_root(LPSTR root);
 };
 
 struct _finddata64i32_t;

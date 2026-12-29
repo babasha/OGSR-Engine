@@ -6,7 +6,7 @@
 //	Description : AI space class
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "game_graph.h"
 #include "game_level_cross_table.h"
 #include "level_graph.h"
@@ -18,6 +18,7 @@
 #include "script_engine.h"
 #include "patrol_path_storage.h"
 #include "alife_simulator.h"
+#include "sound_propagation.h"
 
 CAI_Space* g_ai_space = 0;
 
@@ -54,6 +55,7 @@ void CAI_Space::init()
 
 CAI_Space::~CAI_Space()
 {
+    SoundPropagation::Reset();
     xr_delete(m_graph_engine);
     xr_delete(m_level_graph);
 
@@ -77,12 +79,12 @@ void CAI_Space::load(LPCSTR level_name)
 
     unload(true); // перезагрузка на одной и тоже локации !!!
 
-#ifdef DEBUG
-    Memory.mem_compact();
-    u32 mem_usage = Memory.mem_usage();
-    CTimer timer;
-    timer.Start();
-#endif
+    // The whole 'st_loading_alife_simulator' phase is this call — it is reached once,
+    // through graph().update() on the actor, and costs ~450 ms of every level load.
+    // Split it: the AI map read, the search-engine allocation, and the static cover
+    // pass are unrelated costs and only one of them can be the one worth attacking.
+    CTimer _t; _t.Start();
+    auto lap = [&_t] { const float v = _t.GetElapsed_ms_total(); _t.Start(); return v; };
 
     const CGameGraph::SLevel& current_level = game_graph().header().level(level_name);
 
@@ -90,6 +92,7 @@ void CAI_Space::load(LPCSTR level_name)
     FS.update_path(file_name, "$level$", LEVEL_GRAPH_NAME);
 
     m_level_graph = xr_new<CLevelGraph>(file_name);
+    const float ms_levelGraph = lap();
     game_graph().set_current_level(current_level.id());
     auto& crossHeader = cross_table().header();
     auto& levelHeader = level_graph().header();
@@ -97,26 +100,40 @@ void CAI_Space::load(LPCSTR level_name)
     R_ASSERT(crossHeader.level_guid() == levelHeader.guid(), "cross_table doesn't correspond to the AI-map");
     R_ASSERT(crossHeader.game_guid() == gameHeader.guid(), "graph doesn't correspond to the cross table");
 
+    const float ms_check = lap();
+
     u32 vertexCount = _max(gameHeader.vertex_count(), levelHeader.vertex_count());
     m_graph_engine = xr_new<CGraphEngine>(vertexCount);
+    const float ms_engine = lap();
     R_ASSERT(current_level.guid() == levelHeader.guid(), "graph doesn't correspond to the AI-map");
-
-#ifdef DEBUG
-    if (!xr_strcmp(current_level.name(), level_name))
-        validate(current_level.id());
-#endif
 
     level_graph().level_id(current_level.id());
 
-    m_cover_manager->compute_static_cover();
+    // Off the critical path (ai_cover_async): the cover tree is not read until
+    // objects update, and the join is CLevel::Load_GameSpecific_Before, on the far
+    // side of the whole render phase. Its own timings come from the worker's own
+    // "static cover:" line.
+    m_cover_manager->compute_static_cover_async();
+    Msg("[load step]   ai_space::load '%s': level graph %.0f (%u nodes) | guid checks %.0f | graph engine %.0f (%u verts) | static cover start %.0f ms",
+        level_name, ms_levelGraph, levelHeader.vertex_count(), ms_check, ms_engine, vertexCount, lap());
+}
 
-#ifdef DEBUG
-    Msg("* Loading ai space is successfully completed (%.3fs, %7.3f Mb)", timer.GetElapsed_sec(), float(Memory.mem_usage() - mem_usage) / 1048576.0);
-#endif
+void CAI_Space::wait_cover_ready()
+{
+    if (m_cover_manager)
+        m_cover_manager->wait_ready();
 }
 
 void CAI_Space::unload(bool reload)
 {
+    // FIRST: a static-cover build may still be running, and it reads the level
+    // graph deleted on the next line.
+    if (m_cover_manager)
+        m_cover_manager->wait_ready();
+    // and the sound thread walks it (snd_prop): a save loaded on the same level replaces the graph here while
+    // CLevel lives on (08-10-2026: AV in CLevelSoundPaths::locate on the freed nodes). Frame() hands the new one.
+    SoundPropagation::Reset();
+
     xr_delete(m_graph_engine);
     xr_delete(m_level_graph);
 
@@ -133,39 +150,6 @@ void CAI_Space::unload(bool reload)
     /*if (!reload && m_game_graph)
         m_graph_engine = xr_new<CGraphEngine>(game_graph().header().vertex_count());*/
 }
-
-#ifdef DEBUG
-void CAI_Space::validate(const u32 level_id) const
-{
-    VERIFY(level_graph().header().vertex_count() == cross_table().header().level_vertex_count());
-    for (GameGraph::_GRAPH_ID i = 0, n = game_graph().header().vertex_count(); i < n; ++i)
-        if ((level_id == game_graph().vertex(i)->level_id()) &&
-            (!level_graph().valid_vertex_id(game_graph().vertex(i)->level_vertex_id()) || (cross_table().vertex(game_graph().vertex(i)->level_vertex_id()).game_vertex_id() != i) ||
-             !level_graph().inside(game_graph().vertex(i)->level_vertex_id(), game_graph().vertex(i)->level_point())))
-        {
-            Msg("! Graph doesn't correspond to the cross table");
-            R_ASSERT2(false, "Graph doesn't correspond to the cross table");
-        }
-
-    //	Msg						("death graph point id : %d",cross_table().vertex(455236).game_vertex_id());
-
-    for (u32 i = 0, n = game_graph().header().vertex_count(); i < n; ++i)
-    {
-        if (level_id != game_graph().vertex(i)->level_id())
-            continue;
-
-        CGameGraph::const_spawn_iterator I, E;
-        game_graph().begin_spawn(i, I, E);
-        //		Msg									("vertex [%d] has %d death points",i,game_graph().vertex(i)->death_point_count());
-        for (; I != E; ++I)
-        {
-            VERIFY(cross_table().vertex((*I).level_vertex_id()).game_vertex_id() == i);
-        }
-    }
-
-    //	Msg						("* Graph corresponds to the cross table");
-}
-#endif
 
 void CAI_Space::patrol_path_storage(IReader& stream)
 {

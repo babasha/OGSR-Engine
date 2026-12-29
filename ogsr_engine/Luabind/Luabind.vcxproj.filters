@@ -74,19 +74,10 @@
     <ClInclude Include="luabind\detail\constructor.hpp">
       <Filter>Include</Filter>
     </ClInclude>
-    <ClInclude Include="luabind\copy_policy.hpp">
-      <Filter>Include</Filter>
-    </ClInclude>
     <ClInclude Include="luabind\detail\debug.hpp">
       <Filter>Include</Filter>
     </ClInclude>
     <ClInclude Include="luabind\detail\decorate_type.hpp">
-      <Filter>Include</Filter>
-    </ClInclude>
-    <ClInclude Include="luabind\dependency_policy.hpp">
-      <Filter>Include</Filter>
-    </ClInclude>
-    <ClInclude Include="luabind\discard_result_policy.hpp">
       <Filter>Include</Filter>
     </ClInclude>
     <ClInclude Include="luabind\detail\enum_maker.hpp">
@@ -189,9 +180,6 @@
       <Filter>Include</Filter>
     </ClInclude>
     <ClInclude Include="luabind\detail\pcall.hpp">
-      <Filter>Include</Filter>
-    </ClInclude>
-    <ClInclude Include="luabind\detail\pointee_sizeof.hpp">
       <Filter>Include</Filter>
     </ClInclude>
     <ClInclude Include="luabind\detail\pointee_typeid.hpp">

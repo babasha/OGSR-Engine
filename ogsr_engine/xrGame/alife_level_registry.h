@@ -13,8 +13,6 @@
 #include "game_graph.h"
 #include "ai_debug.h"
 
-//#define FULL_LEVEL_UPDATE
-
 class CSE_ALifeDynamicObject;
 
 class CALifeLevelRegistry : public CSafeMapIterator<ALife::_OBJECT_ID, CSE_ALifeDynamicObject>
@@ -30,7 +28,10 @@ public:
     IC void add(CSE_ALifeDynamicObject* tpALifeDynamicObject);
     IC void remove(CSE_ALifeDynamicObject* tpALifeDynamicObject, bool no_assert = false);
     template <typename _update_predicate>
-    IC void update(const _update_predicate& predicate);
+    // Возвращает, СКОЛЬКО объектов обошли за этот апдейт: с тех пор как бюджет
+    // process_time заработал (см. alife_update_manager.cpp), это число перестало
+    // быть равным размеру реестра, и только оно отвечает, успевает ли симуляция.
+    IC u32 update(const _update_predicate& predicate);
     IC GameGraph::_LEVEL_ID level_id() const;
     IC CSE_ALifeDynamicObject* object(const ALife::_OBJECT_ID& id, bool no_assert = false) const;
 };

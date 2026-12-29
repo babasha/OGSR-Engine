@@ -1,4 +1,4 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "UIStatic.h"
 #include "UILines.h"
 #include "UIMap.h"

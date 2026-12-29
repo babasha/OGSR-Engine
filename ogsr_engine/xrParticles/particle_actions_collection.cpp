@@ -673,16 +673,6 @@ void PACopyVertexB::Execute(ParticleEffect* effect, float dt, float& tm_max)
             m.posB = m.pos;
         }
     }
-    /*
-        if(copy_vel)
-        {
-            for(i = 0; i < effect->p_count; i++)
-            {
-                Particle &m = effect->particles[i];
-                m.velB = m.vel;
-            }
-        }
-    */
 }
 void PACopyVertexB::Transform(const Fmatrix&) { ; }
 //-------------------------------------------------------------------------------------------------
@@ -1215,19 +1205,6 @@ void PARandomVelocity::Execute(ParticleEffect* effect, float dt, float& tm_max)
 void PARandomVelocity::Transform(const Fmatrix& m) { gen_vel.transform_dir(gen_velL, m); }
 //-------------------------------------------------------------------------------------------------
 
-#if 0
-// Produce coefficients of a velocity function v(t)=at^2 + bt + c
-// satisfying initial x(0)=x0,v(0)=v0 and desired x(t)=xf,v(t)=vf,
-// where x = x(0) + integrate(v(T),0,t)
-static inline void _pconstrain(float x0, float v0, float xf, float vf,
-							   float t, float *a, float *b, float *c)
-{
-	*c = v0;
-	*b = 2 * (-t*vf - 2*t*v0 + 3*xf - 3*x0) / (t * t);
-	*a = 3 * (t*vf + t*v0 - 2*xf + 2*x0) / (t * t * t);
-}
-#endif
-
 // Over time, restore particles to initial positions
 // Put all particles on the surface of a statue, explode the statue,
 // and then suck the particles back to the original position. Cool!
@@ -1253,7 +1230,6 @@ void PARestore::Execute(ParticleEffect* effect, float dt, float& tm_max)
 
         for (u32 i = 0; i < effect->p_count; i++)
         {
-#if 1
             Particle& m = effect->particles[i];
 
             // Solve for a desired-behavior velocity function in each axis
@@ -1279,29 +1255,6 @@ void PARestore::Execute(ParticleEffect* effect, float dt, float& tm_max)
 
             // Figure new velocity at next timestep
             m.vel.z += a + b;
-#else
-            Particle& m = effect->particles[i];
-
-            // XXX Optimize this.
-            // Solve for a desired-behavior velocity function in each axis
-            float a, b, c; // Coefficients of velocity function needed
-
-            _pconstrain(m.pos.x, m.vel.x, m.posB.x, 0., timeLeft, &a, &b, &c);
-
-            // Figure new velocity at next timestep
-            m.vel.x = a * dtSqr + b * dt + c;
-
-            _pconstrain(m.pos.y, m.vel.y, m.posB.y, 0., timeLeft, &a, &b, &c);
-
-            // Figure new velocity at next timestep
-            m.vel.y = a * dtSqr + b * dt + c;
-
-            _pconstrain(m.pos.z, m.vel.z, m.posB.z, 0., timeLeft, &a, &b, &c);
-
-            // Figure new velocity at next timestep
-            m.vel.z = a * dtSqr + b * dt + c;
-
-#endif
         }
     }
 
@@ -1614,6 +1567,7 @@ void PAVortex::Transform(const Fmatrix& m)
 static int noise_start = 1;
 extern void noise3Init();
 
+#ifdef _MSC_VER
 #include <xmmintrin.h>
 
 __forceinline __m128 _mm_load_fvector(const Fvector& v)
@@ -1640,6 +1594,7 @@ __forceinline void _mm_store_fvector(Fvector& v, const __m128 R1)
     R2 = _mm_movehl_ps(R1, R1); // R2 = 0 | v.z | 0 | v.z
     _mm_store_ss((float*)&v.z, R2);
 }
+#endif
 
 extern float ps_particle_update_coeff;
 
@@ -1664,6 +1619,7 @@ void PATurbulenceExecuteStream(ParticleEffect* effect, u32 p_from, u32 p_to, pVe
         D.y = fractalsum3(vY, frequency, octaves);
         D.z = fractalsum3(vZ, frequency, octaves);
 
+#ifdef _MSC_VER
         __m128 _D = _mm_load_fvector(D);
         __m128 _d = _mm_set1_ps(d);
         __m128 _magnitude = _mm_set1_ps(magnitude);
@@ -1695,6 +1651,31 @@ void PATurbulenceExecuteStream(ParticleEffect* effect, u32 p_from, u32 p_to, pVe
         _mvel = _mm_mul_ps(_mvel, _vmo);
 
         _mm_store_fvector(m.vel, _mvel);
+#else
+        // Портируемая скалярная версия. Расшифровка исходного SSE по
+        // построчным комментариям выше: это турбулентность, СОХРАНЯЮЩАЯ
+        // модуль скорости -- D нормализуется на новое направление, но длина
+        // итогового вектора остаётся равна длине m.vel ДО правки (vmo/vmn --
+        // коэффициент, возвращающий длину назад). _mm_sqrt_ss/_mm_div_ss --
+        // корректно округлённые IEEE-754 операции, `sqrtf`/`/` дают то же
+        // самое значение бит-в-бит, не приближение.
+        const float Dx = (D.x - d) * magnitude;
+        const float Dy = (D.y - d) * magnitude;
+        const float Dz = (D.z - d) * magnitude;
+
+        const float vmo = sqrtf(m.vel.x * m.vel.x + m.vel.y * m.vel.y + m.vel.z * m.vel.z);
+
+        const float mvx = m.vel.x + Dx;
+        const float mvy = m.vel.y + Dy;
+        const float mvz = m.vel.z + Dz;
+
+        const float vmn = sqrtf(mvx * mvx + mvy * mvy + mvz * mvz);
+        const float scale = vmo / vmn;
+
+        m.vel.x = mvx * scale;
+        m.vel.y = mvy * scale;
+        m.vel.z = mvz * scale;
+#endif
     }
 }
 

@@ -74,5 +74,5 @@ void main()
     p.origin_y  = sr.pos.y;
     p.origin_z  = sr.pos.z;
 
-    pool[slot] = p;
+    gp_store(slot, p);
 }

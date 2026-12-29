@@ -2,11 +2,11 @@
 
 
 #include "Environment.h"
-#include "render.h"
+#include "Render.h"
 #include "xr_efflensflare.h"
-#include "rain.h"
+#include "Rain.h"
 #include "thunderbolt.h"
-#include "igame_level.h"
+#include "IGame_Level.h"
 
 //-----------------------------------------------------------------------------
 // Environment render
@@ -30,40 +30,6 @@ void CEnvironment::RenderClouds(CBackend& cmd_list)
         return;
 
     m_pRender->RenderClouds(cmd_list, *this);
-}
-
-void CEnvironment::RenderFlares(CBackend& cmd_list)
-{
-    if (nullptr == g_pGameLevel)
-        return;
-    // 1
-    eff_LensFlare->Render(cmd_list, FALSE, TRUE, TRUE);
-}
-
-void CEnvironment::RenderLast(CBackend& cmd_list)
-{
-    if (nullptr == g_pGameLevel)
-        return;
-
-    ZoneScoped;
-
-    if (async_started)
-    {
-        if (awaiter.valid())
-        {
-            awaiter.wait();
-        }
-
-        async_started = false;
-    }
-    else
-    {
-        eff_Rain->Calculate();
-    }
-
-    // 2
-    eff_Rain->Render(cmd_list);
-    eff_Thunderbolt->Render(cmd_list);
 }
 
 void CEnvironment::OnDeviceCreate()
@@ -117,14 +83,4 @@ void CEnvironment::OnDeviceDestroy()
     }
 
     CurrentEnv->destroy();
-}
-
-void CEnvironment::StartCalculateAsync()
-{
-    if (nullptr == g_pGameLevel)
-        return;
-
-    awaiter = TTAPI->submit([this]() { eff_Rain->Calculate(); });
-
-    async_started = true;
 }

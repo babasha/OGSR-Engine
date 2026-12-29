@@ -1,5 +1,5 @@
-#include "stdafx.h"
-#include "GameTaskManager.h"
+#include "StdAfx.h"
+#include "GametaskManager.h"
 #include "alife_registry_wrappers.h"
 #include "ui/xrUIXmlParser.h"
 #include "GameTask.h"
@@ -7,12 +7,11 @@
 #include "map_manager.h"
 #include "map_location.h"
 #include "HUDManager.h"
-#include "actor.h"
+#include "Actor.h"
 #include "UIGameSP.h"
-#include "ui/UIPDAWnd.h"
+#include "ui/UIPdaWnd.h"
 #include "encyclopedia_article.h"
-#include "ui/UIEventsWnd.h"
-#include "..\xr_3da\DiscordRPC.hpp"
+#include "../xr_3da/DiscordRPC.hpp"
 #include "string_table.h"
 
 shared_str g_active_task_id;

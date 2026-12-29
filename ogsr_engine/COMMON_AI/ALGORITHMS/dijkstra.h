@@ -11,14 +11,14 @@
 #include "vertex_path.h"
 #include "data_storage_constructor.h"
 
-template <typename _dist_type, typename _priority_queue, typename _vertex_manager, typename _vertex_allocator, bool euclidian_heuristics = true,
-          typename _data_storage_base = CVertexPath<euclidian_heuristics>, template <typename _T> class _vertex = CEmptyClassTemplate,
-          template <typename _1, typename _2> class _builder_allocator_constructor = CBuilderAllocatorConstructor,
-          template <typename _1, typename _2, typename _3, template <typename _1, typename _2> class _4> class _manager_builder_allocator_constructor =
+template <typename _dist_type_, typename _priority_queue, typename _vertex_manager, typename _vertex_allocator, bool euclidian_heuristics = true,
+          typename _data_storage_base = CVertexPath<euclidian_heuristics>, template <typename> class _vertex = CEmptyClassTemplate,
+          template <typename, typename> class _builder_allocator_constructor = CBuilderAllocatorConstructor,
+          template <typename, typename, typename, template <typename, typename> class> class _manager_builder_allocator_constructor =
               CManagerBuilderAllocatorConstructor,
-          template <typename _algorithm, typename _manager, typename _builder, typename _allocator, template <typename _T> class _vertex,
-                    template <typename _1, typename _2> class _builder_allocator_constructor = CBuilderAllocatorConstructor,
-                    template <typename _1, typename _2, typename _3, template <typename _1, typename _2> class _4> class _manager_builder_allocator_constructor =
+          template <typename, typename, typename, typename, template <typename> class,
+                    template <typename, typename> class = CBuilderAllocatorConstructor,
+                    template <typename, typename, typename, template <typename, typename> class> class =
                         CManagerBuilderAllocatorConstructor>
           class _data_storage_constructor = CDataStorageConstructor,
           typename _iteration_type = u32>
@@ -28,7 +28,7 @@ public:
     template <typename T1>
     struct _Vertex : public _vertex<T1>
     {
-        typedef _dist_type _dist_type;
+        typedef _dist_type_ _dist_type;
 
         _dist_type _f;
         T1* _back;

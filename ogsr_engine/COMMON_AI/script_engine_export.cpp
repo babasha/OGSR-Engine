@@ -6,7 +6,7 @@
 //	Description : XRay Script Engine export
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 
 #define SCRIPT_REGISTRATOR
 #include "script_export_space.h"
@@ -25,9 +25,6 @@ private:
     template <typename T>
     static void registerOne(lua_State* L, imdexlib::identity<T>)
     {
-#ifdef DEBUG
-        Msg("Exporting [%s]", typeid(T).name());
-#endif
         T::script_register(L);
     }
 };

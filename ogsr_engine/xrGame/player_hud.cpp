@@ -1,12 +1,14 @@
 #include "StdAfx.h"
 #include "player_hud.h"
+#include <atomic>
+#include <chrono>
 #include "physic_item.h"
-#include "actor.h"
+#include "Actor.h"
 #include "ActorEffector.h"
 #include "HudItem.h"
 #include "ui_base.h"
-#include "level.h"
-#include "weapon.h"
+#include "Level.h"
+#include "Weapon.h"
 
 player_hud* g_player_hud{};
 
@@ -16,13 +18,6 @@ float CalculateMotionStartSeconds(float fStartFromTime, float fMotionLength)
 {
     R_ASSERT(fStartFromTime >= -1.0f);
 
-    //if (fStartFromTime >= 0.0f)
-    //{ 
-    //    // Выставляем время в точных значениях
-    //    clamp(fStartFromTime, 0.0f, fMotionLength);
-    //    return abs(fStartFromTime);
-    //}
-    //else
     {   // Выставляем время в процентных значениях (от всей длины анимации)
         return (abs(fStartFromTime) * fMotionLength);
     }
@@ -36,11 +31,15 @@ player_hud_motion* player_hud_motion_container::find_motion(const shared_str& na
 
 void player_hud_motion_container::load(bool has_separated_hands, IKinematicsAnimated* model, IKinematicsAnimated* animatedHudItem, const shared_str& sect)
 {
-    auto stub_or_null = [](IKinematicsAnimated* m) {
-        return !m || !m->dcast_PKinematics() || m->dcast_PKinematics()->LL_BoneCount() == 0;
-    };
-    if (stub_or_null(model) && stub_or_null(animatedHudItem)) {
-        Msg("![player_hud_motion_container::load] '%s' kinematics is stub (no bones) — animations skipped", sect.c_str());
+    // ⚠The test is MOTIONS, not bones. It used to be "no bones", which held
+    // only while a renderer-less process had no skeletons at all; once such a
+    // host started reading real bones out of the .ogf, this guard stopped
+    // firing and the FATAL below ("motion not found") took the server down on
+    // the first weapon anyone picked up. What is actually missing is animation
+    // data, so that is what is asked about.
+    auto no_motions = [](IKinematicsAnimated* m) { return !m || m->LL_MotionsSlotCount() == 0; };
+    if (no_motions(model) && no_motions(animatedHudItem)) {
+        Msg("![player_hud_motion_container::load] '%s' visual has no animations — motions skipped", sect.c_str());
         return;
     }
 
@@ -197,6 +196,24 @@ Fvector& attachable_hud_item::hands_offset_rot() { return m_measures.m_hands_off
 
 void attachable_hud_item::set_bone_visible(const shared_str& bone_name, BOOL bVisibility, BOOL bSilent)
 {
+    // ⚠A process with no renderer has no skeletons: every visual loads through
+    // the null kinematics stub with zero bones, so this lookup CANNOT succeed
+    // and the content is not at fault. The headless server gets here because
+    // the actor it owns picks up a weapon -- it has no HUD to show it on, but
+    // the item still runs its normal update, and the FATAL below took the whole
+    // server down. Said once, then inert. A real client's HUD model always has
+    // bones, so this cannot mask a genuine missing-bone error there.
+    if (!m_model || 0 == m_model->LL_BoneCount())
+    {
+        static bool s_warned = false;
+        if (!s_warned)
+        {
+            s_warned = true;
+            Msg("! [player_hud] '%s' has no bones (renderer stub) -- HUD addon visibility is inert in this process", m_visual_name.c_str());
+        }
+        return;
+    }
+
     u16 bone_id;
     BOOL bVisibleNow;
     bone_id = m_model->LL_BoneID(bone_name);
@@ -632,8 +649,6 @@ u32 attachable_hud_item::anim_play(const shared_str& anm_name_b, BOOL bMixIn, co
 
             motion_descr& additional = anm->m_additional_animations[rnd_idx2];
 
-            if (bDebug)
-                Msg("playing item animation [%s]", additional.name.c_str());
 
             M2 = ka->ID_Cycle_Safe(additional.name);
         }
@@ -641,8 +656,6 @@ u32 attachable_hud_item::anim_play(const shared_str& anm_name_b, BOOL bMixIn, co
         {
             shared_str item_anm_name = M.name;
 
-            if (bDebug)
-                Msg("playing item animation [%s]", item_anm_name.c_str());
 
             M2 = ka->ID_Cycle_Safe(item_anm_name);
         }
@@ -736,6 +749,18 @@ player_hud::player_hud()
 
 player_hud::~player_hud()
 {
+    // the prefetcher first: it builds into m_pool and reads the hands
+    if (m_bg.joinable())
+    {
+        {
+            std::lock_guard<std::mutex> g(m_bg_mx);
+            m_bg_stop = true;
+            m_bg_queue.clear();
+        }
+        m_bg_cv.notify_one();
+        m_bg.join();
+    }
+
     if (m_model)
     {
         IRenderVisual* v = m_model->dcast_RenderVisual();
@@ -768,6 +793,9 @@ void player_hud::load(const shared_str& player_hud_sect, bool force)
         return;
 
     if (script_override_arms) return;
+
+    // the NPC weapon prefetcher reads m_model's motions while it loads
+    std::lock_guard<std::mutex> hands_lock(m_hands_mx);
 
     const bool b_reload = m_model != nullptr || m_model_2 != nullptr;
     if (m_model)
@@ -829,14 +857,26 @@ void player_hud::load(const shared_str& player_hud_sect, bool force)
     m_model->dcast_PKinematics()->LL_SetBoneVisible(l_arm, FALSE, TRUE);
     m_model_2->dcast_PKinematics()->LL_SetBoneVisible(r_arm, FALSE, TRUE);
 
+    // ⚠⚠⚠The slot index is the NUMBER in the key (ancor_0 = right hand / lead_gun, ancor_1 = l_hand), not the position in
+    // the section: Sect::Data is an unordered_map, and its iteration order is the library's business. MSVC happened to
+    // yield ancor_0 first; libstdc++ (Switch, Linux) yields ancor_1 first, so slot 0 -- every item in the right hand --
+    // was attached to l_hand, a bone this model HIDES (LL_SetBoneVisible(l_arm, FALSE) above) and never animates: the
+    // bolt and every weapon sat at the hands' root, beside the camera, and were never seen (Switch v81, 01-10).
     m_ancors.clear();
     for (const auto& [key, _bone] : pSettings->r_section(player_hud_sect).Data)
     {
         if (strstr(key.c_str(), "ancor_") == key.c_str())
         {
-            m_ancors.push_back(m_model->dcast_PKinematics()->LL_BoneID(_bone));
+            const int idx = atoi(key.c_str() + 6);
+            if (idx < 0 || idx > 15)
+                continue;
+            if (m_ancors.size() <= (size_t)idx)
+                m_ancors.resize(idx + 1, BI_NONE);
+            m_ancors[idx] = m_model->dcast_PKinematics()->LL_BoneID(_bone);
         }
     }
+    for (size_t i = 0; i < m_ancors.size(); ++i)
+        Msg("* [player_hud] ancor_%u = bone %u", (u32)i, (u32)m_ancors[i]);
 
     //	Msg("hands visual changed to[%s] [%s] [%s]", model_name.c_str(), b_reload?"R":"", m_attached_items[0]?"Y":"");
 
@@ -1284,21 +1324,104 @@ u32 player_hud::anim_play(u16 part, const motion_params& P, const motion_descr& 
     return motion_length(P, M, md, hasHands ? m_model : itemModel, speed);
 }
 
-attachable_hud_item* player_hud::create_hud_item(const shared_str& sect)
+attachable_hud_item* player_hud::find_hud_item(const shared_str& sect)
 {
-    auto it = m_pool.begin();
-    auto it_e = m_pool.end();
-    for (; it != it_e; ++it)
-    {
-        attachable_hud_item* itm = *it;
+    std::lock_guard<std::mutex> g(m_pool_mx);
+    for (attachable_hud_item* itm : m_pool)
         if (itm->m_sect_name == sect)
             return itm;
-    }
+    return nullptr;
+}
+
+// Loads outside the pool lock (it takes ~100 ms) and keeps whichever copy got
+// into the pool first: the main thread and the prefetcher may race for one.
+attachable_hud_item* player_hud::load_hud_item(const shared_str& sect)
+{
     attachable_hud_item* res = xr_new<attachable_hud_item>(this);
     res->load(sect);
-    m_pool.push_back(res);
-
+    attachable_hud_item* dup = nullptr;
+    {
+        std::lock_guard<std::mutex> g(m_pool_mx);
+        for (attachable_hud_item* itm : m_pool)
+            if (itm->m_sect_name == sect)
+            {
+                dup = res;
+                res = itm;
+                break;
+            }
+        if (!dup)
+            m_pool.push_back(res);
+    }
+    if (dup)
+        xr_delete(dup);
     return res;
+}
+
+attachable_hud_item* player_hud::create_hud_item(const shared_str& sect)
+{
+    if (attachable_hud_item* itm = find_hud_item(sect))
+        return itm;
+    return load_hud_item(sect);
+}
+
+void player_hud::prefetch_hud_item(const shared_str& sect)
+{
+    if (!sect.size() || find_hud_item(sect))
+        return;
+    {
+        std::lock_guard<std::mutex> g(m_bg_mx);
+        if (m_bg_stop || std::find(m_bg_asked.begin(), m_bg_asked.end(), sect) != m_bg_asked.end())
+            return;
+        m_bg_asked.push_back(sect);
+        m_bg_queue.push_back(sect);
+        if (!m_bg.joinable())
+            m_bg = std::thread([this] { prefetch_loop(); });
+    }
+    m_bg_cv.notify_one();
+}
+
+#ifdef __SWITCH__
+extern "C" u32 svcSetThreadCoreMask(u32 thread, s32 preferred_core, u32 affinity_mask); // libnx
+#endif
+
+void player_hud::prefetch_loop()
+{
+#ifdef __SWITCH__
+    // core 2: a new pthread otherwise lands on core 0, the main thread's (v214 [nx thr]: pref 0 mask 0x1)
+    svcSetThreadCoreMask(0xFFFF8000u /*CUR_THREAD_HANDLE*/, 2, 1u << 2);
+#endif
+    for (;;)
+    {
+        shared_str sect;
+        {
+            std::unique_lock<std::mutex> l(m_bg_mx);
+            m_bg_cv.wait(l, [&] { return m_bg_stop || !m_bg_queue.empty(); });
+            if (m_bg_stop)
+                return;
+            sect = m_bg_queue.front();
+            m_bg_queue.pop_front();
+        }
+        if (find_hud_item(sect))
+            continue;
+        // 08-10-2026 Switch, on the move (walk_v266): a load holds the model pool lock 50-70 ms, and an NPC coming online
+        // creates its inventory's models under the same lock on the second thread ([2nd prof] 'level spawns' model.pool
+        // 40 ms, three times on the route -- each right when this loaded the HUD model of the weapon that NPC took). The
+        // prefetch is not urgent (until it is done the show animation just takes its default length): wait for a calm.
+        {
+            extern std::atomic<u32> g_spawn_last_ms;   // Level_network_spawn.cpp: when ProcessGameSpawns last spawned
+            std::unique_lock<std::mutex> l(m_bg_mx);
+            while (!m_bg_stop && Device.dwTimeContinual - g_spawn_last_ms.load(std::memory_order_relaxed) < 300)
+                m_bg_cv.wait_for(l, std::chrono::milliseconds(50));
+            if (m_bg_stop)
+                return;
+        }
+        const u64 t0 = CPU::QPC();
+        {
+            std::lock_guard<std::mutex> hands_lock(m_hands_mx);
+            load_hud_item(sect);
+        }
+        Msg("~ [hud prefetch] '%s' loaded in the background in %.0f ms", sect.c_str(), 1000.0 * double(CPU::QPC() - t0) / double(CPU::QPCFreq()));
+    }
 }
 
 bool player_hud::allow_activation(CHudItem* item)
@@ -1403,7 +1526,7 @@ void player_hud::calc_transform(u16 attach_slot_idx, const Fmatrix& offset, Fmat
     bool hasHands = m_attached_items[attach_slot_idx] && m_attached_items[attach_slot_idx]->m_has_separated_hands;
 
     // [VK stub] m_ancors stays empty when player_hud::load bails on a stub kinematics — fall through to the no-hands path.
-    const bool ancors_ready = attach_slot_idx < m_ancors.size();
+    const bool ancors_ready = attach_slot_idx < m_ancors.size() && m_ancors[attach_slot_idx] != BI_NONE;
     if ((hasHands || script_anim_item_model) && ancors_ready)
     {
         IKinematics* kin = (attach_slot_idx == 0) ? m_model->dcast_PKinematics() : m_model_2->dcast_PKinematics();
@@ -1691,8 +1814,6 @@ u32 player_hud::script_anim_play(u8 hand, LPCSTR hud_section, LPCSTR anm_name, b
 
             motion_descr& additional = phm->m_additional_animations[rnd_idx2];
 
-            if (bDebug)
-                Msg("playing item animation [%s]", additional.name.c_str());
 
             M2 = script_anim_item_model->ID_Cycle_Safe(additional.name);
         }
@@ -1700,8 +1821,6 @@ u32 player_hud::script_anim_play(u8 hand, LPCSTR hud_section, LPCSTR anm_name, b
         {
             shared_str item_anm_name = M.name;
 
-            if (bDebug)
-                Msg("playing item animation [%s]", item_anm_name.c_str());
 
             M2 = script_anim_item_model->ID_Cycle_Safe(item_anm_name);
         }

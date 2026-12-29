@@ -6,7 +6,7 @@
 //	Description : XRay Script game object script export
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "script_game_object.h"
 #include "alife_space.h"
 #include "script_entity_space.h"
@@ -274,9 +274,6 @@ class_<CScriptGameObject> script_register_game_object1(class_<CScriptGameObject>
 
         .def("get_xform", &CScriptGameObject::GetXForm)
 
-#ifdef DEBUG
-        .def("debug_planner", &CScriptGameObject::debug_planner)
-#endif // DEBUG
         .def("invulnerable", (bool(CScriptGameObject::*)() const) & CScriptGameObject::invulnerable)
         .def("invulnerable", (void(CScriptGameObject::*)(bool)) & CScriptGameObject::invulnerable);
 }

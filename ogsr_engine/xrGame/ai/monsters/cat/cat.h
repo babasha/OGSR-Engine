@@ -1,5 +1,5 @@
 #pragma once
-#include "../BaseMonster/base_monster.h"
+#include "../basemonster/base_monster.h"
 #include "script_export_space.h"
 
 class CCat : public CBaseMonster
@@ -16,8 +16,6 @@ public:
     virtual void UpdateCL();
 
     virtual void CheckSpecParams(u32 spec_params);
-
-    void try_to_jump();
 
     virtual void HitEntityInJump(const CEntity* pEntity);
 

@@ -23,10 +23,4 @@ public:
 private:
     float shift(float time_global) const;
     float delta_shift(float delta_time) const;
-#ifdef DEBUG
-public:
-    void dbg_draw(const Fmatrix& current_pos, const extrapolation::points& predict, const Fvector& start) const;
-
-private:
-#endif
 };

@@ -1,4 +1,4 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "ui_base.h"
 #include "GamePersistent.h"
 #include "UICursor.h"
@@ -220,7 +220,6 @@ ui_core::ui_core()
 {
     m_pUICursor = xr_new<CUICursor>();
     m_pFontManager = xr_new<CFontManager>();
-    m_bPostprocess = false;
 
     OnDeviceReset();
 
@@ -236,22 +235,6 @@ ui_core::~ui_core()
     xr_delete(m_pUICursor);
 }
 
-void ui_core::pp_start()
-{
-    m_bPostprocess = true;
-
-    auto& cmd_list_imm = ::Render->get_imm_command_list();
-
-    m_pp_scale_.set(float(::Render->getTarget()->get_width(cmd_list_imm)) / float(UI_BASE_WIDTH), float(::Render->getTarget()->get_height(cmd_list_imm)) / float(UI_BASE_HEIGHT));
-    m_2DFrustumPP.CreateFromRect(Frect().set(0.0f, 0.0f, float(::Render->getTarget()->get_width(cmd_list_imm)), float(::Render->getTarget()->get_height(cmd_list_imm))));
-
-    m_current_scale = &m_pp_scale_;
-    //.	g_current_font_scale	= m_pp_scale_;
-
-    g_current_font_scale.set(float(::Render->getTarget()->get_width(cmd_list_imm)) / float(Device.dwWidth),
-                             float(::Render->getTarget()->get_height(cmd_list_imm)) / float(Device.dwHeight));
-}
-
 float ui_core::get_current_kx()
 {
     float h = float(Device.dwHeight);
@@ -259,14 +242,6 @@ float ui_core::get_current_kx()
 
     float res = (h / w) / (UI_BASE_HEIGHT / UI_BASE_WIDTH);
     return res;
-}
-
-void ui_core::pp_stop()
-{
-    m_bPostprocess = false;
-    m_current_scale = &m_scale_;
-    //.	g_current_font_scale	= m_scale_;
-    g_current_font_scale.set(1.0f, 1.0f);
 }
 
 void ui_core::RenderFont() { Font()->Render(); }
@@ -288,9 +263,6 @@ shared_str ui_core::get_xml_name(LPCSTR fn)
         string_path str_;
         if (FS.exist(str_, fsgame::game_configs, "ui\\", str))
         {
-#ifdef DEBUG
-            Msg("[%s-9] get_xml_name for[%s] returns [%s]", aspect_name, fn, str);
-#endif
             return true;
         }
         return false;

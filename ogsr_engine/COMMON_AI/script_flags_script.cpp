@@ -6,7 +6,7 @@
 //	Description : Script flags script export
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "script_flags.h"
 
 using namespace luabind;
@@ -54,6 +54,7 @@ void one(T* self)
 }
 
 
+template <>
 void CScriptFlags::script_register(lua_State* L)
 {
     module(L)[class_<Flags8>("flags8")

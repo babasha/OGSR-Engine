@@ -40,6 +40,11 @@ namespace luabind
 		// on the top of the stack (the input self reference will
 		// be popped)
 		LUABIND_API void do_call_member_selection(lua_State* L, char const* name);
+
+		// Same lookup, stopped one step early: does the Lua class actually define
+		// this member, or would luabind fall back to the registered C++ default?
+		// See the note at the definition (src/wrapper_base.cpp).
+		LUABIND_API bool do_member_is_overridden(lua_State* L, char const* name);
 	}
 
 	struct wrapped_self_t: weak_ref
@@ -69,6 +74,26 @@ namespace luabind
 			m_self.get(L);
 
 			return proxy_type(L, std::make_tuple(&args...));
+		}
+
+		// ⭐Дешёвый вопрос перед дорогим вызовом: переопределил ли Lua-класс этот
+		// метод. Обёртки DEFINE_LUA_WRAPPER_* безусловно шли через call_member, и
+		// когда ответ "нет" -- а по замеру 18-09 это 672 тысячи вызовов за 5 с --
+		// круг по VM заканчивался вызовом C++-базы, которая у вызывающего уже была.
+		// ⚠Возвращает true при любом сомнении (нет self, нет состояния): ошибка в
+		// сторону СТАРОГО пути безопасна, в обратную -- меняет поведение мода.
+		bool has_lua_override(char const* name) const
+		{
+			lua_State* L = m_self.state();
+			if (!L)
+				return true;
+			m_self.get(L);
+			if (lua_isnil(L, -1))
+			{
+				lua_pop(L, 1);
+				return true;
+			}
+			return detail::do_member_is_overridden(L, name);
 		}
 
 	private:

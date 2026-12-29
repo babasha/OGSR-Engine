@@ -152,10 +152,6 @@ void CUI3tButton::SetTextColor(u32 color) { m_dwTextColor[E] = color; }
 
 void CUI3tButton::SetTextColorD(u32 color) { SetTextColor(color, CUIStatic::D); }
 
-void CUI3tButton::SetTextColorH(u32 color) { SetTextColor(color, CUIStatic::H); }
-
-void CUI3tButton::SetTextColorT(u32 color) { SetTextColor(color, CUIStatic::T); }
-
 void CUI3tButton::SetTextureOffset(float x, float y) { this->m_background.SetTextureOffset(x, y); }
 
 void CUI3tButton::DrawTexture()

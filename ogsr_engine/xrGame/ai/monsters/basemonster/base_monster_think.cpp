@@ -1,4 +1,4 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "base_monster.h"
 #include "../ai_monster_squad.h"
 #include "../ai_monster_squad_manager.h"
@@ -7,7 +7,7 @@
 #include "../../../PhysicsShell.h"
 #include "../../../detail_path_manager.h"
 #include "../monster_velocity_space.h"
-#include "../../../level.h"
+#include "../../../Level.h"
 #include "../control_animation_base.h"
 
 void CBaseMonster::Think()
@@ -50,10 +50,6 @@ void CBaseMonster::update_fsm()
 
     // информировать squad о своих целях
     squad_notify();
-
-#ifdef DEBUG
-    debug_fsm();
-#endif
 }
 
 void CBaseMonster::post_fsm_update()

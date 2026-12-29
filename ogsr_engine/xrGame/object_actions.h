@@ -164,6 +164,8 @@ protected:
 
 private:
     bool m_callback_removed;
+    // When to stop waiting for the torso animation. See object_actions.cpp.
+    u32 m_animation_deadline{};
 
 private:
     void on_animation_end();
@@ -187,6 +189,8 @@ protected:
 
 private:
     bool m_callback_removed;
+    // When to stop waiting for the torso animation. See object_actions.cpp.
+    u32 m_animation_deadline{};
 
 private:
     void on_animation_end();
@@ -210,6 +214,8 @@ protected:
 
 private:
     bool m_callback_removed;
+    // When to stop waiting for the torso animation. See object_actions.cpp.
+    u32 m_animation_deadline{};
 
 private:
     void on_animation_end();
@@ -233,6 +239,8 @@ protected:
 
 private:
     bool m_callback_removed;
+    // When to stop waiting for the torso animation. See object_actions.cpp.
+    u32 m_animation_deadline{};
 
 private:
     void on_animation_end();

@@ -9,7 +9,7 @@
 #pragma once
 
 #include "game_graph_space.h"
-#include "xrserver_space.h"
+#include "xrServer_Space.h"
 #include "alife_space.h"
 #include "script_export_space.h"
 
@@ -66,7 +66,7 @@ public:
 public:
     IC object_type& object() const;
     IC movement_manager_type& movement() const;
-    IC CSE_ALifeSmartZone& smart_terrain();
+    CSE_ALifeSmartZone& smart_terrain(); // not IC: body is in the .cpp, callers are elsewhere
     IC void can_choose_alife_tasks(bool value);
 
     DECLARE_SCRIPT_REGISTER_FUNCTION

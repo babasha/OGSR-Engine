@@ -86,18 +86,13 @@ layout(set = 0, binding = 8) uniform sampler2D uWaterFetchMap;
 
 // Value noise — local so the tessellation stages, which do not include
 // wet_common.glsl, can use it too.
-float wHash(vec2 p)
-{
-    vec3 q = fract(vec3(p.xyx) * 0.1031);
-    q += dot(q, q.yzx + 33.33);
-    return fract((q.x + q.y) * q.z);
-}
+#include "hash12.glsl"   // hash12
 float wNoise(vec2 p)
 {
     vec2 i = floor(p), f = fract(p);
     f = f * f * (3.0 - 2.0 * f);
-    return mix(mix(wHash(i), wHash(i + vec2(1, 0)), f.x),
-               mix(wHash(i + vec2(0, 1)), wHash(i + vec2(1, 1)), f.x), f.y);
+    return mix(mix(hash12(i), hash12(i + vec2(1, 0)), f.x),
+               mix(hash12(i + vec2(0, 1)), hash12(i + vec2(1, 1)), f.x), f.y);
 }
 
 // ---------------------------------------------------------------------------
@@ -243,8 +238,12 @@ float waterShelter(sampler2D rainMap, vec3 wp)
 float waterGust(vec2 p, float t, vec2 wind)
 {
     vec2 d = wind * t * 0.6;                       // patches travel with the wind
+#ifdef WATER_GUST_ONE
+    float g = wNoise(p * 0.03 - d * 0.03);              // one ~33 m cell (the lean twin)
+#else
     float g = wNoise(p * 0.018 - d * 0.018) * 0.62      // ~55 m cells
             + wNoise(p * 0.055 - d * 0.055) * 0.38;     // ~18 m cells
+#endif
     return 0.30 + 1.15 * g * g;                    // squared: slicks stay properly calm
 }
 
@@ -269,7 +268,12 @@ vec3 waterSwell(vec2 p, float t, float amp, float freq, vec2 wind, float lod, fl
     // NINE octaves at x1.55, not six at x1.3: the old chain spanned barely 3.7x
     // in wavelength (18 m down to 5 m), and a spectrum that narrow reads as one
     // repeated wave no matter how it is warped. This one runs ~30 m to ~0.7 m.
-    for (int i = 0; i < 9; ++i) {
+    // WATER_SWELL_OCT trims the short end for the lean (Switch) twin; the long
+    // octaves carry nearly all the weight, so the surface keeps its shape.
+#ifndef WATER_SWELL_OCT
+#define WATER_SWELL_OCT 9
+#endif
+    for (int i = 0; i < WATER_SWELL_OCT; ++i) {
         float c = cos(ang), s = sin(ang);
         vec2  dir = vec2(d0.x * c - d0.y * s, d0.x * s + d0.y * c);
         // Deep-water dispersion: phase speed = sqrt(g/k), so the long swell
@@ -329,7 +333,7 @@ vec2 waterSwash(vec2 p, float t, float reach, float period, vec2 wind, float ene
     float s   = ph - cyc;                    // 0..1 through one swash cycle
     // SETS. Surge n reaches a different distance from surge n+1, and the big ones
     // are what leave a wet strip high up that then has time to dry.
-    float amp = 0.40 + 1.05 * wHash(vec2(cyc, 17.3));
+    float amp = 0.40 + 1.05 * hash12(vec2(cyc, 17.3));
 
     // Fast up, slow back, then a pause before the next one.
     float up   = smoothstep(0.0, 0.11, s);
@@ -465,21 +469,6 @@ vec2 waterFFTChop(vec2 xz, float fetch, float calm)
 #endif
 }
 
-// WHITEWATER from the Jacobian: where the horizontal displacement has folded the
-// surface over itself, which is what a breaking wave IS. Only the fragment stage
-// wants this, and only when the gain is up, so it is its own tap.
-float waterFFTFoam(vec2 xz, float fetch, float calm)
-{
-#ifdef WATER_NO_FFT
-    return 0.0;
-#else
-    if (W.p13.y <= 0.0) return 0.0;
-    vec2 sl; float mx;
-    vec4 f = waterFFTAll(xz, fetch, calm, sl, mx);
-    return clamp(f.w * W.p13.y, 0.0, 1.0);
-#endif
-}
-
 // `dist` is the distance to the camera and drives both LOD fades; `fetch` is the
 // span of THIS body of water (0 = open water) and gates which octaves can exist
 // in it at all. Passed as an argument rather than read from the push block so
@@ -493,7 +482,7 @@ float waterFFTFoam(vec2 xz, float fetch, float calm)
 //        knob people set to 4 — swung the waterline by a metre, and every trough
 //        of your own footstep rings punched the water layer out of existence.
 //        "The wave goes completely transparent, as if I'd swept the water away."
-vec4 waterField(vec2 xz, float dist, float fetch, float calm)
+vec4 waterField(vec2 xz, float dist, float fetch, float calm, out vec4 spectrum)
 {
     float lod  = clamp(1.0 - dist / max(W.p3.x, 1.0), 0.0, 1.0) * 0.85 + 0.15;
     // Gusts scale the swell, NOT the capillary ripple: a slick is smooth at the
@@ -507,9 +496,14 @@ vec4 waterField(vec2 xz, float dist, float fetch, float calm)
     vec2  fsl;
     float fmix;
     vec4  f    = waterFFTAll(xz, fetch, calm, fsl, fmix);
+    spectrum = f;
     vec3  s    = waterSwell(xz, W.p0.x, W.p0.y * gust * calm * (1.0 - fmix), W.p0.z, W.p1.xy, lod, fetch);
     vec3  r    = waterRipple(xz);
+#ifdef WATER_NO_MICRO
+    vec2  mic  = vec2(0.0);
+#else
     vec2  mic  = waterMicro(xz, W.p0.x, W.p4.w, clamp(1.0 - dist / 25.0, 0.0, 1.0));
+#endif
     // NOT modulated by the gust. The gust field was invented to break up a nine-
     // octave sum that was otherwise identical everywhere; a Phillips spectrum has
     // that variation in it already, and multiplying a field by a moving envelope
@@ -523,6 +517,12 @@ vec4 waterField(vec2 xz, float dist, float fetch, float calm)
                 // its job too, or the water goes quiet at the bank the moment
                 // the better waves switch on.
                 s.x + fh);
+}
+
+vec4 waterField(vec2 xz, float dist, float fetch, float calm)
+{
+    vec4 unused;
+    return waterField(xz, dist, fetch, calm, unused);
 }
 
 // ---------------------------------------------------------------------------

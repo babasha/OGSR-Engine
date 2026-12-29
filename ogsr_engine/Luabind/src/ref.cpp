@@ -24,6 +24,12 @@
 #include <luabind/detail/ref.hpp>
 #include <luabind/detail/debug.hpp>
 
+// The second way into the VM, and the one that is easy to forget: every
+// luabind::object that is born or dies anywhere in the engine rewrites the
+// registry through ref()/unref(). A worker holding a luabind::object member is
+// touching the VM at destruction time even if it never calls a script function.
+#include "lua_vm_watch.h"
+
 namespace luabind { namespace detail
 {
 
@@ -131,6 +137,8 @@ namespace luabind { namespace detail
 	// based on luaL_ref
 	int LUABIND_API ref(lua_State *L)
 	{
+		LUA_VM_WATCH_SCOPE("luabind::ref");
+
 		int t = LUA_REGISTRYINDEX;
 
 		int ref;
@@ -160,6 +168,8 @@ namespace luabind { namespace detail
 
 	void LUABIND_API unref(lua_State *L, int ref)
 	{
+		LUA_VM_WATCH_SCOPE("luabind::unref");
+
 		LUABIND_CHECK_STACK(L);
 
 		int t = LUA_REGISTRYINDEX;

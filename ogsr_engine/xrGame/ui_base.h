@@ -59,15 +59,11 @@ public:
 class ui_core : public CDeviceResetNotifier
 {
     C2DFrustum m_2DFrustum;
-    C2DFrustum m_2DFrustumPP;
     C2DFrustum m_FrustumLIT;
-
-    bool m_bPostprocess;
 
     CFontManager* m_pFontManager;
     CUICursor* m_pUICursor;
 
-    Fvector2 m_pp_scale_;
     Fvector2 m_scale_;
     Fvector2* m_current_scale;
 
@@ -89,12 +85,10 @@ public:
     void AlignPixel(float& src_and_dest);
 
     Frect ScreenRect();
-    const C2DFrustum& ScreenFrustum() { return (m_bPostprocess) ? m_2DFrustumPP : m_2DFrustum; }
+    const C2DFrustum& ScreenFrustum() { return m_2DFrustum; }
     void PushScissor(const Frect& r, bool overlapped = false);
     void PopScissor();
 
-    void pp_start();
-    void pp_stop();
     void RenderFont();
 
     virtual void OnDeviceReset();

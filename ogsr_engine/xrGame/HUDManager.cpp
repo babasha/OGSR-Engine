@@ -1,16 +1,20 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "HUDManager.h"
-#include "hudtarget.h"
+#include "cl_zone_debug.h"
+#include "ai_debug_draw.h"
+#include "cl_zone_edit.h"
+#include "cl_prop_edit.h"
+#include "ui_rml.h"
+#include "HUDTarget.h"
 
-#include "actor.h"
-#include "..\xr_3da\igame_level.h"
+#include "Actor.h"
+#include "../xr_3da/IGame_Level.h"
 #include "clsid_game.h"
 #include "Car.h"
 // #include "Flashlight.h"
-#include "inventory.h"
-#include "torch.h"
-#include "weapon.h"
-#include "ui/UIMessagesWindow.h"
+#include "Inventory.h"
+#include "Torch.h"
+#include "Weapon.h"
 
 CFontManager::CFontManager()
 {
@@ -26,16 +30,6 @@ void CFontManager::InitializeFonts()
 
     //pFontDI = nullptr;
 
-    //pFontArial14 = nullptr;
-    //pFontArial21 = nullptr;
-    //pFontGraffiti19Russian = nullptr;
-    //pFontGraffiti22Russian = nullptr;
-    //pFontLetterica16Russian = nullptr;
-    //pFontLetterica18Russian = nullptr;
-    //pFontGraffiti32Russian = nullptr;
-    //pFontGraffiti40Russian = nullptr;
-    //pFontGraffiti50Russian = nullptr;
-    //pFontLetterica25 = nullptr;
 
     //delete_data(m_all_fonts);
 
@@ -243,6 +237,10 @@ void CHUDManager::Render_MAIN(u32 context_id)
     if (nullptr == pUI)
         return;
 
+    // Deliberately ahead of the need_render_hud() gate: the body is world
+    // geometry, so hiding the weapon HUD must not make the player's legs vanish.
+    Render_Actor_FirstPersonBody(context_id);
+
     if (!need_render_hud())
         return;
 
@@ -258,8 +256,6 @@ void CHUDManager::Render_MAIN(u32 context_id)
         O->OnHUDDraw(this, context_id, root);
         root->renderable_HUD(false);
     }
-
-    // Render_Actor_FirstPersonBody(context_id);
 }
 
 void CHUDManager::Render_Actor_Shadow(u32 context_id) // added by KD
@@ -282,11 +278,6 @@ void CHUDManager::Render_Actor_Shadow(u32 context_id) // added by KD
     // in other modes actor model already in scene graph and renders well
     if (A->active_cam() != eacFirstEye)
         return;
-/*
-    const auto flashlight = smart_cast<CFlashlight*>(A->inventory().ItemFromSlot(DETECTOR_SLOT));
-    if (flashlight && flashlight->torch_active())
-        return;
-*/
     const auto torch = smart_cast<CTorch*>(A->inventory().ItemFromSlot(TORCH_SLOT));
     if (torch && torch->torch_active())
         return;
@@ -299,7 +290,6 @@ void CHUDManager::Render_Actor_Shadow(u32 context_id) // added by KD
     O->renderable_Render(context_id, O->H_Root());
 }
 
-/*
 void CHUDManager::Render_Actor_FirstPersonBody(u32 context_id)
 {
     CObject* O = g_pGameLevel->CurrentEntity();
@@ -310,13 +300,16 @@ void CHUDManager::Render_Actor_FirstPersonBody(u32 context_id)
     if (!A)
         return;
 
+    std::scoped_lock slock(render_lock);
     A->RenderFirstPersonBody(context_id, O->H_Root());
 }
-*/
 
 extern void draw_wnds_rects();
 
 extern ENGINE_API BOOL bShowPauseString;
+#ifdef __SWITCH__
+extern "C" int g_xr_nx_ui_native;   // xr_3da/device.cpp: a game screen is up -> the frame goes out without the display crop
+#endif
 
 //отрисовка элементов интерфейса
 #include "string_table.h"
@@ -326,6 +319,11 @@ void CHUDManager::RenderUI()
     if (!b_online)
         return;
 
+#ifdef __SWITCH__
+    // Inventory, PDA, talk, a dialog: draw the UI at the display resolution, not stretched from the render one.
+    g_xr_nx_ui_native = (HUD().GetUI()->MainInputReceiver() || UIRml::WantsInput()) ? 1 : 0;
+#endif
+
     if (HUD().GetUI()->GameIndicatorsShown() /*&& psHUD_Flags.is(HUD_DRAW | HUD_DRAW_RT)*/)
     {
         HitMarker.Render();
@@ -334,10 +332,28 @@ void CHUDManager::RenderUI()
             m_pHUDTarget->Render();
     }
 
+    // The true volume of nearby anomalies. Here rather than in a frame update
+    // because it draws through IUIRender, which is only valid while the UI is
+    // being rendered -- and before Font().Render() below, which is what flushes
+    // its labels. Outside the indicators gate on purpose: an invisible lethal
+    // volume is worth seeing even with the HUD turned down.
+    ClZoneDebug::Render();
+    ClZoneEdit::Render();
+    ClPropEdit::Render();
+    // the combat AI overlay, ai_dbg_draw; its labels too go out with Font().Render()
+    AIDebugDraw::Render();
+
     if (pUI)
         pUI->Render();
 
     Font().Render();
+
+    // ⚠After the legacy UI *and* after Font().Render(), which is what actually
+    // puts the old UI's pixels down -- called any earlier the document ends up
+    // UNDER the HUD, and a panel in the top-left corner disappears behind the
+    // minimap. RmlUi does not go through CGameFont, so nothing here needs
+    // flushing afterwards.
+    UIRml::Render();
 
 
     if (Device.Paused() && bShowPauseString)
@@ -366,7 +382,7 @@ void CHUDManager::ShowCrosshair(bool show) { m_pHUDTarget->m_bShowCrosshair = sh
 void CHUDManager::Hit(int idx, float power, const Fvector& dir) { HitMarker.Hit(idx, dir); }
 
 void CHUDManager::SetHitmarkType(LPCSTR tex_name) { HitMarker.InitShader(tex_name); }
-#include "ui\UIMainInGameWnd.h"
+#include "ui/UIMainIngameWnd.h"
 void CHUDManager::OnScreenRatioChanged()
 {
     xr_delete(pUI->UIMainIngameWnd);

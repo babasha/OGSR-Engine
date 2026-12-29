@@ -15,7 +15,7 @@
 #include "../../xr_3da/device.h"           // Device.fTimeDeltaRealMS / dwTimeGlobal
 #include "../../xr_3da/IGame_Persistent.h" // g_pGamePersistent (rain/wet state on MARK)
 #include "../../xr_3da/Environment.h"      // CEnvironment::wetness_factor / CurrentEnv
-#include "../../xr_3da/stats.h"            // Device.Statistic — main-thread CPU attribution
+#include "../../xr_3da/Stats.h"            // Device.Statistic — main-thread CPU attribution
 
 #include <algorithm>                       // std::sort — top CPU zones in MaybeLog, frame-time percentiles
 #include <cmath>                           // std::ceil — nearest-rank percentile index
@@ -25,6 +25,9 @@
 // r_profiler console var (declared/registered in vk_console_min.cpp): 0 off
 // logging, 1 = periodic [VK Perf] log, 2 = + overlay (Phase 2). Default 1.
 extern int ps_r_profiler;
+#ifdef __SWITCH__
+extern "C" double xr_nx_gpu2_perf_window(void);   // CRender_Vulkan.cpp NxGpu2 (nfs13)
+#endif
 
 namespace VK { namespace Prof {
 
@@ -67,6 +70,7 @@ VkQueryPool   s_pool       = VK_NULL_HANDLE;
 float         s_periodNs   = 0.f;                       // timestampPeriod (ns/tick)
 
 // ---- per-slot bookkeeping ----
+u32  s_zoneOwner = 0;              // nfs13: thread that ran this frame's FrameBegin (see ZonesOwnThread)
 u32  s_curSlot   = 0;
 u32  s_curZoneN  = 0;                 // zones opened this frame
 u32  s_zoneDepth = 0;                 // current open-zone nesting depth (0 while between top-level passes)
@@ -92,8 +96,7 @@ u32  s_slotZoneN [kSlots]  = {};
 ZoneStat s_zone[kMaxZones]   = {};
 u32      s_zoneCount         = 0;     // number of INTERNED zones (never shrinks)
 u8       s_slotMap[kSlots][kMaxZones] = {};   // [in-flight slot][query idx] -> stat slot
-LARGE_INTEGER s_cpuStart[kMaxZones]{};
-LARGE_INTEGER s_qpcFreq{};
+u64 s_cpuStart[kMaxZones]{};
 
 // ---- counters (reset each frame; snapshot kept for getters) ----
 FrameInfo s_frameLast = {};
@@ -115,13 +118,14 @@ static const bool s_precacheTrace = []() {
 }();
 
 // ---- CPU phase meters (see CpuPhaseIdx in the header) ----
-LARGE_INTEGER s_phaseT0[CPU_PHASE_COUNT]{};
-float         s_phaseMs[CPU_PHASE_COUNT]{};
+u64   s_phaseT0[CPU_PHASE_COUNT]{};
+float s_phaseMs[CPU_PHASE_COUNT]{};
 
-double QpcMs(const LARGE_INTEGER& a, const LARGE_INTEGER& b)
+double QpcMs(u64 a, u64 b)
 {
-    if (s_qpcFreq.QuadPart == 0) return 0.0;
-    return double(b.QuadPart - a.QuadPart) * 1000.0 / double(s_qpcFreq.QuadPart);
+    const u64 freq = CPU::QPCFreq();
+    if (freq == 0) return 0.0;
+    return double(b - a) * 1000.0 / double(freq);
 }
 
 void FoldSample(ZoneStat& z, float gpuMs)
@@ -172,8 +176,6 @@ void Init()
     if (s_inited) return;
     if (VulkanHW.m_Device == VK_NULL_HANDLE) return;   // not ready yet; retried next frame
     s_inited = true;
-
-    QueryPerformanceFrequency(&s_qpcFreq);
 
     pfnSetName  = (PFN_vkSetDebugUtilsObjectNameEXT) vkGetDeviceProcAddr(VulkanHW.m_Device, "vkSetDebugUtilsObjectNameEXT");
     pfnBeginLbl = (PFN_vkCmdBeginDebugUtilsLabelEXT) vkGetDeviceProcAddr(VulkanHW.m_Device, "vkCmdBeginDebugUtilsLabelEXT");
@@ -258,7 +260,8 @@ static void SeqFrameProbeCb(const char* typeName, float ms)
 void FrameBegin(VkCommandBuffer cmd, u32 frameIndex)
 {
     Init();
-    Checkpoint(cmd, "FrameBegin");   // marks even zone-less frames (loading screens)
+    { LoadProf::Scope _lpC("pb.chk"); Checkpoint(cmd, "FrameBegin"); }   // marks even zone-less frames (loading screens)
+    s_zoneOwner = GetCurrentThreadId();   // nfs13: the recording thread of THIS frame owns the zone table
     s_curSlot  = frameIndex % kSlots;
     s_curZoneN = 0;
     s_zoneDepth = 0;   // defensive: rebalance in case a zone span was left open last frame
@@ -285,6 +288,11 @@ void FrameBegin(VkCommandBuffer cmd, u32 frameIndex)
         const u32 base = s_curSlot * kQueriesSlot;
         const u32 nz   = s_slotZoneN[s_curSlot];
         u64 q[kQueriesSlot] = {};
+        // nfs13: a frame that recorded NO zone must clear gpuLast as well -- that is how the table froze for a whole
+        // run (every zone rejected as foreign, nz = 0, the last folded frame reported forever).
+        if (!nz)
+            for (u32 i = 0; i < s_zoneCount; ++i) s_zone[i].gpuLast = 0.f;
+        LoadProf::Scope _lpQ("pb.queries"); // [rt prof] the GPU timestamps of this slot's last frame
         if (nz && vkGetQueryPoolResults(VulkanHW.m_Device, s_pool, base, nz * 2,
                                         sizeof(u64) * nz * 2, q, sizeof(u64),
                                         VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) {
@@ -307,9 +315,9 @@ void FrameBegin(VkCommandBuffer cmd, u32 frameIndex)
 
     // reset this slot's range (must be outside a render pass — we are)
     if (s_pool)
-        vkCmdResetQueryPool(cmd, s_pool, s_curSlot * kQueriesSlot, kQueriesSlot);
+    { LoadProf::Scope _lpR("pb.reset"); vkCmdResetQueryPool(cmd, s_pool, s_curSlot * kQueriesSlot, kQueriesSlot); }
 
-    QueryMemory();
+    { LoadProf::Scope _lpM("pb.mem"); QueryMemory(); }
 }
 
 // ---------------------------------------------------------------------------
@@ -385,9 +393,35 @@ static int InternZone(const char* name)
     return (int)i;
 }
 
+// ⚠ЗОНЫ -- ТОЛЬКО ГЛАВНЫЙ ПОТОК (19-09-2026). Счётчики зон (s_curZoneN,
+// s_zoneDepth, s_slotMap, s_cpuStart) -- обычные глобалы, а с выносом записи
+// команд на воркеры (r_mt_record 2) тела пассов зовут ZoneBegin со своих
+// потоков. Два потока в этой таблице -- это не «неточные числа», а слот запроса,
+// выданный дважды, и таймстемпы, приписанные чужой зоне.
+// Поэтому с чужого потока остаётся только МЕТКА отладчика (она потоко-безопасна
+// и по-прежнему рисует пасс в RenderDoc), а таблица не трогается. Цена записи
+// таких пассов видна прибором [VK RecCPU], который меряет циклы, а не через
+// эти зоны.
+// ⚠Первый вызов запоминает поток: инициализация рендера идёт там же, где кадр.
+static u32 s_zoneThread = 0;
+
+static inline bool ZonesOwnThread()
+{
+    // nfs13: the owner is the thread that ran THIS frame's FrameBegin, not the first one that ever opened a zone. With
+    // the render thread the gameplay frame is recorded there, while the load (and the first zones) ran on
+    // the main thread: latching that one rejected every zone of the real frames. Worker lanes (r_mt_record 2) are
+    // still foreign and get a label only.
+    const u32 tid = GetCurrentThreadId();
+    if (s_zoneOwner) return s_zoneOwner == tid;
+    if (!s_zoneThread) s_zoneThread = tid;
+    return s_zoneThread == tid;
+}
+
 int ZoneBegin(VkCommandBuffer cmd, const char* name)
 {
     Checkpoint(cmd, name);   // GPU progress marker (post-mortem on device loss)
+
+    if (!ZonesOwnThread()) { CmdBeginLabel(cmd, name); return -1; }
 
     const int q = (int)s_curZoneN;                                     // query index = open order
     if (q >= (int)kMaxZones) { CmdBeginLabel(cmd, name); return -1; }  // overflow: label only
@@ -395,9 +429,13 @@ int ZoneBegin(VkCommandBuffer cmd, const char* name)
     const int statI = InternZone(name);                                // stats index = by name
     if (statI < 0) { CmdBeginLabel(cmd, name); return -1; }            // table full: label only, never aliased onto another zone
     const u32 stat = (u32)statI;
+    // A pass may repeat its registry label. Keep the outer query and depth.
+    static u8 openStat[kMaxZones];
+    if (s_zoneDepth && openStat[s_zoneDepth - 1] == stat) { CmdBeginLabel(cmd, name); return -1; }
+    openStat[s_zoneDepth] = (u8)stat;
     s_slotMap[s_curSlot][q] = (u8)stat;
     s_zone[stat].depth = s_zoneDepth++;   // 0 = top-level pass; nested children are excluded from gpu_total
-    QueryPerformanceCounter(&s_cpuStart[q]);
+    s_cpuStart[q] = CPU::QPC();
 
     if (s_pool)
         vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, s_pool,
@@ -416,7 +454,7 @@ void ZoneEnd(VkCommandBuffer cmd, int zone)
     if (s_pool)
         vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, s_pool,
                             s_curSlot * kQueriesSlot + zone * 2 + 1);
-    LARGE_INTEGER now; QueryPerformanceCounter(&now);
+    const u64 now = CPU::QPC();
     s_zone[s_slotMap[s_curSlot][zone]].cpuLast = (float)QpcMs(s_cpuStart[zone], now);
 }
 
@@ -458,14 +496,13 @@ void FrameEnd(VkCommandBuffer cmd)
 
 void CpuPhaseBegin(u32 idx)
 {
-    if (idx < CPU_PHASE_COUNT) QueryPerformanceCounter(&s_phaseT0[idx]);
+    if (idx < CPU_PHASE_COUNT) s_phaseT0[idx] = CPU::QPC();
 }
 
 void CpuPhaseEnd(u32 idx)
 {
     if (idx >= CPU_PHASE_COUNT) return;
-    LARGE_INTEGER now; QueryPerformanceCounter(&now);
-    s_phaseMs[idx] = (float)QpcMs(s_phaseT0[idx], now);
+    s_phaseMs[idx] = (float)QpcMs(s_phaseT0[idx], CPU::QPC());
 }
 
 // ---------------------------------------------------------------------------
@@ -497,16 +534,12 @@ void CpuProbeAdd(int slot, float ms)
 
 CpuProbeScope::CpuProbeScope(int s) : slot(s)
 {
-    LARGE_INTEGER t; QueryPerformanceCounter(&t);
-    t0 = (u64)t.QuadPart;
+    t0 = CPU::QPC();
 }
 
 CpuProbeScope::~CpuProbeScope()
 {
-    LARGE_INTEGER a, now;
-    a.QuadPart = (LONGLONG)t0;
-    QueryPerformanceCounter(&now);
-    CpuProbeAdd(slot, (float)QpcMs(a, now));
+    CpuProbeAdd(slot, (float)QpcMs(t0, CPU::QPC()));
 }
 
 // ---------------------------------------------------------------------------
@@ -605,10 +638,9 @@ static void FrameWindowReset()
 // threshold is far above any real hitch, so genuine spikes still count.
 static float FramePeriodMs()
 {
-    static LARGE_INTEGER s_prev{};
-    LARGE_INTEGER now;
-    QueryPerformanceCounter(&now);
-    const float ms = s_prev.QuadPart ? float(QpcMs(s_prev, now)) : 0.f;
+    static u64 s_prev{};
+    const u64 now = CPU::QPC();
+    const float ms = s_prev ? float(QpcMs(s_prev, now)) : 0.f;
     s_prev = now;
     return (ms > 0.f && ms < 500.f) ? ms : 0.f;   // 0 = "no usable sample this frame"
 }
@@ -692,7 +724,18 @@ void MaybeLog()
     const float frameMs = FramePeriodMs();   // must be called EVERY frame: it keeps the QPC delta
     if (frameMs > 0.f && Device.dwPrecacheFrame == 0) FrameWindowPush(frameMs, gpuTotal);
 
-    const u32 nowMs = Device.dwTimeGlobal;
+    // WHY dwTimeContinual AND NOT dwTimeGlobal (24-08). The 5 s deadline used to
+    // read the GAME clock, which time_factor SCALES and a pause STOPS. That made
+    // the one thing an A/B in this renderer needs impossible: freezing the world.
+    // With time_factor 0.001 the deadline simply never elapses, so [VK Perf] and
+    // [VK Frame] stop printing altogether - a sweep run that way measures nothing
+    // and does not say so. And without the freeze the SCENE drifts under the
+    // sweep: wind turns, the weather script moves the sun and the fog, and the
+    // Trees zone alone was measured swinging 4.6 -> 13.6 ms between frames of one
+    // run, which is larger than most of the differences being looked for.
+    // dwTimeContinual comes from TimerMM: real milliseconds, unscaled, unpaused -
+    // the same fix the client console channel needed for the same reason.
+    const u32 nowMs = Device.dwTimeContinual;
     if (!mark && nowMs < s_lastLogMs + 5000) return;
     s_lastLogMs = nowMs;
     s_markReq   = false;
@@ -751,6 +794,15 @@ void MaybeLog()
             cAvg > 0.01f ? 1000.f / cAvg : 0.f,
             c99  > 0.01f ? 1000.f / c99  : 0.f,
             cAvg, c50, c95, c99, cMax, jitter, gAvg, g95, g99, k_hitch_ms, s_winHitch, ovf);
+#ifdef __SWITCH__
+        {
+            // nfs13: the whole GPU frame (first..last command of the frame buffer) against the zone sum over the same
+            // window -- what no zone covers: the head before ExecutePasses, the barriers/WFI between passes, the tail.
+            const double whole = xr_nx_gpu2_perf_window();
+            Msg("[VK Frame] gpu whole=%.2f zones=%.2f untracked=%.2f (timestamp ticks; x1.65 = real ms on GM20B)", whole, gAvg,
+                whole - double(gAvg));
+        }
+#endif
     }
     if (!mark) FrameWindowReset();   // a MARK reports the partial window and leaves it running
 
@@ -776,6 +828,18 @@ void MaybeLog()
             S.clRAY.count);
     }
 
+    // ⭐СКОЛЬКО ВЫЗОВОВ СТОИТ ЗА ЗАПИСЬЮ КОМАНД. record = 1.8 мс из 5.1 мс CPU
+    // (18-09-2026) — самый крупный кусок кадра, и без этих чисел непонятно,
+    // много ли это: 1.8 мс на 300 вызовов и на 8000 — это разные диагнозы и
+    // разные лечения (батчинг против стоимости одного вызова).
+    // Счётчики уже собирались для оверлея, но в лог не попадали.
+    {
+        const FrameInfo fi = s_frameLast;
+        Msg("[VK Draws] draws=%u inst=%u tris=%u pipeBinds=%u descBinds=%u | record=%.2f ms => %.1f us per draw",
+            fi.draws, fi.instances, fi.tris, fi.pipeBinds, fi.descBinds,
+            s_phaseMs[CPU_RECORD], fi.draws ? s_phaseMs[CPU_RECORD] * 1000.f / float(fi.draws) : 0.f);
+    }
+
     // CPU phases of the render section: real work (calc/record) vs GPU-blocking
     // waits (beginWait = fence+acquire, submitPresent can block on queue/vsync).
     Msg("[VK CPUphase] beginWait=%.2f calc=%.2f record=%.2f submitPresent=%.2f (sum=%.2f)",
@@ -786,7 +850,7 @@ void MaybeLog()
     // (ZoneBegin..ZoneEnd wall time on the render thread, NOT GPU time).
     {
         char cl[512];
-        BuildCpuZoneList(cl, sizeof(cl), 0.15f, 8);
+        BuildCpuZoneList(cl, sizeof(cl), 0.02f, 20);   // 18-09: порог опущен — record 0.9 мс размазан тонким слоем по ~40 пассам, а не сидит в одном
         if (cl[0]) Msg("[VK CPUzones] %s", cl);
     }
 

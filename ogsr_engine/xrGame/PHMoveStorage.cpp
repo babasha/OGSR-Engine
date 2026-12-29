@@ -1,5 +1,5 @@
-#include "stdafx.h"
-#include "phmovestorage.h"
+#include "StdAfx.h"
+#include "PHMoveStorage.h"
 #pragma warning(disable : 4995)
 #include "ode/src/collision_kernel.h"
 #pragma warning(default : 4995)

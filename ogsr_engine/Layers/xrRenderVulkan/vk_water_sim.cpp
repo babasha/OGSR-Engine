@@ -6,6 +6,7 @@
 // form must keep this notice and credit the author in-game (credits or splash).
 
 #include "stdafx.h"
+#include "vk_render_view.h"
 #include "vk_descriptors.h"       // VK::DescriptorWriter
 #include "vk_profiler.h"   // TEMP VUID-hunt: VK::Prof::NameImage
 #include "vk_water_sim.h"
@@ -21,7 +22,6 @@ extern int   ps_r_water_sim;    // r_water_sim  — master enable
 extern float ps_r_water_rain;   // r_water_rain — rain input rate (depth/s at density 1)
 extern float ps_r_water_evap;   // r_water_evap — exponential leak rate
 extern float ps_r_water_flow;   // r_water_flow — downhill ACCEL (gravity) — drives flow speed/streams
-extern int   ps_r_water_iters;  // r_water_iters — sim steps per frame (1 = no leak compounding)
 
 namespace VK { namespace WaterSim {
 
@@ -32,7 +32,7 @@ namespace {
 
     // Two ping-pong pairs: water DEPTH (R16F, sampled by receivers) and VELOCITY
     // (RG16F). Each: a sampled "state" + a storage "scratch" copied back to state.
-    struct Buf { VkImage img = VK_NULL_HANDLE; VmaAllocation alloc = VK_NULL_HANDLE; VkImageView view = VK_NULL_HANDLE; };
+    using Buf = VK::ImageBuf;
     Buf s_depth, s_depthScr, s_vel, s_velScr;
 
     VkSampler             s_sampler   = VK_NULL_HANDLE;
@@ -56,12 +56,6 @@ namespace {
             return false;
         out.view = VK::CreateImageView(out.img, fmt);
         return out.view != VK_NULL_HANDLE;
-    }
-
-    void destroyBuf(Buf& b)
-    {
-        if (b.view) { vkDestroyImageView(VulkanHW.m_Device, b.view, nullptr); b.view = VK_NULL_HANDLE; }
-        if (b.img)  { VK::Vram::DestroyImage(VulkanHW.m_Allocator, b.img, b.alloc); b.img = VK_NULL_HANDLE; }
     }
 
     // compute write (GENERAL) -> copy to state -> back to working layouts.
@@ -176,7 +170,7 @@ void Dispatch(VkCommandBuffer cmd, float rainDensity01)
 
     const Fmatrix& curVP = ShadowMap::GetRainVP();
     Fmatrix curInv; curInv.invert(curVP);
-    const float dt = _min(Device.fTimeDelta, 0.066f);
+    const float dt = _min(RV().fTimeDelta, 0.066f);
 
     PushConstants pc{};
     pc.curInvVP = curInv;
@@ -215,7 +209,7 @@ void Destroy()
     if (s_pool)       { vkDestroyDescriptorPool(VulkanHW.m_Device, s_pool, nullptr); s_pool = VK_NULL_HANDLE; }
     if (s_setLayout)  { vkDestroyDescriptorSetLayout(VulkanHW.m_Device, s_setLayout, nullptr); s_setLayout = VK_NULL_HANDLE; }
     if (s_sampler)    { vkDestroySampler(VulkanHW.m_Device, s_sampler, nullptr); s_sampler = VK_NULL_HANDLE; }
-    destroyBuf(s_depth); destroyBuf(s_depthScr); destroyBuf(s_vel); destroyBuf(s_velScr);
+    VK::DestroyImageBuf(s_depth); VK::DestroyImageBuf(s_depthScr); VK::DestroyImageBuf(s_vel); VK::DestroyImageBuf(s_velScr);
     s_set = VK_NULL_HANDLE;
     s_inited = false; s_failed = false; s_first = true;
 }

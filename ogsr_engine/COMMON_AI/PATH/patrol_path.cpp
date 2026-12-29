@@ -6,15 +6,12 @@
 //	Description : Patrol path
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "patrol_path.h"
-#include "levelgamedef.h"
+#include "LevelGameDef.h"
 
 CPatrolPath::CPatrolPath(shared_str name)
 {
-#ifdef DEBUG
-    m_name = name;
-#endif
 }
 
 CPatrolPath::~CPatrolPath() {}
@@ -81,17 +78,6 @@ CPatrolPath& CPatrolPath::load_ini(CInifile::Sect& section)
 
     return (*this);
 }
-
-#ifdef DEBUG
-void CPatrolPath::load(IReader& stream)
-{
-    inherited::load(stream);
-    vertex_iterator I = vertices().begin();
-    vertex_iterator E = vertices().end();
-    for (; I != E; ++I)
-        (*I).second->data().path(this);
-}
-#endif
 
 CPatrolPoint CPatrolPath::add_point(Fvector pos)
 {

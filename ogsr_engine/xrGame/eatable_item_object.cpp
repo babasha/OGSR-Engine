@@ -6,7 +6,7 @@
 //	Description : Eatable item object implementation
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "eatable_item_object.h"
 
 CEatableItemObject::CEatableItemObject() {}
@@ -149,10 +149,6 @@ void CEatableItemObject::reinit()
 void CEatableItemObject::activate_physic_shell() { CEatableItem::activate_physic_shell(); }
 
 void CEatableItemObject::on_activate_physic_shell() { CPhysicItem::activate_physic_shell(); }
-
-#ifdef DEBUG
-void CEatableItemObject::OnRender() { CEatableItem::OnRender(); }
-#endif
 
 u32 CEatableItemObject::ef_weapon_type() const { return (0); }
 

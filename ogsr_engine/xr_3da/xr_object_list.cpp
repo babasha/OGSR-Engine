@@ -1,23 +1,16 @@
 #include "stdafx.h"
-#include "igame_level.h"
-#include "igame_persistent.h"
+#include "../xrCore/cpu_budget.h"
+#include "../xrCore/load_prof.h" // [frame prof] parts
+#include "IGame_Level.h"
+#include "IGame_Persistent.h"
 
 #include "xrSheduler.h"
 #include "xr_object_list.h"
 
 #include "xr_object.h"
-#include "NET_Server_Trash/net_utils.h"
+#include "NET_Server_Trash/NET_utils.h"
 
 #include "CustomHUD.h"
-
-class fClassEQ
-{
-    CLASS_ID cls;
-
-public:
-    fClassEQ(CLASS_ID C) : cls(C) {};
-    IC bool operator()(CObject* O) { return cls == O->CLS_ID; }
-};
 
 constexpr bool debug_destroy{};
 
@@ -39,22 +32,6 @@ CObject* CObjectList::FindObjectByName(const shared_str& name)
     return nullptr;
 }
 CObject* CObjectList::FindObjectByName(LPCSTR name) { return FindObjectByName(shared_str(name)); }
-
-CObject* CObjectList::FindObjectByCLS_ID(CLASS_ID cls)
-{
-    {
-        auto O = std::find_if(objects_active.begin(), objects_active.end(), fClassEQ(cls));
-        if (O != objects_active.end())
-            return *O;
-    }
-    {
-        auto O = std::find_if(objects_sleeping.begin(), objects_sleeping.end(), fClassEQ(cls));
-        if (O != objects_sleeping.end())
-            return *O;
-    }
-
-    return nullptr;
-}
 
 void CObjectList::o_remove(Objects& v, CObject* O)
 {
@@ -103,21 +80,11 @@ void CObjectList::SingleUpdate(CObject* O)
 
     if (Device.dwFrame == O->dwFrame_UpdateCL)
     {
-#ifdef DEBUG
-        if (O->getDestroy())
-            Msg("- !!!processing_enabled ->destroy_queue.push_back %s[%d] frame [%d]", O->cName().c_str(), O->ID(), Device.dwFrame);
-#endif // #ifdef DEBUG
-
         return;
     }
 
     if (!O->processing_enabled())
     {
-#ifdef DEBUG
-        if (O->getDestroy())
-            Msg("- !!!processing_enabled ->destroy_queue.push_back %s[%d] frame [%d]", O->cName().c_str(), O->ID(), Device.dwFrame);
-#endif // #ifdef DEBUG
-
         return;
     }
 
@@ -127,9 +94,11 @@ void CObjectList::SingleUpdate(CObject* O)
     Device.Statistic->UpdateClient_updated++;
     O->dwFrame_UpdateCL = Device.dwFrame;
 
-    O->UpdateCL();
-
-    VERIFY3(O->dbg_update_cl == Device.dwFrame, "Broken sequence of calls to 'UpdateCL'", *O->cName());
+    {
+        // [frame prof]: objects.updatecl by class (08-10 Switch: ~2 ms a frame in the quiet village, unsplit)
+        LoadProf::Scope _lpc(LoadProf::tls().armed ? typeid(*O).name() : "");
+        O->UpdateCL();
+    }
 
     if (O->getDestroy() && (Device.dwFrame != O->dwFrame_UpdateCL))
     {
@@ -144,15 +113,11 @@ void CObjectList::SingleUpdate(CObject* O)
         Msg("! ERROR: incorrect destroy sequence for object[%d:%s], section[%s], parent[%d:%s]", O->ID(), *O->cName(), *O->cNameSect(), O->H_Parent()->ID(),
             *O->H_Parent()->cName());
     }
-
-#ifdef DEBUG
-    if (O->getDestroy())
-        Msg("- !!!processing_enabled ->destroy_queue.push_back %s[%d] frame [%d]", O->cName().c_str(), O->ID(), Device.dwFrame);
-#endif // #ifdef DEBUG
 }
 
 void CObjectList::Update(bool bForce)
 {
+    LoadProf::Scope _lp("objects.updatecl"); // [frame prof]
     // merge parallel crows
     if (!m_parallel_crows.empty())
     {
@@ -168,14 +133,15 @@ void CObjectList::Update(bool bForce)
     {
         ZoneScoped;
 
-        xr_vector<CObject*> primary_crows;
-
-        {
-            primary_crows.insert(primary_crows.end(), m_crows.cbegin(), m_crows.cend());
-            m_crows.clear();
-        }
+        // Keep the snapshot local across callbacks, including nested updates.
+        static thread_local Objects spare;
+        Objects primary_crows;
+        primary_crows.swap(m_crows);
+        m_crows.swap(spare);
 
         Device.Statistic->UpdateClient.Begin();
+        // Фаза главного потока в циклах (cpu_budget 2), вложена в PH_FRAMEMOVE.
+        CpuBudget::PhaseScope _ph(CpuBudget::PH_UPDATECL);
         Device.Statistic->UpdateClient_updated = 0;
         Device.Statistic->UpdateClient_crows = primary_crows.size();
         Device.Statistic->UpdateClient_active = objects_active.size();
@@ -185,6 +151,8 @@ void CObjectList::Update(bool bForce)
         {
             SingleUpdate(obj_dup);
         }
+        primary_crows.clear();
+        primary_crows.swap(spare);
 
         Device.Statistic->UpdateClient.End();
     }
@@ -195,22 +163,75 @@ void CObjectList::Update(bool bForce)
 
 void CObjectList::ProcessDestroyQueue()
 {
+    LoadProf::Scope _lp("objects.destroy"); // [frame prof]
     // Destroy
     if (!destroy_queue.empty())
     {
+        // [frame prof]: 📏08-10 Switch v256, a firefight: objects.destroy 8-9.5 ms six times a fight -- by part, and the
+        // net_Relcase receivers by class (typeid; a no-op unless a LoadProf::Arm is up).
+        const bool lpArmed = LoadProf::tls().armed != 0;
         // Info
         for (auto oit = objects_active.begin(); oit != objects_active.end(); oit++)
+        {
+            LoadProf::Scope _lpr(lpArmed ? typeid(**oit).name() : "");
             for (int it = destroy_queue.size() - 1; it >= 0; it--)
             {
                 (*oit)->net_Relcase(destroy_queue[it]);
             }
-        for (auto oit = objects_sleeping.begin(); oit != objects_sleeping.end(); oit++)
+        }
+        {
+            LoadProf::Scope _lps("dq.relcase_sleeping");
+            if (!lpArmed)
+            {
+                for (auto oit = objects_sleeping.begin(); oit != objects_sleeping.end(); oit++)
+                    for (int it = destroy_queue.size() - 1; it >= 0; it--)
+                        (*oit)->net_Relcase(destroy_queue[it]);
+            }
+            else
+            {
+                // [frame prof] 09-10: the same loop split by the sleeper's class ("zz:<typeid>"), timed per object
+                // and added once per class -- a Scope per sleeper (~1000 of them) would cost more than the loop.
+                struct Cls { const char* tn; u64 clk; u32 n; };
+                Cls cls[64];
+                u32 ncls = 0;
+                for (auto oit = objects_sleeping.begin(); oit != objects_sleeping.end(); oit++)
+                {
+                    const u64 t0 = CPU::QPC();
+                    for (int it = destroy_queue.size() - 1; it >= 0; it--)
+                        (*oit)->net_Relcase(destroy_queue[it]);
+                    const u64 dt = CPU::QPC() - t0;
+                    const char* tn = typeid(**oit).name();
+                    u32 i = 0;
+                    while (i < ncls && cls[i].tn != tn)
+                        ++i;
+                    if (i == ncls)
+                    {
+                        if (ncls == 64)
+                            continue;
+                        cls[ncls++] = {tn, 0, 0};
+                    }
+                    cls[i].clk += dt;
+                    ++cls[i].n;
+                }
+                static xr_map<const char*, xr_string> s_names; // main thread only
+                for (u32 i = 0; i < ncls; ++i)
+                {
+                    xr_string& nm = s_names[cls[i].tn];
+                    if (nm.empty())
+                        nm = xr_string("zz:") + cls[i].tn;
+                    LoadProf::Add(nm.c_str(), cls[i].clk, cls[i].n);
+                }
+            }
+        }
+
+        {
+            LoadProf::Scope _lpsnd("dq.sound");
             for (int it = destroy_queue.size() - 1; it >= 0; it--)
-                (*oit)->net_Relcase(destroy_queue[it]);
+                Sound->object_relcase(destroy_queue[it]);
+        }
 
-        for (int it = destroy_queue.size() - 1; it >= 0; it--)
-            Sound->object_relcase(destroy_queue[it]);
-
+        {
+        LoadProf::Scope _lpcb("dq.callbacks");
         auto It = m_relcase_callbacks.begin();
         auto Ite = m_relcase_callbacks.end();
         for (; It != Ite; ++It)
@@ -224,6 +245,7 @@ void CObjectList::ProcessDestroyQueue()
                 g_hud->net_Relcase(*dIt);
             }
         }
+        }
 
         // Destroy
         for (int it = destroy_queue.size() - 1; it >= 0; it--)
@@ -235,6 +257,7 @@ void CObjectList::ProcessDestroyQueue()
             if (debug_destroy)
                 Msg("Destroying object[%x][%x] [%d][%s] frame[%d]", smart_cast<void*>(O), O, O->ID(), *O->cName(), Device.dwFrame);
 
+            LoadProf::Scope _lpd("dq.destroy");   // net_Destroy + Destroy (delete)
             O->net_Destroy();
             Destroy(O);
         }
@@ -247,13 +270,44 @@ void CObjectList::net_Register(CObject* O)
     R_ASSERT(O);
     R_ASSERT(O->ID() < 0xffff);
 
+    if (O->ID() == 0) // diagnostic: tracking the player-entity slot (id 0)
+        Msg("* [netmap] register id=0 (%s)", O->cNameSect_str());
+
+    // ⭐⭐⭐Two live objects, one id -- and the slot is a plain overwrite.
+    //
+    // The previous tenant does not merely lose its mail: it becomes unreachable
+    // BY ID for the rest of its life. Every net event addressed to that id goes
+    // to the newcomer, its own GE_DESTROY included, and net_Unregister's
+    // "is the slot still mine" guard below then correctly leaves the slot alone
+    // when the newcomer dies. An object that can no longer receive its own
+    // destroy is an orphan by construction: server entity released, level
+    // object still running and still thinking (see CLevel::cl_Process_Event and
+    // SVWorld::AuditOrphans -- the 05-08-2026 fault storm was one of these).
+    //
+    // ⚠Says so and steps aside. Refusing the registration would strand the NEW
+    // object instead, which is not obviously better, and this has never been
+    // observed happening -- what is wanted first is one named sighting.
+    if (CObject* prev = map_NETID[O->ID()])
+    {
+        if (prev != O && !prev->getDestroy())
+            Msg("!! [netmap] id %u claimed by '%s' while '%s' still holds it -- the older object can no longer receive its own events, including its destroy", u32(O->ID()),
+                O->cNameSect_str(), prev->cNameSect_str());
+    }
+
     map_NETID[O->ID()] = O;
 }
 
 void CObjectList::net_Unregister(CObject* O)
 {
-    if (O->ID() < 0xffff) // demo_spectator can have 0xffff
+    // Only clear the slot if it actually points at THIS object. An object whose
+    // net_Spawn was refused dies with its default-initialized ID (0) -- its
+    // net_Destroy used to blindly null map_NETID[0], silently unregistering the
+    // live PLAYER object (id 0) instead. Seen with spawn-refused
+    // climable_objects wiping the actor's slot on every level load.
+    if (O->ID() < 0xffff && map_NETID[O->ID()] == O) // demo_spectator can have 0xffff
         map_NETID[O->ID()] = nullptr;
+    else if (O->ID() == 0)
+        Msg("* [netmap] skipped foreign unregister of id=0 slot (%s)", O->cNameSect_str());
 }
 
 constexpr bool g_Dump_Export_Obj{};
@@ -278,13 +332,6 @@ u32 CObjectList::net_Export(NET_Packet* _Packet, u32 start, u32 max_object_size,
 
             net_exported_objects.push_back(P);
 
-#ifdef DEBUG
-            u32 size = u32(Packet.w_tell() - position) - sizeof(u8);
-            if (size >= 256)
-            {
-                Debug.fatal(DEBUG_INFO, "Object [%s][%d] exceed network-data limit\n size=%d, Pend=%d, Pstart=%d", *P->cName(), P->ID(), size, Packet.w_tell(), position);
-            }
-#endif
             if (g_Dump_Export_Obj)
             {
                 u32 size = u32(Packet.w_tell() - position) - sizeof(u8);
@@ -435,10 +482,6 @@ void CObjectList::Destroy(CObject* O)
 
 void CObjectList::relcase_register(RELCASE_CALLBACK cb, int* ID)
 {
-#ifdef DEBUG
-    auto It = std::find(m_relcase_callbacks.begin(), m_relcase_callbacks.end(), cb);
-    VERIFY(It == m_relcase_callbacks.end());
-#endif
     *ID = m_relcase_callbacks.size();
     m_relcase_callbacks.emplace_back(ID, cb);
 }
@@ -500,10 +543,3 @@ void CObjectList::register_object_to_destroy(CObject* object_to_destroy)
         }
     }
 }
-
-#ifdef DEBUG
-bool CObjectList::registered_object_to_destroy(const CObject* object_to_destroy) const
-{
-    return (std::find(destroy_queue.begin(), destroy_queue.end(), object_to_destroy) != destroy_queue.end());
-}
-#endif // DEBUG

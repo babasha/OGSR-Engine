@@ -1,4 +1,4 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "physics_shell_animated.h"
 
 #include "PhysicsCommon.h"

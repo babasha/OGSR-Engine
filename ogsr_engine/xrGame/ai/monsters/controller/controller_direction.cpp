@@ -1,4 +1,4 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "controller_direction.h"
 #include "controller.h"
 #include "../../../game_object_space.h"
@@ -114,10 +114,4 @@ void CControllerDirection::head_look_point(const Fvector& look_point)
     //// установить параметры вращения по pitch (более упрощеная схема, без расчета скорости вращения)
     // bone_angle_head		= _pmt_head_bone_limit	/ (_pmt_head_bone_limit + _pmt_torso_bone_limit) * dir_pitch;
     // bone_angle_torso	= _pmt_torso_bone_limit / (_pmt_head_bone_limit + _pmt_torso_bone_limit) * dir_pitch;
-
-    // clamp				(bone_angle_head,	-_pmt_head_bone_limit,	_pmt_head_bone_limit);
-    // clamp				(bone_angle_torso,	-_pmt_torso_bone_limit, _pmt_torso_bone_limit);
-    //
-    // m_bones.SetMotion(m_bone_spine, AXIS_Y, bone_angle_torso,	_pmt_rotation_speed, 1000);
-    // m_bones.SetMotion(m_bone_head,	AXIS_Y,	bone_angle_head,	_pmt_rotation_speed, 1000);
 }

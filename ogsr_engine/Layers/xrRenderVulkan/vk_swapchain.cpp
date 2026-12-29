@@ -6,6 +6,8 @@
 // form must keep this notice and credit the author in-game (credits or splash).
 
 #include "stdafx.h"
+#include "vk_framegraph.h"
+#include "../../xrCore/load_prof.h" // [rt prof]: named parts of a slow render-thread job
 #include "vk_swapchain.h"
 #include "HW_Vulkan.h"
 #include "vk_profiler.h"   // VK::Prof::DumpCheckpoints — GPU-hang post-mortem
@@ -42,6 +44,18 @@ VkSurfaceFormatKHR CVulkanSwapchain::ChooseSurfaceFormat(const std::vector<VkSur
     return availableFormats[0];
 }
 
+#ifdef __SWITCH__
+extern "C" int g_xr_nx_present_mode;   // xr_3da/x_ray.cpp, nx_present.txt (v118)
+extern "C" int g_xr_nx_swap_images;    // xr_3da/x_ray.cpp, nx_present.txt "img=N" (v119)
+#endif
+
+extern u32 g_dwFPSlimit;   // xr_3da/device.cpp, r_fps_lock (0 = nofpslock)
+
+u32 CVulkanSwapchain::PresentKey()
+{
+    return (psDeviceFlags.test(rsVSync) ? 1u : 0u) | (g_dwFPSlimit == 0 ? 2u : 0u);
+}
+
 // Выбор present mode
 VkPresentModeKHR CVulkanSwapchain::ChoosePresentMode(const std::vector<VkPresentModeKHR>& availablePresentModes)
 {
@@ -57,6 +71,18 @@ VkPresentModeKHR CVulkanSwapchain::ChoosePresentMode(const std::vector<VkPresent
     // uncapped) without a rebuild.
     const bool forceVsync = Core.Params && strstr(Core.Params, "-vsync");
     const bool noVsync    = Core.Params && strstr(Core.Params, "-no_vsync");
+#ifdef __SWITCH__
+    {   // v118: one-shot nx_present.txt (x_ray.cpp) -- 1 immediate, 2 fifo_relaxed, 3 mailbox; 0 = the usual choice.
+        static const VkPresentModeKHR kWant[4] = {VK_PRESENT_MODE_FIFO_KHR, VK_PRESENT_MODE_IMMEDIATE_KHR,
+                                                  VK_PRESENT_MODE_FIFO_RELAXED_KHR, VK_PRESENT_MODE_MAILBOX_KHR};
+        static const char* const kName[4] = {"FIFO", "IMMEDIATE", "FIFO_RELAXED", "MAILBOX"};
+        const int w = g_xr_nx_present_mode;
+        if (w > 0 && w < 4) {
+            if (has(kWant[w])) { Msg("[Vulkan] Using %s present mode (nx_present.txt)", kName[w]); return kWant[w]; }
+            Msg("![Vulkan] nx_present.txt asked for %s, the surface does not offer it -- usual choice", kName[w]);
+        }
+    }
+#endif
 
     if (forceVsync) {
         Msg("[Vulkan] Using FIFO present mode (vsync — forced by -vsync, recorder-friendly)");
@@ -77,6 +103,19 @@ VkPresentModeKHR CVulkanSwapchain::ChoosePresentMode(const std::vector<VkPresent
         Msg("[Vulkan] Using FIFO present mode (vsync — rs_v_sync on)");
         return VK_PRESENT_MODE_FIFO_KHR;  // guaranteed available by the spec
     }
+
+#ifndef __SWITCH__
+    // ⭐r_fps_lock "nofpslock" means NO CAP, and MAILBOX is not that. On Windows the
+    // NVIDIA driver presents MAILBOX through a DXGI flip chain that releases images at
+    // the refresh rate, so "unlimited" sat flat at the monitor's 240 Hz. 📏03-10.
+    // IMMEDIATE is the only mode that never waits for a vblank (it may tear outside a
+    // G-SYNC/FreeSync range — that is the deal the player picked). With a limit set,
+    // MAILBOX stays: the limiter paces the frames and nothing tears.
+    if (g_dwFPSlimit == 0 && has(VK_PRESENT_MODE_IMMEDIATE_KHR)) {
+        Msg("[Vulkan] Using IMMEDIATE present mode (r_fps_lock off — uncapped, may tear)");
+        return VK_PRESENT_MODE_IMMEDIATE_KHR;
+    }
+#endif
 
     // NB (DLSS-G): the FG plugin reports "VSync with FG: not supported" — Frame
     // Generation wants vsync OFF (its pacer owns frame timing). FIFO (= vsync) makes
@@ -140,13 +179,33 @@ void CVulkanSwapchain::Create(u32 width, u32 height)
     std::vector<VkPresentModeKHR> presentModes(presentModeCount);
     vkGetPhysicalDeviceSurfacePresentModesKHR(VulkanHW.m_PhysicalDevice, VulkanHW.m_Surface, &presentModeCount, presentModes.data());
 
+    {   // v118: what the surface offers (the Switch run picked FIFO by fallback -- MAILBOX absent?)
+        string256 ms; ms[0] = 0;
+        for (VkPresentModeKHR m : presentModes) {
+            const char* n = m == VK_PRESENT_MODE_IMMEDIATE_KHR ? "IMMEDIATE" : m == VK_PRESENT_MODE_MAILBOX_KHR ? "MAILBOX"
+                          : m == VK_PRESENT_MODE_FIFO_KHR ? "FIFO" : m == VK_PRESENT_MODE_FIFO_RELAXED_KHR ? "FIFO_RELAXED" : "other";
+            xr_strcat(ms, n); xr_strcat(ms, " ");
+        }
+        Msg("[Vulkan] Surface present modes: %s", ms);
+    }
+
     // Выбираем параметры
     VkSurfaceFormatKHR surfaceFormat = ChooseSurfaceFormat(formats);
     VkPresentModeKHR presentMode = ChoosePresentMode(presentModes);
+    m_PresentKey = PresentKey();
     VkExtent2D extent = ChooseSwapExtent(capabilities, width, height);
 
     // Количество images (triple buffering)
     u32 imageCount = capabilities.minImageCount + 1;
+#ifdef __SWITCH__
+    // v119: on Horizon a submission's acquire wait is enqueued ahead of the WHOLE frame, so the scene cannot start
+    // until the display gives an image back; more images = the next one is usually free already.
+    Msg("[Vulkan] Surface image count: min %u max %u", capabilities.minImageCount, capabilities.maxImageCount);
+    if (g_xr_nx_swap_images > 0) {
+        imageCount = (u32)g_xr_nx_swap_images < capabilities.minImageCount ? capabilities.minImageCount : (u32)g_xr_nx_swap_images;
+        Msg("[Vulkan] Swapchain image count %u requested by nx_present.txt", imageCount);
+    }
+#endif
     if (capabilities.maxImageCount > 0 && imageCount > capabilities.maxImageCount) {
         imageCount = capabilities.maxImageCount;
     }
@@ -177,6 +236,15 @@ void CVulkanSwapchain::Create(u32 width, u32 height)
     }
 
     createInfo.preTransform = capabilities.currentTransform;
+#ifdef __ANDROID__
+    // A phone's panel is portrait: in landscape currentTransform is ROTATE_90/270, and passing it back says
+    // "the image is already rotated" -- the menu came out turned by 90 degrees (14-10, OnePlus 12). IDENTITY
+    // lets the compositor rotate (each present then returns SUBOPTIMAL); real pre-rotation of the final pass
+    // would save that composition step.
+    Msg("[Vulkan] Surface transform: current 0x%x, supported 0x%x", capabilities.currentTransform, capabilities.supportedTransforms);
+    if (capabilities.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR)
+        createInfo.preTransform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
+#endif
     createInfo.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
     createInfo.presentMode = presentMode;
     createInfo.clipped = VK_TRUE;
@@ -279,7 +347,7 @@ void CVulkanSwapchain::Recreate(u32 width, u32 height)
     Msg("[Vulkan] Recreating swapchain: %dx%d", width, height);
 
     // Ждём завершения работы
-    vkDeviceWaitIdle(VulkanHW.m_Device);
+    VK_DeviceWaitIdleLocked();
 
     // Уничтожаем старый swapchain
     Destroy();
@@ -291,14 +359,25 @@ void CVulkanSwapchain::Recreate(u32 width, u32 height)
 // Получение следующего image
 u32 CVulkanSwapchain::AcquireNextImage(VkSemaphore semaphore, VkFence fence)
 {
+    // rs_v_sync / r_fps_lock moved since the swapchain was made: rebuild it now, the
+    // same way an OUT_OF_DATE acquire does below (that is all vid_restart does here too).
+    if (m_Swapchain != VK_NULL_HANDLE && PresentKey() != m_PresentKey) {
+        Msg("[Vulkan] Present settings changed (vsync %d, fps lock %s) - recreating swapchain",
+            psDeviceFlags.test(rsVSync) ? 1 : 0, g_dwFPSlimit ? "on" : "off");
+        Recreate(m_Extent.width, m_Extent.height);
+    }
+
     u32 imageIndex = 0;
-    VkResult result = vkAcquireNextImageKHR(VulkanHW.m_Device, m_Swapchain, UINT64_MAX,
-                                            semaphore, fence, &imageIndex);
+    VkResult result;
+    {
+        LoadProf::Scope _lp("rt.acquire");
+        result = vkAcquireNextImageKHR(VulkanHW.m_Device, m_Swapchain, UINT64_MAX, semaphore, fence, &imageIndex);
+    }
 
     if (result == VK_ERROR_OUT_OF_DATE_KHR) {
         Msg("[Vulkan] Swapchain out of date during acquire - recreating");
         // Recreate swapchain
-        vkDeviceWaitIdle(VulkanHW.m_Device);
+        VK_DeviceWaitIdleLocked();
         Recreate(m_Extent.width, m_Extent.height);
         // Try acquire again
         result = vkAcquireNextImageKHR(VulkanHW.m_Device, m_Swapchain, UINT64_MAX,
@@ -332,11 +411,19 @@ void CVulkanSwapchain::Present(VkSemaphore waitSemaphore, u32 imageIndex)
     presentInfo.pImageIndices = &imageIndex;
     presentInfo.pResults = nullptr;
 
-    VkResult result = vkQueuePresentKHR(VulkanHW.m_PresentQueue, &presentInfo);
+    VkResult result;
+    {
+        LoadProf::Scope _lp("rt.present"); // with the queue lock's wait
+        std::lock_guard<std::mutex> queueLock(g_VkQueueMx);   // RENDER_THREAD_PLAN step 10: one lock for every queue submit/present/wait
+        result = vkQueuePresentKHR(VulkanHW.m_PresentQueue, &presentInfo);
+    }
 
-    if (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR) {
+    // SUBOPTIMAL can come back on every present (Android with an IDENTITY preTransform): say it once.
+    static bool s_said_suboptimal = false;
+    if (result == VK_ERROR_OUT_OF_DATE_KHR || (result == VK_SUBOPTIMAL_KHR && !s_said_suboptimal)) {
+        s_said_suboptimal |= result == VK_SUBOPTIMAL_KHR;
         Msg("[Vulkan] Swapchain out of date/suboptimal during present (result=%d)", result);
-    } else if (result != VK_SUCCESS) {
+    } else if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR) {
         Msg("![Vulkan] Failed to present swapchain image: %d", result);
         if (result == VK_ERROR_DEVICE_LOST) VK::Prof::DumpCheckpoints("Present");
     }
@@ -422,7 +509,8 @@ void CVulkanSwapchain::CreateDepthResources()
     imageInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     // SAMPLED_BIT lets the grass HZB-build compute pass sample this depth buffer
     // (max-reduce into the Hi-Z pyramid). Harmless for attachment usage.
-    imageInfo.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+    // TRANSFER_SRC: the glass copies it for its refraction (vk_hd_pane.inl).
+    imageInfo.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
     imageInfo.samples = VK_SAMPLE_COUNT_1_BIT;
     imageInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
 
@@ -433,6 +521,7 @@ void CVulkanSwapchain::CreateDepthResources()
 
     VK_CHECK(VK::Vram::CreateImage(VulkanHW.m_Allocator, &imageInfo, &allocInfo,
                             &m_DepthImage, &m_DepthAllocation, nullptr));
+    VK::ForgetKeptSceneDepth();   // a new image holds no frame
 
     // Создаём image view для depth
     VkImageViewCreateInfo viewInfo = {};
@@ -449,6 +538,7 @@ void CVulkanSwapchain::CreateDepthResources()
     viewInfo.subresourceRange.layerCount = 1;
 
     VK_CHECK(vkCreateImageView(VulkanHW.m_Device, &viewInfo, nullptr, &m_DepthView));
+    ++m_DepthGeneration; // A reset can reuse both the extent and the image handle.
     m_DepthImageView = m_DepthView;  // Sync alias
 
     Msg("[Vulkan] Depth buffer created: %dx%d, format %d",

@@ -42,9 +42,24 @@ public:
     u32 m_last_turn_index{};
     float m_danger_head_speed{};
 
+    // ⭐Assert the movement state from OUTSIDE the brain.
+    //
+    // On a network client there is no brain: nothing runs the update that
+    // walks m_current towards m_target, so the setters above (which write
+    // m_target) reach nobody, and the animation manager -- which reads
+    // m_current -- stays frozen on whatever the spawn left there. This writes
+    // BOTH, so the shipped animator can be driven by replicated state instead
+    // of being re-implemented next to it.
+    //
+    // ⚠Deliberately bypasses the crouch/free THROW in the individual setters:
+    // that guard exists to stop the AI from ASKING for an impossible pair
+    // while a transition is in flight, and here there is no transition -- the
+    // pair arrives already decided from the machine that does have a brain.
+    void net_set_state(MonsterSpace::EBodyState body, MonsterSpace::EMentalState mental, MonsterSpace::EMovementType movement, float speed);
+
 private:
     IC void setup_head_speed();
-    IC void add_velocity(int mask, float linear, float compute_angular, float angular);
+    void add_velocity(int mask, float linear, float compute_angular, float angular); // not IC: body is in the .cpp
     IC void add_velocity(int mask, float linear, float compute_angular);
     IC void setup_body_orientation();
     void init_velocity_masks();

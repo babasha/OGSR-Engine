@@ -2,15 +2,15 @@
 //
 //////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 
-#include "weapon.h"
-#include "inventoryowner.h"
-#include "actor.h"
+#include "Weapon.h"
+#include "InventoryOwner.h"
+#include "Actor.h"
 #include "inventory_item_impl.h"
 
-#include "actoreffector.h"
-#include "effectorshot.h"
+#include "ActorEffector.h"
+#include "EffectorShot.h"
 #include "EffectorShotX.h"
 
 //возвращает 1, если оружие в отличном состоянии и >1 если повреждено
@@ -71,24 +71,3 @@ void CWeapon::ClearShotEffector()
         pInventoryOwner->on_weapon_hide(this);
 };
 
-/**
-const Fvector& CWeapon::GetRecoilDeltaAngle()
-{
-    CActor* pActor		= smart_cast<CActor*>(H_Parent());
-
-    CCameraShotEffector* S = NULL;
-    if(pActor)
-        S = smart_cast<CCameraShotEffector*>(pActor->EffectorManager().GetEffector(eCEShot));
-
-    if(S)
-    {
-        S->GetDeltaAngle(m_vRecoilDeltaAngle);
-        return m_vRecoilDeltaAngle;
-    }
-    else
-    {
-        m_vRecoilDeltaAngle.set(0.f,0.f,0.f);
-        return m_vRecoilDeltaAngle;
-    }
-}
-/**/

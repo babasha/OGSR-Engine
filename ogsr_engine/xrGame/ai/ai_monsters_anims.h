@@ -8,9 +8,9 @@
 
 #pragma once
 
-#include "../../Include\xrRender\Kinematics.h"
-#include "../../Include\xrRender\KinematicsAnimated.h"
-#include "../../Include\xrRender\animation_motion.h"
+#include "../../Include/xrRender/Kinematics.h"
+#include "../../Include/xrRender/KinematicsAnimated.h"
+#include "../../Include/xrRender/animation_motion.h"
 #include "../ai_debug.h"
 
 using ANIM_VECTOR = xr_vector<MotionID>;
@@ -41,10 +41,6 @@ public:
         {
             xr_strconcat(S, caBaseName, caBaseNames[i]);
             A[i] = tpKinematics->ID_Cycle_Safe(S);
-#ifdef DEBUG
-            if (A[i] && psAI_Flags.test(aiAnimation))
-                Msg("* Loaded animation %s", S);
-#endif
         }
     }
 };

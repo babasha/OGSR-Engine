@@ -17,9 +17,10 @@
 // g_DynamicVisuals walk CollectSmokeParticles already does, so no extra locking.
 
 #include "stdafx.h"
+#include "vk_render_view.h"
 #include "vk_Particles.h"
 #include "vk_gpu_particles.h"         // EmitterSample / Enabled / ResolveProgram / ProgramRate
-#include "../../xr_3da/device.h"      // Device.fTimeGlobal — per-instance spawn-slot expiry
+#include "../../xr_3da/device.h"      // RV().fTimeGlobal — per-instance spawn-slot expiry
 #include <mutex>
 
 // Registry of live GPU-claimed effects. Emission runs from HERE (not from the
@@ -55,7 +56,7 @@ void VK_GP_CollectWorldEmitters(xr_vector<VK::GPUParticles::EmitterSample>& out,
     if (!Enabled() || dt <= 0.0f) return;
 
     std::lock_guard<std::mutex> g(s_liveFxMx);
-    const float now = Device.fTimeGlobal;
+    const float now = RV().fTimeGlobal;
     for (vkCParticleEffect* e : s_liveFx)
     {
         if (!e || !e->IsPlaying()) continue;
@@ -105,7 +106,7 @@ void VK_GP_CollectWorldEmitters(xr_vector<VK::GPUParticles::EmitterSample>& out,
         const u32 ownMax = ProgramMaxP(e->m_GpuProgram);
         if (cnt && ownMax && ownMax <= vkCParticleEffect::kGpuOwnSlots) {
             const float life = ProgramLife(e->m_GpuProgram);
-            const float now  = Device.fTimeGlobal;
+            const float now  = RV().fTimeGlobal;
             u32 allow = 0;
             for (u32 k = 0; k < cnt; ++k) {
                 bool found = false;

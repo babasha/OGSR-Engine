@@ -1,20 +1,20 @@
-#include "stdafx.h"
-#include "artifact.h"
+#include "StdAfx.h"
+#include "Artifact.h"
 #include "PhysicsShell.h"
 #include "PhysicsShellHolder.h"
 #include "game_cl_base.h"
 #include "../Include/xrRender/Kinematics.h"
-#include "..\Include/xrRender/KinematicsAnimated.h"
-#include "inventory.h"
-#include "level.h"
+#include "../Include/xrRender/KinematicsAnimated.h"
+#include "Inventory.h"
+#include "Level.h"
 #include "ai_object_location.h"
 #include "xrServer_Objects_ALife_Monsters.h"
-#include "phworld.h"
+#include "PHWorld.h"
 #include "restriction_space.h"
-#include "..\xr_3da\IGame_Persistent.h"
+#include "../xr_3da/IGame_Persistent.h"
 #include "level_graph.h"
 #include "ai_space.h"
-#include "actor.h"
+#include "Actor.h"
 #include "patrol_path_storage.h"
 
 #define FASTMODE_DISTANCE (50.f) // distance to camera from sphere, when zone switches to fast update sequence
@@ -310,8 +310,8 @@ bool CArtefact::CanTake() const
 void CArtefact::Hide(bool now) { SwitchState(eHiding); }
 
 void CArtefact::Show(bool now) { SwitchState(eShowing); }
-#include "inventoryOwner.h"
-#include "Entity_alive.h"
+#include "InventoryOwner.h"
+#include "entity_alive.h"
 void CArtefact::UpdateXForm()
 {
     if (Device.dwFrame != dwXF_Frame)
@@ -630,9 +630,7 @@ void SArtefactActivation::SpawnAnomaly()
     object->Spawn_Write(P, TRUE);
     Level().Send(P, net_flags(TRUE));
     F_entity_Destroy(object);
-    //. #ifdef DEBUG
     Msg("artefact [%s] spawned a zone [%s] at [%f]", *m_af->cName(), zone_sect, Device.fTimeGlobal);
-    //. #endif
 }
 
 static shared_str clear_brackets(LPCSTR src)

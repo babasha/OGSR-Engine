@@ -9,10 +9,6 @@
 #include "../xr_3da/bone.h"
 #include "../xr_3da/EnnumerateVertices.h"
 
-#ifdef DEBUG
-#include "PHDebug.h"
-#endif
-
 CIKFoot::CIKFoot() : m_K(nullptr), m_bind_b2_to_b3(Fidentity), m_foot_width(0), m_ref_bone(u16(-1)), m_foot_bone_id(BI_NONE), m_toe_bone_id(BI_NONE) {}
 
 void CIKFoot::Create(IKinematics* K, LPCSTR section, u16 bones[4])
@@ -28,14 +24,6 @@ void CIKFoot::Create(IKinematics* K, LPCSTR section, u16 bones[4])
     m_foot_normal.bone = 2;
     m_foot_direction.v.set(0, 0, 1); // 2
     m_foot_direction.bone = 2;
-    /*}
-    else
-    {
-        m_foot_normal.v.set(0, 0, -1); // 3
-        m_foot_normal.bone = 3;
-        m_foot_direction.v.set(1, 0, 0); // 3
-        m_foot_direction.bone = 3;
-    }*/
 
     //	m_foot_normal.v			.set( 1, 0, 0 );//2
     //	m_foot_normal.bone		= 2;
@@ -182,18 +170,6 @@ Fmatrix& CIKFoot::ref_bone_to_foot(Fmatrix& foot, const Fmatrix& ref_bone) const
     }
     Fmatrix m;
     ref_bone_to_foot_transform(m);
-    /*
-        Fmatrix b2 = Kinematics()->LL_GetTransform( m_bones[2] );
-        Fmatrix b3 = Kinematics()->LL_GetTransform( m_bones[3] );
-        //m.mul_43( Fmatrix().invert( Kinematics()->LL_GetTransform(m_bones[2] ) ),Kinematics()->LL_GetTransform(
-       m_bones[3] ) );
-
-        Fmatrix ib3; ib3.invert( b3 );
-        Fmatrix ib2; ib2.invert( b2 );
-        m.mul_43( ib3, b2  );
-        m.mul_43( ib2, b3  );
-        m.invert();
-    */
     foot.mul_43(ref_bone, m);
     return foot;
 }
@@ -250,14 +226,6 @@ bool CIKFoot::make_shift(Fmatrix& xm, const Fvector& cl_point, bool collide, con
     clamp(shift_m, -collide_dist, collide_dist);
     shift.mul(shift_m);
     xm.c.add(shift);
-#if 0
-    if(shift_m > 0.f)
-    {
-        DBG_OpenCashedDraw();
-        DBG_DrawLine( toe, Fvector().add( toe, shift ), color_xrgb( 255, 255, 255 )  );
-        DBG_ClosedCashedDraw( 1000 );
-    }
-#endif
     return true;
 }
 
@@ -302,12 +270,6 @@ bool CIKFoot::GetFootStepMatrix(ik_goal_matrix& m, const Fmatrix& g_anim, const 
     Fvector foot_normal;
     FootNormal(foot_normal);
     global_anim.transform_dir(foot_normal);
-#ifdef DEBUG
-// if( ph_dbg_draw_mask.test( phDbgDrawIKGoal ) )
-//{
-//	DBG_DrawLine( global_point, Fvector().add( global_point, foot_normal ), color_xrgb( 0, 255, 255) );
-//}
-#endif
     if (cld.m_collide_point == ik_foot_geom::heel || cld.m_collide_point == ik_foot_geom::side)
     {
         Fmatrix foot;
@@ -315,10 +277,6 @@ bool CIKFoot::GetFootStepMatrix(ik_goal_matrix& m, const Fmatrix& g_anim, const 
         Fvector heel;
         HeelPosition(heel);
         foot.transform_tiny(global_point, heel);
-#ifdef DEBUG
-        if (ph_dbg_draw_mask.test(phDbgDrawIKGoal))
-            DBG_DrawPoint(global_point, 0.01, color_xrgb(0, 255, 255));
-#endif
         Fmatrix foot_to_ref;
         ref_bone_to_foot_transform(foot_to_ref).transform_tiny(local_point, heel);
     }
@@ -351,14 +309,6 @@ bool CIKFoot::GetFootStepMatrix(ik_goal_matrix& m, const Fmatrix& g_anim, const 
 
     VERIFY(_valid(xm));
     m.set(xm, cl_state);
-#ifdef DEBUG
-    if (ph_dbg_draw_mask.test(phDbgDrawIKGoal))
-    {
-        DBG_DrawPoint(global_point, 0.03f, color_rgba(255, 0, 0, 255));
-    }
-    if (!fsimilar(_abs(DET(g_anim) - 1.f), _abs(DET(m.get()) - 1.f), 0.001f))
-        Msg("scale g_anim: %f scale m: %f ", DET(g_anim), DET(m.get()));
-#endif
 
     return true;
 }

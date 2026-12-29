@@ -1,8 +1,8 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "game_cl_single.h"
 #include "UIGameSP.h"
 #include "clsid_game.h"
-#include "actor.h"
+#include "Actor.h"
 
 using namespace luabind;
 
@@ -25,6 +25,7 @@ CUIGameCustom* game_cl_Single::createGameUI()
 void game_cl_Single::OnDifficultyChanged() { Actor()->OnDifficultyChanged(); }
 
 
+template <>
 void CScriptGameDifficulty::script_register(lua_State* L)
 {
     module(

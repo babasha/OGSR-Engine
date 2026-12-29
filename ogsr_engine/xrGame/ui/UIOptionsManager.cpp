@@ -5,7 +5,7 @@
 #include "StdAfx.h"
 #include "UIOptionsManager.h"
 #include "UIOptionsItem.h"
-#include "..\..\xr_3da\xr_ioconsole.h"
+#include "../../xr_3da/XR_IOConsole.h"
 
 CUIOptionsManager::CUIOptionsManager()
 {
@@ -31,13 +31,6 @@ void CUIOptionsManager::RegisterItem(CUIOptionsItem* item, const char* group)
     }
 }
 
-void CUIOptionsManager::UnRegisterGroup(const char* group)
-{
-    groups_it it = m_groups.find(group);
-
-    if (it != m_groups.end())
-        m_groups.erase(it);
-}
 void CUIOptionsManager::UnRegisterItem(CUIOptionsItem* item)
 {
     groups_it it;

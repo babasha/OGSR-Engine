@@ -153,6 +153,16 @@ enum EWorldOperators
     eWorldOperatorDummy = u32(-1),
 };
 
+// ⭐The commander's tasks (ai_commander.h, stalker_combat_task_actions.h).
+// ⚠Outside the enums, at the top of the range: from eWorldPropertyScript and
+// eWorldOperatorScript up the values are the mod scripts' own (property_script
+// + n), and the planners' state is saved by id -- a value added inside the
+// enum would shift every one of them.
+constexpr u32 eWorldPropertyHasTask = u32(-64);
+constexpr u32 eWorldPropertyAtPlace = u32(-63);
+constexpr u32 eWorldOperatorReachPlace = u32(-64);
+constexpr u32 eWorldOperatorFightFromPlace = u32(-63);
+
 enum ESightActionType
 {
     eSightActionTypeWatchItem = u32(0),

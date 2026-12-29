@@ -27,9 +27,18 @@ struct FrameContext;
 // Range at which an FLOD container starts drawing its billboard instead of
 // relying on the full mesh. Shared, NOT file-local, because CTreeManager's
 // r_tree_dist cut keys off it: dropping a tree's mesh BEFORE its imposter kicks
-// in makes the tree vanish, so TreeFlodCutDist() floors itself at this value.
+// in makes the tree vanish, so both read this: the larger of r_tree_dist and r_tree_mesh_dist.
 // Far enough that the flatness reads as distant haze, not a low-poly pop-in.
-static constexpr float kImposterMinDist = 250.0f;
+// Where the full tree mesh hands over to the FLOD billboard. A RUNTIME value now (console r_tree_mesh_dist) so the
+// handover can be A/B'd on the console; the defaults are the old constants: 250 m on PC; the Switch preset sets 40 m (was 80 m in v71).
+float ImposterMinDist();
+// nfs21: R1-style size-scaled handover (see nfs21 in vk_TreeManager.cpp). k(group) = clamp(sqrt(R/R_mean), kMin, kMax),
+// quantised to 1/64 so tree_cull (k stored per tree) and lod_cull (k recomputed from the group sphere) agree exactly.
+constexpr float kTreeLodKMin = 0.6f, kTreeLodKMax = 2.0f;
+extern float g_TreeLodRref;          // mean FLOD group radius, set by CTreeManager::Build (0 = no size LOD)
+bool  TreeLodSizeOn();               // r_tree_lod_size && a mean radius exists
+float TreeLodKRaw(float groupR);     // the quantised k, regardless of the cvar
+float TreeLodBand();                 // nfs23: r_tree_lod_band (>= 1) when the size LOD is on, else 1
 
 // Per-vertex imposter quad data (host-built each frame). 24 B.
 struct LodImposterVertex
@@ -89,6 +98,7 @@ private:
     // Atlas (level_lods) descriptor. The atlas lives in $level$, not
     // $game_textures$, so it's loaded directly (not via WorldMaterialCache).
     CVulkanTexture*       m_AtlasTex   = nullptr;
+    CVulkanTexture*       m_NormalTex  = nullptr;   // level_lods_nm
     VkDescriptorSetLayout m_DescLayout = VK_NULL_HANDLE;
     VkDescriptorPool      m_DescPool   = VK_NULL_HANDLE;
     VkDescriptorSet       m_DescSet    = VK_NULL_HANDLE;

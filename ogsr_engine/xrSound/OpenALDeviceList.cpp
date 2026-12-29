@@ -69,7 +69,9 @@ void ALDeviceList::IterateDevicesList(const char* devices, bool enumerateAllPres
             {
                 // alcMakeContextCurrent(context); // оно тут вроде б как не нужно, а ломает рестарт налету
 
-                const bool is_al_soft = strstr(devices, AL_SOFT);
+                // by what it can do, not by its name: OpenAL Soft's own devices that do not say "OpenAL Soft on ..."
+                // (the wave file writer, a renamed backend) lost EFX -- reverb, and snd_occ_mode's low-pass
+                const bool is_al_soft = strstr(devices, AL_SOFT) || alcIsExtensionPresent(device, "ALC_SOFT_HRTF");
 
                 // if new actual device name isn't already in the list, then add it...
                 pcstr actualDeviceName = alcGetString(device, is_al_soft && enumerateAllPresent ? ALC_ALL_DEVICES_SPECIFIER : ALC_DEVICE_SPECIFIER);
@@ -227,13 +229,4 @@ void ALDeviceList::SelectBestDeviceId(const char* system_default_device) const
 
         Msg("--SOUND: Selected device is [%s]", snd_devices_token[snd_device_id].name);
     }
-}
-
-/*
- * Returns the major and minor version numbers for a device at a specified index in the complete list
- */
-void ALDeviceList::GetDeviceVersion(u32 index, int* major, int* minor) const
-{
-    *major = m_devices[index].major_ver;
-    *minor = m_devices[index].minor_ver;
 }

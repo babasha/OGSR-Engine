@@ -1,9 +1,9 @@
 #include "stdafx.h"
-#include "igame_level.h"
+#include "IGame_Level.h"
 
 #include "xr_object.h"
 #include "xr_area.h"
-#include "render.h"
+#include "Render.h"
 
 #include "../Include/xrRender/RenderVisual.h"
 #include "../Include/xrRender/Kinematics.h"
@@ -33,7 +33,15 @@ void CObject::cNameVisual_set(shared_str N)
         IRenderVisual* old_v = renderable.visual;
 
         NameVisual = N;
+        // Load-time diag: one object (the actor) owns 56 ms of the client spawn
+        // burst, and the chain ends at this call. Name included -- CObject::Load
+        // sets the visual from the CONFIG and net_Spawn sets it again from the
+        // SERVER entity, so "is this the same model twice?" has to be answerable.
+        const u64 _t0 = CPU::QPC();
         renderable.visual = Render->model_Create(*N);
+        const double _ms = 1000.0 * double(CPU::QPC() - _t0) / double(CPU::QPCFreq());
+        if (_ms >= 5.0)
+            Msg("[load step]   model_Create '%s': %.0f ms", *N, _ms);
 
         IKinematics* old_k = old_v             ? old_v->dcast_PKinematics()             : nullptr;
         IKinematics* new_k = renderable.visual ? renderable.visual->dcast_PKinematics() : nullptr;
@@ -141,11 +149,6 @@ CObject::CObject() : ISpatial(g_SpatialSpace)
     NameObject = nullptr;
     NameSection = nullptr;
     NameVisual = nullptr;
-
-#ifdef DEBUG
-    dbg_update_shedule = u32(-1) / 2;
-    dbg_update_cl = u32(-1) / 2;
-#endif
 }
 
 CObject::~CObject()
@@ -292,21 +295,6 @@ void CObject::spatial_update(float eps_P, float eps_R)
 // Updates
 void CObject::UpdateCL()
 {
-    // consistency check
-#ifdef DEBUG
-    VERIFY(_valid(renderable.xform), *cName());
-
-    if (Device.dwFrame == dbg_update_cl)
-        FATAL("'UpdateCL' called twice per frame for %s", *cName());
-    dbg_update_cl = Device.dwFrame;
-
-    if (Parent && spatial.node_ptr)
-        FATAL("Object %s has parent but is still registered inside spatial DB", *cName());
-
-    if ((0 == collidable.model) && (spatial.type & STYPE_COLLIDEABLE))
-        FATAL("Object %s registered as 'collidable' but has no collidable model", *cName());
-#endif
-
     spatial_update(base_spu_epsP * 5, base_spu_epsR * 5);
 
     // crow
@@ -416,9 +404,6 @@ void CObject::setDestroy(BOOL _destroy)
     if (_destroy)
     {
         g_pGameLevel->Objects.register_object_to_destroy(this);
-#ifdef DEBUG
-        Msg("cl setDestroy [%d][%d]", ID(), Device.dwFrame);
-#endif
     }
     else
         VERIFY(!g_pGameLevel->Objects.registered_object_to_destroy(this));

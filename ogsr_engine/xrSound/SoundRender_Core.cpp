@@ -1,9 +1,10 @@
 #include "stdafx.h"
 
 #include "../xr_3da/xrLevel.h"
-#include "soundrender_core.h"
-#include "soundrender_source.h"
-#include "soundrender_emitter.h"
+#include "SoundRender_Core.h"
+#include "SoundRender_Source.h"
+#include "SoundRender_Emitter.h"
+#include "SoundRender_Target.h"
 
 #pragma warning(push)
 #pragma warning(disable : 4995)
@@ -12,7 +13,14 @@
 
 BOOL bSenvironmentXrExport{};
 int psSoundTargets = 256; // 512; //--#SM+#-- //32;
-Flags32 psSoundFlags = {/*ss_Hardware*/};
+// ⭐Following the system output device is the DEFAULT, not an option somebody
+// has to find. Every other program on the machine does it, so a game that does
+// not reads as broken: the player moves Windows to their headphones and this is
+// the one thing still coming out of the speakers.
+//
+// ⚠A saved user.ltx wins over this, so an existing install keeps whatever it
+// already had -- "snd_device_default on" once, and it sticks.
+Flags32 psSoundFlags = {ss_UseDefaultDevice /*ss_Hardware*/};
 float psSoundOcclusionScale = 0.5f;
 float psSoundLinearFadeFactor = 0.4f; //--#SM+#--
 float psSoundCull = 0.01f;
@@ -24,7 +32,42 @@ float psSoundTimeFactor = 1.0f; //--#SM+#--
 float psSoundVMusic = 1.f;
 int psSoundCacheSizeMB = 32;
 
+// the 08-10-2026 upgrade, see Sound.h
+int snd_occ_mode = 1;
+int snd_occ_rays = 1;
+float snd_occ_hf = 0.25f;
+float snd_occ_mtl = 1.f;
+int snd_voices = 256;
+float snd_hdr = 0.45f;
+float snd_hdr_release = 1.5f;
+int snd_prop = 1;
+float snd_prop_radius = 45.f;
+int snd_env_auto = 1;
+int snd_env_rays = 2;
+int snd_dbg = 0;
+int snd_prof = 0;
+int snd_start_blocks = int(sdef_target_count);
+int snd_nxa = 1;
+int snd_nx_voices = 96;
+int snd_nx_arena_mb = 64;
+int snd_nx_reverb = 1;
+float snd_nx_capture = 0.f;
+SndProfCounters g_snd_prof;
+
+namespace snd_efx
+{
+GenFilters gen_filters{};
+DeleteFilters delete_filters{};
+Filteri filteri{};
+Filterf filterf{};
+} // namespace snd_efx
+
 BOOL snd_enable_float_pcm{TRUE};
+
+// Binaural rendering for headphones. 2 = leave it to OpenAL Soft, which is what
+// the engine effectively did by passing no context attributes at all -- kept as
+// the default so this changes nothing until it is asked for. See init_context.
+int snd_hrtf{2};
 
 CSoundRender_Core* SoundRender = 0;
 CSound_manager_interface* Sound = 0;
@@ -57,10 +100,12 @@ CSoundRender_Core::CSoundRender_Core()
     s_emitters_u = 0;
     e_current.set_identity();
     e_target = get_environment_def();
+    e_zone = e_target;
+    e_auto.name = "_auto_";
     bListenerMoved = FALSE;
     bReady = FALSE;
     bLocked = FALSE;
-    fTimer_Value = Timer.GetElapsed_sec();
+    fTimer_Value = 0.0f;
     fTimer_Delta = 0.0f;
     m_iPauseCounter = 1;
 
@@ -93,6 +138,7 @@ CSoundRender_Core::~CSoundRender_Core()
 void CSoundRender_Core::_initialize(int stage)
 {
     Timer.Start();
+    fTimer_Value = fTimer_Delta = 0.0f;
 
     // load environment
     env_load();
@@ -112,6 +158,7 @@ void CSoundRender_Core::_clear()
     for (u32 sit = 0; sit < s_sources.size(); sit++)
         xr_delete(s_sources[sit]);
     s_sources.clear();
+    m_sources_map.clear();
 
     // remove emmiters
     for (u32 eit = 0; eit < s_emitters.size(); eit++)
@@ -219,7 +266,27 @@ void CSoundRender_Core::_restart()
 
 void CSoundRender_Core::set_handler(sound_event* E) { Handler = E; }
 
-void CSoundRender_Core::set_geometry_occ(CDB::MODEL* M) { geom_MODEL = M; }
+void CSoundRender_Core::set_geometry_occ(CDB::MODEL* M)
+{
+    std::scoped_lock m{m_bLocked}; // the sound thread rays it (occ_transmission, env_auto_update)
+    geom_MODEL = M;
+    env_valid = false;
+    env_next_t = 0.f;
+}
+
+void CSoundRender_Core::set_occlusion_materials(const float* transmission, u32 count)
+{
+    std::scoped_lock m{m_bLocked};
+    occ_mtl.assign(transmission, transmission + count);
+}
+
+void CSoundRender_Core::set_propagation(CSound_propagation* P)
+{
+    // a level going away waits for the update that is asking it
+    std::scoped_lock m{m_bLocked};
+    m_propagation = P;
+    m_prop_next = 0.f;
+}
 
 void CSoundRender_Core::set_geometry_som(IReader* I)
 {
@@ -230,11 +297,7 @@ void CSoundRender_Core::set_geometry_som(IReader* I)
     // check version
     R_ASSERT(I->find_chunk(0));
 
-#ifdef DEBUG
-    u32 version =
-#endif
-        I->r_u32();
-    VERIFY2(version == 0, "Invalid SOM version");
+    I->r_u32(); // version
     // load geometry
     IReader* geom = I->open_chunk(1);
     VERIFY2(geom, "Corrupted SOM file");
@@ -326,9 +389,6 @@ void CSoundRender_Core::attach_tail(ref_sound& S, const char* fName)
         *strext(fn) = 0;
     if (S._p->fn_attached[0].size() && S._p->fn_attached[1].size())
     {
-#ifdef DEBUG
-        Msg("! 2 file already in queue [%s][%s]", S._p->fn_attached[0].c_str(), S._p->fn_attached[1].c_str());
-#endif // #ifdef DEBUG
         return;
     }
 
@@ -374,7 +434,7 @@ void CSoundRender_Core::play(ref_sound& S, CObject* O, u32 flags, float delay)
         S._feedback()->switch_to_2D();
 }
 
-void CSoundRender_Core::play_no_feedback(ref_sound& S, CObject* O, u32 flags, float delay, Fvector* pos, float* vol, float* freq, Fvector2* range)
+void CSoundRender_Core::play_no_feedback(ref_sound& S, CObject* O, u32 flags, float delay, Fvector* pos, float* vol, float* freq, Fvector2* range, float audible, float audible_range)
 {
     if (!bPresent || 0 == S._handle())
         return;
@@ -401,6 +461,14 @@ void CSoundRender_Core::play_no_feedback(ref_sound& S, CObject* O, u32 flags, fl
         S._feedback()->set_range((*range)[0], (*range)[1]);
     if (vol)
         S._feedback()->set_volume(*vol);
+    // The base volume goes into the gain the player hears and nowhere else:
+    // the AI hears by p_source.volume (Event_Propagade, SoundEvent_Register).
+    // So are min/max distance: the AI has its own, max_ai_distance.
+    CSoundRender_Emitter* E = static_cast<CSoundRender_Emitter*>(S._feedback());
+    if (audible != 1.f)
+        E->p_source.base_volume *= audible;
+    if (audible_range != 1.f)
+        E->set_range(E->p_source.min_distance * audible_range, E->p_source.max_distance * audible_range);
     S._p = orig;
 }
 
@@ -518,16 +586,6 @@ CSoundRender_Environment* CSoundRender_Core::get_environment(const Fvector& P)
 
 void CSoundRender_Core::env_apply()
 {
-    /*
-        // Force all sounds to change their environment
-        // (set their positions to signal changes in environment)
-        for (u32 it=0; it<s_emitters.size(); it++)
-        {
-            CSoundRender_Emitter*	pEmitter	= s_emitters[it];
-            const CSound_params*	pParams		= pEmitter->get_params	();
-            pEmitter->set_position	(pParams->position);
-        }
-    */
     bListenerMoved = TRUE;
 }
 
@@ -545,6 +603,16 @@ void CSoundRender_Core::InitAlEFXAPI()
     LOAD_PROC(alGenAuxiliaryEffectSlots, LPALGENAUXILIARYEFFECTSLOTS);
     LOAD_PROC(alIsAuxiliaryEffectSlot, LPALISAUXILIARYEFFECTSLOT);
     LOAD_PROC(alEffectf, LPALEFFECTF);
+
+    snd_efx::gen_filters = (snd_efx::GenFilters)alGetProcAddress("alGenFilters");
+    snd_efx::delete_filters = (snd_efx::DeleteFilters)alGetProcAddress("alDeleteFilters");
+    snd_efx::filteri = (snd_efx::Filteri)alGetProcAddress("alFilteri");
+    snd_efx::filterf = (snd_efx::Filterf)alGetProcAddress("alFilterf");
+    if (!snd_efx::gen_filters || !snd_efx::delete_filters || !snd_efx::filteri || !snd_efx::filterf)
+    {
+        Msg("! [snd] EFX without filters: occlusion stays volume-only");
+        snd_efx::gen_filters = nullptr;
+    }
 }
 
 bool CSoundRender_Core::EFXTestSupport()
@@ -685,3 +753,22 @@ void CSoundRender_Core::object_relcase(CObject* obj)
 }
 
 XRSOUND_API float SoundRenderGetOcculution(Fvector& P, float R, Fvector* occ) { return SoundRender->get_occlusion(P, R, occ); }
+
+// ⭐snd_nxa: the base keeps an .nxa payload on the heap for good -- the PC has the memory, and only the CPU reads it
+void CSoundRender_Core::nxa_keep(CSoundRender_Source* S, const u8* payload)
+{
+    S->m_nxa_payload = static_cast<u8*>(xr_malloc(S->m_nxa_payload_size));
+    CopyMemory(S->m_nxa_payload, payload, S->m_nxa_payload_size);
+}
+
+void CSoundRender_Core::nxa_drop(CSoundRender_Source* S)
+{
+    if (S->m_nxa_payload)
+        xr_free(S->m_nxa_payload);
+    S->m_nxa_payload = nullptr;
+}
+
+const u8* CSoundRender_Core::nxa_payload_for_cpu(CSoundRender_Source* S, CSoundRender_Target* T)
+{
+    return S->m_nxa_payload ? S->m_nxa_payload : T->get_nxa_file();
+}

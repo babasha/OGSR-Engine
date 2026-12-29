@@ -6,8 +6,9 @@
 //	Description : Visual memory manager
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "visual_memory_manager.h"
+#include "alife_version.h"
 #include "ai/stalker/ai_stalker.h"
 #include "memory_space_impl.h"
 #include "../Include/xrRender/Kinematics.h"
@@ -15,28 +16,24 @@
 #include "ai_object_location.h"
 #include "level_graph.h"
 #include "stalker_movement_manager.h"
-#include "../xr_3da/gamemtllib.h"
+#include "../xr_3da/GameMtlLib.h"
 #include "agent_manager.h"
 #include "agent_member_manager.h"
 #include "ai_space.h"
 
-#include "actor.h"
-#include "../xr_3da/camerabase.h"
-#include "gamepersistent.h"
+#include "Actor.h"
+#include "../xr_3da/CameraBase.h"
+#include "GamePersistent.h"
 #include "actor_memory.h"
 #include "client_spawn_manager.h"
 #include "client_spawn_manager.h"
 #include "memory_manager.h"
+#include "sound_memory_manager.h"
 #include "alife_registry_wrappers.h"
 #include "alife_simulator_header.h"
 #include "holder_custom.h"
-#include "inventory.h"
-#include "torch.h"
-
-#ifndef MASTER_GOLD
-#include "clsid_game.h"
-#include "ai_debug.h"
-#endif // MASTER_GOLD
+#include "Inventory.h"
+#include "Torch.h"
 
 struct SRemoveOfflinePredicate
 {
@@ -314,16 +311,83 @@ float CVisualMemoryManager::get_visible_value(float distance, float object_dista
     if (distance <= always_visible_distance)
         distance = always_visible_distance + EPS_L;
 
+    return (time_delta / current_state().m_time_quant * luminocity * (1.f + current_state().m_velocity_factor * object_velocity) * (distance - object_distance) /
+            (distance - always_visible_distance) * fog_visibility_factor(object_distance) * trans);
+}
+
+float CVisualMemoryManager::fog_visibility_factor(float object_distance) const
+{
     float fog_near = GamePersistent().Environment().CurrentEnv->fog_near;
     float fog_far = GamePersistent().Environment().CurrentEnv->fog_far;
     float fog_w = 1 / (fog_far - fog_near);
     float fog_x = -fog_near * fog_w;
     float fog = (object_distance * fog_w + fog_x) * current_state().m_fog_factor;
     clamp(fog, 0.f, 1.f);
-    float fog_factor = 1.f - pow(fog, current_state().m_fog_pow);
+    return 1.f - pow(fog, current_state().m_fog_pow);
+}
 
-    return (time_delta / current_state().m_time_quant * luminocity * (1.f + current_state().m_velocity_factor * object_velocity) * (distance - object_distance) /
-            (distance - always_visible_distance) * fog_factor * trans);
+float CVisualMemoryManager::spot_progress(const CGameObject* game_object) const
+{
+    for (const CNotYetVisibleObject& o : m_not_yet_visible_objects)
+        if (o.m_object == game_object)
+            return std::min(o.m_value / current_state().m_visibility_threshold, 1.f);
+    return 0.f;
+}
+
+// ⭐How long a stalker takes to make the PLAYER out. The stock rate above, with
+// this content's danger settings (time_quant 0.001, threshold 15), filled up in
+// about 0.02 s at 35 m: a player entering the eye cone with nothing in between
+// was seen at once, at any range up to ~90 m, and creeping round a squad that
+// was combing for him did not work. Now the time to be made out grows with the
+// distance; standing still makes it longer and running shorter, a calm stalker
+// is slower than one in a fight, and at night with the torch off it takes
+// longer again. Bushes (trans) and fog still slow it. Other targets -- other
+// stalkers, monsters -- keep the stock rate, so NPC fights do not change.
+float g_ai_spot_time_per_m = .05f; // seconds per metre, for a man walking by day; 0 = stock rate
+float g_ai_spot_time_min = .2f; // nobody is made out quicker than this
+float g_ai_spot_calm_factor = 2.f; // not in a fight: this much slower
+float g_ai_spot_night_factor = 1.3f; // night, torch off: this much slower
+float g_ai_spot_crouch_factor = 1.5f; // the player crouched: this much slower
+// ⭐One who has not noticed the player yet (CSoundMemoryManager::aware_of_actor:
+// no fight, no gunfire, has not seen him for a minute) makes him out only this
+// close -- crouched x0.75, at night with the torch off x0.6. Before: up to
+// eye_range 120 x 0.4-0.8 (free) or x0.7-1.0 (danger posture, which half the
+// mod's guards and patrols wear) -- squads across a field turned on him.
+float g_ai_spot_unaware_range = 40.f; // 0 = no limit
+
+float CVisualMemoryManager::actor_visible_value(float object_distance, float time_delta, float object_velocity, float trans, const CGameObject* game_object) const
+{
+    const CActor* actor = smart_cast<const CActor*>(game_object);
+    const bool crouched = actor && (actor->MovingState() & mcCrouch);
+    const u8 hour = Level().GetDayTime();
+    const bool night = hour >= 22 || hour < 5;
+    const CTorch* torch = actor ? smart_cast<const CTorch*>(actor->GetCurrentTorch()) : nullptr;
+    const bool dark = night && !(torch && torch->torch_active());
+    const bool aware = !m_stalker || m_stalker->memory().sound().aware_of_actor(game_object);
+
+    if (!aware && g_ai_spot_unaware_range > 0.f)
+    {
+        const float range = g_ai_spot_unaware_range * (crouched ? .75f : 1.f) * (dark ? .6f : 1.f);
+        if (object_distance > range)
+            return 0.f;
+    }
+
+    // 10 m: 0.3 s, 35 m: 1.55 s, 60 m: 2.8 s
+    float seconds = std::max(g_ai_spot_time_min, g_ai_spot_time_per_m * (object_distance - 4.f));
+
+    // the times are for walking pace; the ratio keeps the content's velocity_factor
+    constexpr float walk_speed = 1.5f;
+    const float velocity = std::clamp(object_velocity, 0.f, 8.f);
+    seconds *= (1.f + current_state().m_velocity_factor * walk_speed) / (1.f + current_state().m_velocity_factor * velocity);
+
+    if (!aware)
+        seconds *= g_ai_spot_calm_factor;
+    if (crouched)
+        seconds *= g_ai_spot_crouch_factor;
+    if (dark)
+        seconds *= g_ai_spot_night_factor;
+
+    return time_delta * current_state().m_visibility_threshold / seconds * fog_visibility_factor(object_distance) * trans;
 }
 
 CNotYetVisibleObject* CVisualMemoryManager::not_yet_visible_object(const CGameObject* game_object)
@@ -386,12 +450,20 @@ bool CVisualMemoryManager::visible(const CGameObject* game_object, float time_de
     else
         trans = 1.f;
 
+    // the player is made out over a time that grows with the distance; see actor_visible_value
+    const bool spot_actor = m_stalker && g_ai_spot_time_per_m > 0.f && smart_cast<const CActor*>(game_object);
+    const auto visible_value = [&](const CNotYetVisibleObject& o) {
+        const float velocity = get_object_velocity(game_object, o);
+        return spot_actor ? actor_visible_value(object_distance, time_delta, velocity, trans, game_object) :
+                            get_visible_value(distance, object_distance, time_delta, velocity, luminocity, trans);
+    };
+
     if (!object)
     {
         CNotYetVisibleObject new_object;
         new_object.m_object = game_object;
         new_object.m_prev_time = 0;
-        new_object.m_value = get_visible_value(distance, object_distance, time_delta, get_object_velocity(game_object, new_object), luminocity, trans);
+        new_object.m_value = visible_value(new_object);
         clamp(new_object.m_value, 0.f, current_state().m_visibility_threshold + EPS_L);
         new_object.m_update_time = Device.dwTimeGlobal;
         new_object.m_prev_time = get_prev_time(game_object);
@@ -400,7 +472,7 @@ bool CVisualMemoryManager::visible(const CGameObject* game_object, float time_de
     }
 
     object->m_update_time = Device.dwTimeGlobal;
-    object->m_value += get_visible_value(distance, object_distance, time_delta, get_object_velocity(game_object, *object), luminocity, trans);
+    object->m_value += visible_value(*object);
     clamp(object->m_value, 0.f, current_state().m_visibility_threshold + EPS_L);
     object->m_prev_time = get_prev_time(game_object);
 
@@ -411,11 +483,6 @@ void CVisualMemoryManager::add_visible_object(const CObject* object, float time_
 {
     if (object && object->getDestroy())
         return;
-
-#ifndef MASTER_GOLD
-    if (object && (object->CLS_ID == CLSID_OBJECT_ACTOR) && psAI_Flags.test(aiIgnoreActor))
-        return;
-#endif // MASTER_GOLD
 
     //	START_PROFILE("Memory Manager/visuals/update/add_visibles/visible")
     auto game_object = smart_cast<const CGameObject*>(object);
@@ -434,12 +501,7 @@ void CVisualMemoryManager::add_visible_object(const CObject* object, float time_
         CVisibleObject visible_object;
 
         visible_object.fill(game_object, self, mask(), mask());
-#ifdef USE_FIRST_GAME_TIME
-        visible_object.m_first_game_time = Level().GetGameTime();
-#endif
-#ifdef USE_LEVEL_TIME // USE_FIRST_LEVEL_TIME
         visible_object.m_first_level_time = Device.dwTimeGlobal;
-#endif
 
         if (m_objects->size() >= m_max_object_count)
         {
@@ -466,20 +528,13 @@ void CVisualMemoryManager::add_visible_object(const CObject* object, float time_
 
 void CVisualMemoryManager::add_visible_object(CVisibleObject visible_object)
 {
-#ifndef MASTER_GOLD
-    if (visible_object.m_object && (visible_object.m_object->CLS_ID == CLSID_OBJECT_ACTOR) && psAI_Flags.test(aiIgnoreActor))
-        return;
-#endif // MASTER_GOLD
-
     VERIFY(m_objects);
     auto J = std::find(m_objects->begin(), m_objects->end(), object_id(visible_object.m_object));
     if (m_objects->end() != J)
         *J = visible_object;
     else
     {
-#ifdef USE_LEVEL_TIME // USE_FIRST_LEVEL_TIME
         visible_object.m_first_level_time = Device.dwTimeGlobal;
-#endif
         if (m_objects->size() >= m_max_object_count)
         {
             auto I = std::min_element(m_objects->begin(), m_objects->end(), SLevelTimePredicate<CGameObject>());
@@ -490,29 +545,6 @@ void CVisualMemoryManager::add_visible_object(CVisibleObject visible_object)
         m_objects->push_front(visible_object);
     }
 }
-
-#ifdef DEBUG
-void CVisualMemoryManager::check_visibles() const
-{
-    squad_mask_type mask = this->mask();
-    auto I = m_objects->begin();
-    auto E = m_objects->end();
-    for (; I != E; ++I)
-    {
-        if (!(*I).visible(mask))
-            continue;
-
-        xr_vector<Feel::Vision::feel_visible_Item>::iterator i = m_object->feel_visible.begin();
-        xr_vector<Feel::Vision::feel_visible_Item>::iterator e = m_object->feel_visible.end();
-        for (; i != e; ++i)
-            if (i->O->ID() == (*I).m_object->ID())
-            {
-                VERIFY(i->fuzzy > 0.f);
-                break;
-            }
-    }
-}
-#endif
 
 bool CVisualMemoryManager::visible(u32 _level_vertex_id, float yaw, float eye_fov) const
 {
@@ -679,15 +711,6 @@ void CVisualMemoryManager::update(float time_delta)
     }
     STOP_PROFILE
 
-#if 0 // def DEBUG
-	if (m_stalker) {
-		CAgentMemberManager::MEMBER_STORAGE::const_iterator	I = m_stalker->agent_manager().member().members().begin();
-		CAgentMemberManager::MEMBER_STORAGE::const_iterator	E = m_stalker->agent_manager().member().members().end();
-		for ( ; I != E; ++I)
-			(*I)->object().memory().visual().check_visibles();
-	}
-#endif
-
     if (m_object && g_actor)
     {
         if (m_object->is_relation_enemy(Actor()))
@@ -726,28 +749,11 @@ void CVisualMemoryManager::save(NET_Packet& packet) const
         // object params
         packet.w_u32((*I).m_object_params.m_level_vertex_id);
         packet.w_vec3((*I).m_object_params.m_position);
-#ifdef USE_ORIENTATION
-        packet.w_float((*I).m_object_params.m_orientation.yaw);
-        packet.w_float((*I).m_object_params.m_orientation.pitch);
-        packet.w_float((*I).m_object_params.m_orientation.roll);
-#endif // USE_ORIENTATION
        // self params
         packet.w_u32((*I).m_self_params.m_level_vertex_id);
         packet.w_vec3((*I).m_self_params.m_position);
-#ifdef USE_ORIENTATION
-        packet.w_float((*I).m_self_params.m_orientation.yaw);
-        packet.w_float((*I).m_self_params.m_orientation.pitch);
-        packet.w_float((*I).m_self_params.m_orientation.roll);
-#endif // USE_ORIENTATION
-#ifdef USE_LEVEL_TIME
         packet.w_u32((Device.dwTimeGlobal >= (*I).m_level_time) ? (Device.dwTimeGlobal - (*I).m_level_time) : 0);
-#endif // USE_LAST_LEVEL_TIME
-#ifdef USE_LEVEL_TIME
         packet.w_u32((Device.dwTimeGlobal >= (*I).m_level_time) ? (Device.dwTimeGlobal - (*I).m_last_level_time) : 0);
-#endif // USE_LAST_LEVEL_TIME
-#ifdef USE_FIRST_LEVEL_TIME
-        packet.w_u32((Device.dwTimeGlobal >= (*I).m_level_time) ? (Device.dwTimeGlobal - (*I).m_first_level_time) : 0);
-#endif // USE_FIRST_LEVEL_TIME
         packet.w_u64((*I).m_visible.flags);
     }
 }
@@ -773,36 +779,17 @@ void CVisualMemoryManager::load(IReader& packet)
         // object params
         object.m_object_params.m_level_vertex_id = packet.r_u32();
         packet.r_fvector3(object.m_object_params.m_position);
-#ifdef USE_ORIENTATION
-        packet.r_float(object.m_object_params.m_orientation.yaw);
-        packet.r_float(object.m_object_params.m_orientation.pitch);
-        packet.r_float(object.m_object_params.m_orientation.roll);
-#endif
         // self params
         object.m_self_params.m_level_vertex_id = packet.r_u32();
         packet.r_fvector3(object.m_self_params.m_position);
-#ifdef USE_ORIENTATION
-        packet.r_float(object.m_self_params.m_orientation.yaw);
-        packet.r_float(object.m_self_params.m_orientation.pitch);
-        packet.r_float(object.m_self_params.m_orientation.roll);
-#endif
-#ifdef USE_LEVEL_TIME
         VERIFY(Device.dwTimeGlobal >= object.m_level_time);
         object.m_level_time = packet.r_u32();
         object.m_level_time = Device.dwTimeGlobal >= object.m_level_time ? Device.dwTimeGlobal - object.m_level_time : 0;
         object.m_first_level_time = Device.dwTimeGlobal;
-#endif // USE_LEVEL_TIME
-#ifdef USE_LAST_LEVEL_TIME
         VERIFY(Device.dwTimeGlobal >= object.m_last_level_time);
         object.m_last_level_time = packet.r_u32();
         object.m_last_level_time = Device.dwTimeGlobal >= object.m_last_level_time ? Device.dwTimeGlobal - object.m_last_level_time : 0;
-#endif // USE_LAST_LEVEL_TIME
-#ifdef USE_FIRST_LEVEL_TIME
-        VERIFY(Device.dwTimeGlobal >= (*I).m_first_level_time);
-        object.m_first_level_time = packet.r_u32();
-        object.m_first_level_time = Device.dwTimeGlobal >= object.m_first_level_time ? Device.dwTimeGlobal - (*I).m_first_level_time : 0;
-#endif // USE_FIRST_LEVEL_TIME
-        object.m_visible.assign(ai().get_alife()->header().version() < 8 ? (squad_mask_type)packet.r_u32() : packet.r_u64());
+        object.m_visible.assign(alife_version() < 8 ? (squad_mask_type)packet.r_u32() : packet.r_u64());
 
         if (object.m_object)
         {
@@ -815,15 +802,6 @@ void CVisualMemoryManager::load(IReader& packet)
         const CClientSpawnManager::CSpawnCallback* spawn_callback = Level().client_spawn_manager().callback(delayed_object.m_object_id, m_object->ID());
         if (!spawn_callback || !spawn_callback->m_object_callback)
             Level().client_spawn_manager().add(delayed_object.m_object_id, m_object->ID(), callback);
-#ifdef DEBUG
-        else
-        {
-            if (spawn_callback && spawn_callback->m_object_callback)
-            {
-                VERIFY(spawn_callback->m_object_callback == callback);
-            }
-        }
-#endif // DEBUG
     }
 }
 
@@ -875,4 +853,11 @@ float CVisualMemoryManager::visible_transparency_threshold(const CGameObject* ga
         VERIFY(m_client);
         return m_client->feel_vision_get_transparency(game_object);
     }
+}
+
+// Out of line: the lambda needs the complete object type, which the inline header does not have.
+const CVisualMemoryManager::VISIBLES& CVisualMemoryManager::objects() const
+{
+    m_objects->erase(std::remove_if(m_objects->begin(), m_objects->end(), [](const auto& obj) { return obj.m_object->getDestroy(); }), m_objects->end());
+    return *m_objects;
 }

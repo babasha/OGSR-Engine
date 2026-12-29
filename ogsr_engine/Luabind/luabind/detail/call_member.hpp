@@ -87,16 +87,12 @@ namespace luabind
 					if (pcall(L, sizeof...(Ts) + 1, 0))
 					{
 						assert(lua_gettop(L) == top + 1);
-#ifndef LUABIND_NO_EXCEPTIONS
-						throw luabind::error(L);
-#else
 						error_callback_fun e = get_error_callback();
 						if (e) e(L);
 	
 						assert(0 && "the lua function threw an error and exceptions are disabled."
 								"If you want to handle this error use luabind::set_error_callback()");
 						std::terminate();
-#endif
 					}
 					// pops the return values from the function
 					stack_pop pop(L, lua_gettop(L) - top);
@@ -118,16 +114,12 @@ namespace luabind
 					if (pcall(L, sizeof...(Ts) + 1, 1))
 					{
 						assert(lua_gettop(L) == top + 1);
-#ifndef LUABIND_NO_EXCEPTIONS
-						throw luabind::error(L); 
-#else
 						error_callback_fun e = get_error_callback();
 						if (e) e(L);
 	
 						assert(0 && "the lua function threw an error and exceptions are disabled."
 							"If you want to handle this error use luabind::set_error_callback()");
 						std::terminate();
-#endif
 					}
 
 					// pops the return values from the function
@@ -138,16 +130,12 @@ namespace luabind
 					if (converter.match(L, LUABIND_DECORATE_TYPE(Ret), -1) < 0)
 					{
 						assert(lua_gettop(L) == top + 1);
-#ifndef LUABIND_NO_EXCEPTIONS
-						throw cast_failed(L, LUABIND_TYPEID(Ret));
-#else
 						cast_failed_callback_fun e = get_cast_failed_callback();
 						if (e) e(L, LUABIND_TYPEID(Ret));
 
 						assert(0 && "the lua function's return value could not be converted."
 							"If you want to handle this error use luabind::set_error_callback()");
 						std::terminate();
-#endif
 					}
 #endif
 					return converter.apply(L, LUABIND_DECORATE_TYPE(Ret), -1);
@@ -172,16 +160,12 @@ namespace luabind
 					if (pcall(L, sizeof...(Ts) + 1, 1))
 					{
 						assert(lua_gettop(L) == top + 1);
-#ifndef LUABIND_NO_EXCEPTIONS
-						throw error(L);
-#else
 						error_callback_fun e = get_error_callback();
 						if (e) e(L);
 	
 						assert(0 && "the lua function threw an error and exceptions are disabled."
 							"If you want to handle this error use luabind::set_error_callback()");
 						std::terminate();
-#endif
 					}
 
 					// pops the return values from the function
@@ -192,16 +176,12 @@ namespace luabind
 						if (converter.match(L, LUABIND_DECORATE_TYPE(Ret), -1) < 0)
 					{
 						assert(lua_gettop(L) == top + 1);
-#ifndef LUABIND_NO_EXCEPTIONS
-						throw cast_failed(L, LUABIND_TYPEID(Ret));
-#else
 						cast_failed_callback_fun e = get_cast_failed_callback();
 						if (e) e(L, LUABIND_TYPEID(Ret));
 
 						assert(0 && "the lua function's return value could not be converted."
 							"If you want to handle this error use luabind::set_error_callback()");
 						std::terminate();
-#endif
 					}
 #endif
 					return converter.apply(L, LUABIND_DECORATE_TYPE(Ret), -1);
@@ -269,9 +249,6 @@ namespace luabind
 					if (pcall(L, sizeof...(Ts) + 1, 0))
 					{
 						assert(lua_gettop(L) == top + 1);
-#ifndef LUABIND_NO_EXCEPTIONS
-						throw luabind::error(L);
-#else
 						error_callback_fun e = get_error_callback();
 						// Историческое поведение OGSR: void-вызов после error-колбэка ПРОДОЛЖАЕТ работу.
 						// Колбэк (CScriptEngine::lua_error) теперь бросает — глотаем здесь, чтобы все
@@ -283,7 +260,6 @@ namespace luabind
                                 "If you want to handle this error use luabind::set_error_callback()");
                             std::terminate();
                         }
-#endif
 					}
 					// pops the return values from the function
 					stack_pop pop(L, lua_gettop(L) - top);
@@ -305,16 +281,12 @@ namespace luabind
 					if (pcall(L, sizeof...(Ts) + 1, 0))
 					{
 						assert(lua_gettop(L) == top + 1);
-#ifndef LUABIND_NO_EXCEPTIONS
-						throw error(L);
-#else
 						error_callback_fun e = get_error_callback();
 						if (e) e(L);
 	
 						assert(0 && "the lua function threw an error and exceptions are disabled."
 							"If you want to handle this error use luabind::set_error_callback()");
 						std::terminate();
-#endif
 					}
 					// pops the return values from the function
 					stack_pop pop(L, lua_gettop(L) - top);

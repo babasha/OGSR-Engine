@@ -6,8 +6,8 @@
 //	Description : Server objects
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
-#include "../xr_3da/NET_Server_Trash/net_utils.h"
+#include "StdAfx.h"
+#include "../xr_3da/NET_Server_Trash/NET_utils.h"
 #include "xrServer_Objects.h"
 #include "game_base_space.h"
 
@@ -29,6 +29,10 @@ void CSE_Shape::cform_read(NET_Packet& tNetPacket)
         // Guard against corrupt/foreign STATE data (space_restrictor is used as an inert
         // placeholder for unknown sections, so non-restrictor bytes can land here). Never
         // read past the object's packet — otherwise r() asserts on the 8KB buffer bound.
+        // Bounds are the WIRE sizes: r_matrix reads 4 vec3 (48 bytes), not sizeof(Fmatrix)
+        // (64). Checking 64 dropped every box that ends its packet: all ladders and ~900
+        // space restrictors in all.spawn lost their shapes (restrictor type then read garbage).
+        constexpr u32 box_wire_size = 4 * sizeof(Fvector);
         shape_def S;
         if (tNetPacket.r_elapsed() < sizeof(u8))
             break;
@@ -41,7 +45,7 @@ void CSE_Shape::cform_read(NET_Packet& tNetPacket)
         }
         else if (S.type == 1)
         {
-            if (tNetPacket.r_elapsed() < sizeof(S.data.box))
+            if (tNetPacket.r_elapsed() < box_wire_size)
                 break;
             tNetPacket.r_matrix(S.data.box);
         }

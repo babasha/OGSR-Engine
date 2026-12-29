@@ -6,7 +6,7 @@
 //	Description : Script reader
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "script_reader.h"
 
 using namespace luabind;
@@ -26,6 +26,7 @@ void r_fvector3(IReader* self, Fvector* arg0) { self->r_fvector3(*arg0); }
 
 u32 find_chunk_script(IReader* self, u32 id) { return self->find_chunk(id); }
 
+template <>
 void CScriptReader::script_register(lua_State* L)
 {
     module(L)[class_<IReader>("reader")

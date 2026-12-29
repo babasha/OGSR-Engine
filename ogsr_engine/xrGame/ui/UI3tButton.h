@@ -27,9 +27,7 @@ public:
     virtual void InitTexture(LPCSTR tex_enabled, LPCSTR tex_disabled, LPCSTR tex_touched, LPCSTR tex_highlighted);
 
     void SetTextColor(u32 color);
-    void SetTextColorH(u32 color);
     void SetTextColorD(u32 color);
-    void SetTextColorT(u32 color);
     virtual void SetTextureOffset(float x, float y);
     virtual void SetWidth(float width);
     virtual void SetHeight(float height);

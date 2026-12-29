@@ -1,8 +1,8 @@
-#include "stdafx.h"
-#include "radioactivezone.h"
-#include "hudmanager.h"
-#include "level.h"
-#include "xrmessages.h"
+#include "StdAfx.h"
+#include "RadioactiveZone.h"
+#include "HUDManager.h"
+#include "Level.h"
+#include "xrMessages.h"
 #include "clsid_game.h"
 #include "game_base_space.h"
 #include "Hit.h"
@@ -36,13 +36,6 @@ void CRadioactiveZone::Affect(SZoneObjectInfo* O)
         Fvector pos;
         XFORM().transform_tiny(pos, CFORM()->getSphere().P);
 
-#ifdef DEBUG
-        char pow[255];
-        sprintf_s(pow, "zone hit. %.3f", Power(GO->Position().distance_to(pos)));
-        if (bDebug)
-            Msg("%s %s", *GO->cName(), pow);
-#endif
-
         Fvector dir;
         dir.set(0, 0, 0);
 
@@ -61,7 +54,7 @@ void CRadioactiveZone::Affect(SZoneObjectInfo* O)
 
 void CRadioactiveZone::feel_touch_new(CObject* O) { inherited::feel_touch_new(O); }
 
-#include "actor.h"
+#include "Actor.h"
 BOOL CRadioactiveZone::feel_touch_contact(CObject* O)
 {
     CActor* A = smart_cast<CActor*>(O);

@@ -1,14 +1,9 @@
 
-#include "stdafx.h"
+#include "StdAfx.h"
 
-#include "ispatial.h"
+#include "ISpatial.h"
 #include "../xr_3da/Engine.h"
-#include "../xr_3da/render.h"
-
-#ifdef DEBUG
-#include "../xrengine/xr_object.h"
-#include "../xrengine/PS_Instance.h"
-#endif
+#include "../xr_3da/Render.h"
 
 ISpatial_DB* g_SpatialSpace = nullptr;
 ISpatial_DB* g_SpatialSpacePhysic = nullptr;
@@ -264,28 +259,6 @@ void ISpatial_DB::insert(ISpatial* S)
 
     if (!S->spatial.node_ptr) // only if unregistered
     {
-#ifdef DEBUG
-        stat_insert.Begin();
-#endif
-
-#ifdef DEBUG
-        BOOL bValid = _valid(S->spatial.sphere.R) && _valid(S->spatial.sphere.P);
-        if (!bValid)
-        {
-            CObject* O = smart_cast<CObject*>(S);
-            if (O)
-                FATAL("Invalid OBJECT position or radius (%s)", O->cName().c_str());
-            else
-            {
-                CPS_Instance* P = smart_cast<CPS_Instance*>(S);
-                if (P)
-                    FATAL("Invalid PS spatial position{%3.2f,%3.2f,%3.2f} or radius{%3.2f}", VPUSH(S->spatial.sphere.P), S->spatial.sphere.R);
-                else
-                    FATAL("Invalid OTHER spatial position{%3.2f,%3.2f,%3.2f} or radius{%3.2f}", VPUSH(S->spatial.sphere.P), S->spatial.sphere.R);
-            }
-        }
-#endif
-
         object_track[S->spatial.dbg_name.c_str()] += 1;
 
         if (verify_sp(S, m_center, m_bounds))
@@ -301,14 +274,6 @@ void ISpatial_DB::insert(ISpatial* S)
             // Object outside our DB, put it into root node and hack bounds
             // Object will reinsert itself until fits into "real", "controlled" space
 
-            /*
-            if (0 == m_root)	// KD: временная затычка - непонятно, почему может не быть кости
-            {
-                m_root = _node_create();
-                m_root->_init(NULL);
-            }
-            */
-
             m_root->_insert(S);
             S->spatial.node_center.set(m_center);
             S->spatial.node_radius = m_bounds;
@@ -316,10 +281,6 @@ void ISpatial_DB::insert(ISpatial* S)
 
         S->spatial.sector_id = IRender_Sector::INVALID_SECTOR_ID;
         S->spatial.type |= STYPEFLAG_INVALIDSECTOR;
-
-#ifdef DEBUG
-        stat_insert.End();
-#endif
     }
 }
 
@@ -365,10 +326,6 @@ void ISpatial_DB::remove(ISpatial* S)
 
     if (S->spatial.node_ptr) // only if registered
     {
-#ifdef DEBUG
-        stat_remove.Begin();
-#endif
-
         object_track[S->spatial.dbg_name.c_str()] -= 1;
 
         ISpatial_NODE* N = S->spatial.node_ptr;
@@ -380,10 +337,6 @@ void ISpatial_DB::remove(ISpatial* S)
         // Recurse
         if (N->_empty())
             _remove(N->parent, N);
-
-#ifdef DEBUG
-        stat_remove.End();
-#endif
     }
 }
 

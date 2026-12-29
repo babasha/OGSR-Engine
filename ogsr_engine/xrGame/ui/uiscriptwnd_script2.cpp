@@ -1,4 +1,4 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 
 // UI-controls
 #include "UIListWnd.h"

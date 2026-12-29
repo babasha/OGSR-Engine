@@ -33,6 +33,14 @@ __declspec(dllexport) int Ed_Init(const char* extra_params);
 // The host must call Ed_Resize when that panel changes size.
 __declspec(dllexport) int Ed_InitEx(void* parent_hwnd, int width, int height, const char* extra_params);
 
+// Headless boot: same boot sequence as Ed_Init, but the window handed
+// to Device is created without WS_VISIBLE and never shown: no taskbar entry,
+// no WM_ACTIVATE, nothing to make Device.b_is_Active (device.cpp) ever become
+// true, so CRenderDevice::on_idle's render half stays permanently unreachable.
+// Unlike Ed_InitEx, this does NOT force b_is_Active on. Call Ed_RenderFrame /
+// Ed_Shutdown exactly as with Ed_Init.
+__declspec(dllexport) int Ed_InitHeadless(const char* extra_params);
+
 // Resize the embedded render surface (host panel resized). No-op unless embedded.
 __declspec(dllexport) void Ed_Resize(int width, int height);
 

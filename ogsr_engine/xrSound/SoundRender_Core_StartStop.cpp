@@ -13,7 +13,9 @@ void CSoundRender_Core::i_start(CSoundRender_Emitter* E)
     float Ptest = E->priority();
     float Ptarget = flt_max;
     CSoundRender_Target* T = 0;
-    for (u32 it = 0; it < s_targets.size(); it++)
+    // snd_voices: only the first that many targets mix (update() sends the rest's emitters back to simulating)
+    const u32 voices = u32(_min(int(s_targets.size()), _max(snd_voices, 1)));
+    for (u32 it = 0; it < voices; it++)
     {
         CSoundRender_Target* Ttest = s_targets[it];
         if (Ttest->priority < Ptarget)
@@ -54,7 +56,8 @@ BOOL CSoundRender_Core::i_allow_play(CSoundRender_Emitter* E)
 {
     // Search available target
     float Ptest = E->priority();
-    for (u32 it = 0; it < s_targets.size(); it++)
+    const u32 voices = u32(_min(int(s_targets.size()), _max(snd_voices, 1)));
+    for (u32 it = 0; it < voices; it++)
     {
         CSoundRender_Target* T = s_targets[it];
         if (T->priority < Ptest)

@@ -83,8 +83,13 @@ public:
     }
     IC void GoActive()
     {
+#ifdef __SWITCH__
+        while (m_self_active && m_self_active->m_self_active && !m_self_active->m_flags.is_active())
+            m_self_active = m_self_active->m_self_active;
+#else
         while (!m_self_active->m_flags.is_active())
             m_self_active = m_self_active->m_self_active;
+#endif
     }
     IC void Merge(CPHIsland* island)
     {
@@ -93,6 +98,12 @@ public:
         CPHIsland* second_island = island->DActiveIsland();
         if (first_island == second_island)
             return;
+#ifdef __SWITCH__
+        // Crash 01737593558 (30-09): second_island->m_joints_tail was null here (an island that was never Init()-ed, or the
+        // m_self_active chain ran off its end). Without SEH on this platform that is a hard crash, so refuse the merge.
+        if (!first_island || !second_island || !first_island->m_joints_tail || !second_island->m_joints_tail)
+            return;
+#endif
 
         *(second_island->m_joints_tail) = first_island->firstjoint;
         first_island->firstjoint = second_island->firstjoint;

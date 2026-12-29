@@ -2,9 +2,8 @@
 #include "UIStatic.h"
 #include "UIWndCallback.h"
 
-class CUIGlobalMapSpot;
-class CUIMapWnd;
-
+// 13-10-2026: CUIGlobalMap and CUILevelMap (the legacy PDA map's pictures) went with CUIMapWnd; the PDA map is the
+// RmlUi screen's (ui_rml_pda.cpp). What is left is the HUD minimap's.
 class CUICustomMap : public CUIStatic, public CUIWndCallback
 {
 protected:
@@ -67,75 +66,6 @@ protected:
     virtual void UpdateSpots(){};
 };
 
-class CUIGlobalMap : public CUICustomMap
-{
-    typedef CUICustomMap inherited;
-
-private:
-    CUIMapWnd* m_mapWnd{};
-
-    float m_min_zoom{};
-    float m_max_zoom{};
-
-public:
-    CUIGlobalMap(CUIMapWnd* pMapWnd);
-    virtual ~CUIGlobalMap();
-
-    virtual Fvector2 ConvertRealToLocal(const Fvector2& src, bool for_drawing); // pixels->pixels (relatively own left-top pos)
-
-    IC void SetMinZoom(float zoom) { m_min_zoom = zoom; }
-    IC float GetMinZoom() const { return m_min_zoom; }
-    IC void SetMaxZoom(float zoom) { m_max_zoom = zoom; }
-    IC float GetMaxZoom() const { return m_max_zoom; }
-
-    virtual void Init(shared_str name, CInifile& gameLtx, LPCSTR sh_name);
-    virtual bool OnMouse(float x, float y, EUIMessages mouse_action);
-
-    CUIMapWnd* MapWnd() const { return m_mapWnd; }
-
-    void MoveWndDelta(const Fvector2& d);
-
-    float CalcOpenRect(const Fvector2& center_point, Frect& map_desired_rect, float tgt_zoom) const;
-
-    void ClipByVisRect();
-
-    virtual void Update();
-    virtual void DrawText();
-};
-
-class CUILevelMap : public CUICustomMap
-{
-    typedef CUICustomMap inherited;
-
-    CUIMapWnd* m_mapWnd{};
-    Frect m_GlobalRect{}; // virtual map size (meters)
-
-    CUILevelMap(const CUILevelMap&) = delete;
-    CUILevelMap& operator=(const CUILevelMap&) = delete;
-
-public:
-    CUILevelMap(CUIMapWnd*);
-    virtual ~CUILevelMap();
-
-    virtual void Init(shared_str name, CInifile& gameLtx, LPCSTR sh_name);
-
-    const Frect& GlobalRect() const { return m_GlobalRect; }
-
-    virtual void Draw();
-    virtual void Update();
-    virtual bool OnMouse(float x, float y, EUIMessages mouse_action);
-
-    virtual void SendMessage(CUIWindow* pWnd, s16 msg, void* pData);
-
-    // Frect CalcWndRectOnGlobal();
-    CUIMapWnd* MapWnd() const { return m_mapWnd; }
-
-    virtual void OnFocusLost();
-
-protected:
-    virtual void UpdateSpots();
-};
-
 class CUIMiniMap : public CUICustomMap
 {
     typedef CUICustomMap inherited;
@@ -151,6 +81,19 @@ public:
     virtual bool NeedShowPointer(Frect r);
     virtual bool IsRectVisible(Frect r);
 
+    // ⭐06-10, the RmlUi HUD's round radar: the circle fills the box on any aspect.
+    // The ZP code takes the radius from the box WIDTH in UI units, which a wide
+    // screen squeezes (1024 across any width), so on 16:9 the circle came out at 75%
+    // of a square box; and it measured spot distances in those squeezed units too.
+    // With this on, the radius is half the box HEIGHT and distances are corrected
+    // by kx. Off (zone_map.xml rounded="1" of other mods): the ZP behaviour as it was.
+    void SetRoundFill(bool b) { m_round_fill = b; }
+
 protected:
     virtual void UpdateSpots();
+
+private:
+    bool m_round_fill{};
+    float RoundRadius();
+    float RoundDist(const Fvector2& a, const Fvector2& b) const;
 };

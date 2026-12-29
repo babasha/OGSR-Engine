@@ -1,5 +1,5 @@
 #pragma once
-#include "../BaseMonster/base_monster.h"
+#include "../basemonster/base_monster.h"
 #include "../controlled_entity.h"
 #include "script_export_space.h"
 
@@ -20,7 +20,6 @@ public:
     virtual bool ability_can_drag() { return true; }
 
 private:
-    bool ConeSphereIntersection(Fvector ConeVertex, float ConeAngle, Fvector ConeDir, Fvector SphereCenter, float SphereRadius);
 
     DECLARE_SCRIPT_REGISTER_FUNCTION
 };

@@ -6,7 +6,7 @@
 //	Description : Script game object class script export
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "script_game_object.h"
 #include "ai_space.h"
 #include "script_engine.h"
@@ -16,9 +16,9 @@
 #include "ai/stalker/ai_stalker.h"
 #include "stalker_animation_manager.h"
 #include "stalker_planner.h"
-#include "weapon.h"
-#include "inventory.h"
-#include "customzone.h"
+#include "Weapon.h"
+#include "Inventory.h"
+#include "CustomZone.h"
 #include "patrol_path_manager.h"
 #include "object_handler_planner.h"
 #include "object_handler_space.h"
@@ -30,8 +30,7 @@
 #include "stalker_movement_manager.h"
 #include "movement_manager_space.h"
 #include "detail_path_manager_space.h"
-#include "level_debug.h"
-#include "ai/monsters/BaseMonster/base_monster.h"
+#include "ai/monsters/basemonster/base_monster.h"
 #include "trade_parameters.h"
 #include "script_ini_file.h"
 #include "sound_player.h"
@@ -368,10 +367,6 @@ void CScriptGameObject::set_dest_level_vertex_id(u32 level_vertex_id)
     {
         if (!ai().level_graph().valid_vertex_id(level_vertex_id))
         {
-#ifdef DEBUG
-            ai().script_engine().script_log(ScriptStorage::eLuaMessageTypeError, "CAI_Stalker : invalid vertex id being setup by action %s!",
-                                            stalker->brain().CStalkerPlanner::current_action().m_action_name);
-#endif
             return;
         }
         THROW2(stalker->movement().restrictions().accessible(level_vertex_id), *stalker->cName());
@@ -456,16 +451,6 @@ void CScriptGameObject::set_mental_state(EMentalState mental_state)
         ai().script_engine().script_log(ScriptStorage::eLuaMessageTypeError, "CAI_Stalker : cannot access class member movement!");
     else
     {
-#ifdef DEBUG
-        if (mental_state != eMentalStateDanger)
-        {
-            if (stalker->brain().current_action_id() == StalkerDecisionSpace::eWorldOperatorCombatPlanner)
-            {
-                ai().script_engine().script_log(ScriptStorage::eLuaMessageTypeError, "CAI_Stalker : set_mental_state is used during universal combat!");
-                return;
-            }
-        }
-#endif // DEBUG
         stalker->movement().set_mental_state(mental_state);
     }
 }
@@ -831,16 +816,10 @@ Fvector CScriptGameObject::head_orientation() const
 
 void CScriptGameObject::info_add(LPCSTR text)
 {
-#ifdef DEBUG
-    DBG().object_info(&object(), this).add_item(text, D3DCOLOR_XRGB(255, 0, 0), 0);
-#endif
 }
 
 void CScriptGameObject::info_clear()
 {
-#ifdef DEBUG
-    DBG().object_info(&object(), this).clear();
-#endif
 }
 
 void CScriptGameObject::jump(const Fvector& position, float factor)

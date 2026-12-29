@@ -2,19 +2,6 @@
 
 #include "animation_motion.h"
 //*** Run-time Blend definition *******************************************************************
-#ifdef DEBUG
-class bnon_copy
-{
-protected:
-    bnon_copy() {}
-
-protected:
-    bnon_copy(const bnon_copy&) {}
-
-protected:
-    const bnon_copy& operator=(const bnon_copy&) { return *this; }
-};
-#endif
 class CBlend
 {
 public:
@@ -24,6 +11,23 @@ public:
         //		eFixed,
         eAccrue,
         eFalloff,
+        // ⭐The weight belongs to whoever started this blend.
+        //
+        // Every other state owns blendAmount: eAccrue ramps it up on a curve,
+        // eFalloff ramps it down and then frees the slot. That is the right
+        // model for "play this cycle now, cross-fade out the last one", and it
+        // is the only model the engine had -- which is why a caller that wants
+        // several cycles alive at once with CONTINUOUS weights (a blend space:
+        // idle/walk/run held together, weights following speed) could not have
+        // one. Writing blendAmount from outside works for exactly one frame;
+        // the next LL_UpdateTracks overwrites it from the curve.
+        //
+        // In this state update() advances the clip's TIME and touches nothing
+        // else, so blendAmount, and with it the whole mix, is an input rather
+        // than an output. The slot is then never freed on its own either --
+        // there is no curve left to reach zero -- so the owner must release it
+        // with LL_CloseCycle. That is the trade: full control, manual cleanup.
+        eManual,
         eFORCEDWORD = u32(-1)
     };
 
@@ -62,42 +66,8 @@ public:
     IC void set_free_state() { blend = eFREE_SLOT; }
     IC void set_accrue_state() { blend = eAccrue; }
     IC void set_falloff_state() { blend = eFalloff; }
+    IC void set_manual_state() { blend = eManual; }
     IC void set(const CBlend& r) { *this = r; }
-#ifdef DEBUG
-    CBlend()
-        :
-
-          blendAmount(0), timeCurrent(0), timeTotal(0), motionID(), bone_or_part(0), channel(0), blend(eFREE_SLOT), blendAccrue(0), blendFalloff(0), blendPower(0), speed(0),
-          playing(0), stop_at_end_callback(0), stop_at_end(0), fall_at_end(0), Callback(0), CallbackParam(0), dwFrame(0)
-    {}
-
-    CBlend(const CBlend& r) { *this = r; }
-
-    const CBlend& operator=(const CBlend& r)
-    {
-        VERIFY(r.blend_state() != eFREE_SLOT);
-        blendAmount = r.blendAmount;
-        timeCurrent = r.timeCurrent;
-        timeTotal = r.timeTotal;
-        motionID = r.motionID;
-        bone_or_part = r.bone_or_part;
-        channel = r.channel;
-        blend = r.blend;
-        blendAccrue = r.blendAccrue;
-        blendFalloff = r.blendFalloff;
-        blendPower = r.blendPower;
-        speed = r.speed;
-        playing = r.playing;
-        stop_at_end_callback = r.stop_at_end_callback;
-        stop_at_end = r.stop_at_end;
-        fall_at_end = r.fall_at_end;
-        Callback = r.Callback;
-        CallbackParam = r.CallbackParam;
-        dwFrame = r.dwFrame;
-        return *this;
-    }
-
-#endif
 };
 
 IC void CBlend::update_play(float dt, PlayCallback _Callback)
@@ -193,6 +163,10 @@ IC bool CBlend::update(float dt, PlayCallback _Callback)
         if (update_falloff(dt))
             return true;
         break;
+    // Time runs, weight does not: the mix is being driven from outside. Never
+    // returns true -- a manual blend is released by its owner, not by a curve
+    // reaching zero (see eManual).
+    case eManual: update_time(dt); break;
     default: NODEFAULT;
     }
     return false;

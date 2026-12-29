@@ -1,7 +1,7 @@
 #pragma once
 
-#include "../xrcdb/xr_collide_defs.h"
-#include "render.h"
+#include "../xrCDB/xr_collide_defs.h"
+#include "Render.h"
 #include "pure_relcase.h"
 #include "xr_object.h"
 
@@ -78,6 +78,16 @@ public:
             if (item.O && !item.O->getDestroy() && positive(item.fuzzy))
                 R.push_back(item.O);
         }
+    }
+    // for the instruments: -1 not in the eye frustum, 0 in it but no ray gets
+    // to it, 1 seen
+    int feel_vision_state(const CObject* _O)
+    {
+        std::shared_lock lock{lock_visible};
+        for (const auto& item : feel_visible)
+            if (item.O == _O)
+                return positive(item.fuzzy) ? 1 : 0;
+        return -1;
     }
     Fvector feel_vision_get_vispoint(const CObject* _O)
     {

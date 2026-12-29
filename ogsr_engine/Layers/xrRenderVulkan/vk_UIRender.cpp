@@ -8,10 +8,11 @@
 // xrRenderVulkan - vkUIRender: real IUIRender implementation.
 //
 // Adapted from the monolith UI render path. Differences worth knowing about:
-// RCache.m_Cmd is replaced by the global g_VkUI_FrameCmd (set by
-// CRender::Begin per frame), the RCache.stat.{calls,verts} counters are
-// dropped (we throttle our own logs locally), and we go through IVkUIShader
-// (vk_ui_shader.h) for descriptor-set lookup.
+// nothing here records into a command buffer -- vertices go into the frame's
+// ring slot and every draw/scissor into VulkanUI's deferred queue, replayed by
+// CRender::End (VulkanUI::ReplayDeferredUI); the RCache.stat.{calls,verts}
+// counters are dropped, and we go through IVkUIShader (vk_ui_shader.h) for
+// descriptor-set lookup.
 //
 // Vertex format: FVF::TL = vec4 pos + u32 color + vec2 uv = 28 bytes.
 // pttTL = 4-component pos + colour + uv (UI default).
@@ -32,8 +33,26 @@
 // Tracks the last UI shader passed to SetShader so vkUISequenceVideoItem
 // can grab it inside CaptureTexture (R4 equivalent: RCache.get_ActiveTexture(0)).
 IVkUIShader* g_pLastVkUIShader = nullptr;
+int g_vk_ui_dump = 0;   // vk_ui_dump: log every UI draw of one frame
 
 namespace {
+
+// vk_ui_dump: true for exactly one frame after the command (the next one, so it is a whole frame), then clears it.
+bool UIDumpThisFrame()
+{
+    static u32 s_dumpFrame = 0;
+    if (g_vk_ui_dump && !s_dumpFrame) s_dumpFrame = Device.dwFrame + 1;
+    if (s_dumpFrame && Device.dwFrame > s_dumpFrame) { s_dumpFrame = 0; g_vk_ui_dump = 0; }
+    return s_dumpFrame && Device.dwFrame == s_dumpFrame;
+}
+
+void ReportUIOverflow(const char* buffer)
+{
+    static u32 warnedFrame = ~0u;
+    if (warnedFrame == Device.dwFrame) return;
+    warnedFrame = Device.dwFrame;
+    Msg("![VK-UI] %s slot full, dropping UI work", buffer);
+}
 
 // A texture the caller handed us as pixels. See the note on DynTextureCreate in
 // Include/xrRender/UIRender.h: an atlas a font engine just rasterised has no
@@ -112,7 +131,11 @@ public:
         // The UI has no per-resource fence, so wait the device out -- destruction
         // happens at document teardown, not per frame, so the stall is not on any
         // hot path.
-        vkDeviceWaitIdle(VulkanHW.m_Device);
+        // ⚠Join the render thread FIRST: it may be inside vkQueueSubmit/Present
+        // for the previous frame, and vkDeviceWaitIdle requires every queue of the
+        // device to be externally synchronised.
+        RT_WaitIdle();
+        VK_DeviceWaitIdleLocked();
         if (dt->set != VK_NULL_HANDLE)
             vkFreeDescriptorSets(VulkanHW.m_Device, VulkanUI::s_DescriptorPool, 1, &dt->set);
         dt->tex.Destroy();
@@ -134,7 +157,11 @@ public:
         g_pLastVkUIShader = vkShader;
         if (vkShader) {
             m_CurrentTextureSet = vkShader->GetDescriptorSet();
-            if (m_CurrentTextureSet == VK_NULL_HANDLE) {
+            // No texture NAME at all (hud\crosshair): vertex colour only, as in R4 -- pure white.
+            const LPCSTR texName = vkShader->GetTextureName();
+            if (m_CurrentTextureSet == VK_NULL_HANDLE && (!texName || !texName[0]) && VulkanUI::s_PlainTextureSet != VK_NULL_HANDLE) {
+                m_CurrentTextureSet = VulkanUI::s_PlainTextureSet;
+            } else if (m_CurrentTextureSet == VK_NULL_HANDLE) {
                 m_CurrentTextureSet = VulkanUI::s_WhiteTextureSet;
                 static std::set<const void*> warned;
                 if (warned.insert(vkShader).second)
@@ -148,41 +175,30 @@ public:
 
     void SetAlphaRef(int) override { /* alpha handled by blend state */ }
 
+    // ⭐Every UI command is QUEUED and replayed by VulkanUI::ReplayDeferredUI, which opens the pass first --
+    // on the render thread for gameplay frames, on the main thread for menu/load frames. There was an
+    // immediate path too (record straight into the frame buffer once the scene was done); it went with the
+    // render-thread switch on 03-10. Its last bug is worth knowing: the pass opened only at the first DRAW, so
+    // a scissor set before any draw was dropped -- the minimap's screen-sized 'ui_nomap2' backing (50% alpha,
+    // clipped to the map) went out full-screen whenever the crosshair was hidden: "the image darkens when I
+    // sprint". The queue cannot do that: a scissor is replayed inside the pass, in order.
     void SetScissor(Irect* rect) override
     {
-        VkCommandBuffer cmd = g_VkUI_FrameCmd;
-        // ⚠Same gate as the draw path: a scissor set immediately would apply to
-        // the SCENE's commands when the UI runs before it, and the matching draw
-        // is going to be queued anyway. Keep the pair together.
-        if (!cmd || !VulkanUI::s_SceneDone) {
-            // Deferred: queue scissor change for replay.
-            if (VulkanUI::s_DeferredCmdCount < VulkanUI::MAX_DEFERRED_CMDS) {
-                auto& dcmd = VulkanUI::s_DeferredCmds[VulkanUI::s_DeferredCmdCount++];
-                if (rect) {
-                    dcmd.type = VulkanUI::DeferredUICmd::Scissor;
-                    dcmd.scissorRect.offset.x      = rect->x1;
-                    dcmd.scissorRect.offset.y      = rect->y1;
-                    dcmd.scissorRect.extent.width  = rect->x2 - rect->x1;
-                    dcmd.scissorRect.extent.height = rect->y2 - rect->y1;
-                } else {
-                    dcmd.type = VulkanUI::DeferredUICmd::ResetScissor;
-                }
-            } else { ++VulkanUI::s_FrameStats.droppedCmds; }
-            return;
+        if (UIDumpThisFrame()) {
+            if (rect) Msg("[VK-UI dump] f%u scissor %d,%d..%d,%d", Device.dwFrame, rect->x1, rect->y1, rect->x2, rect->y2);
+            else      Msg("[VK-UI dump] f%u scissor reset", Device.dwFrame);
         }
-
-        if (!VulkanUI::s_bUIPassActive) return;
+        VulkanUI::UISlot& q = VulkanUI::UI();   // main thread: the slot of the frame being extracted
+        if (q.count >= VulkanUI::MAX_DEFERRED_CMDS) return ReportUIOverflow("command");
+        auto& dcmd = q.cmds[q.count++];
         if (rect) {
-            VkRect2D scissor{};
-            scissor.offset.x      = rect->x1;
-            scissor.offset.y      = rect->y1;
-            scissor.extent.width  = rect->x2 - rect->x1;
-            scissor.extent.height = rect->y2 - rect->y1;
-            vkCmdSetScissor(cmd, 0, 1, &scissor);
+            dcmd.type = VulkanUI::DeferredUICmd::Scissor;
+            dcmd.scissorRect.offset.x      = rect->x1;
+            dcmd.scissorRect.offset.y      = rect->y1;
+            dcmd.scissorRect.extent.width  = rect->x2 - rect->x1;
+            dcmd.scissorRect.extent.height = rect->y2 - rect->y1;
         } else {
-            VkRect2D scissor{};
-            scissor.extent = Swapchain.m_Extent;
-            vkCmdSetScissor(cmd, 0, 1, &scissor);
+            dcmd.type = VulkanUI::DeferredUICmd::ResetScissor;
         }
     }
 
@@ -201,31 +217,26 @@ public:
     {
         m_PrimitiveType = primType;
         m_PointType     = pointType;
-        m_MaxVerts      = maxVerts;
+        m_MaxVerts      = 0;
         m_VertCount     = 0;
 
-        if (!VulkanUI::s_pMappedVB) { m_pWriteTL = nullptr; m_pWriteLIT = nullptr; return; }
+        if (!VulkanUI::s_pMappedVB || VulkanUI::UI().dead) { m_pWriteTL = nullptr; m_pWriteLIT = nullptr; return; }
 
         const u32 vertexSize    = (pointType == pttTL) ? sizeof(FVF::TL) : sizeof(FVF::LIT);
-        const u32 requiredBytes = maxVerts * vertexSize;
-
-        if (VulkanUI::s_UIVertexOffset + requiredBytes > VulkanUI::VERTEX_BUFFER_SIZE) {
-            // CORRUPTING wrap — the GPU hasn't yet consumed pending draws,
-            // resetting offset overwrites their vertex data. Bumping
-            // VERTEX_BUFFER_SIZE is the right fix; log so we know if we hit it.
-            static u32 lastWarnFrame = 0;
-            if (Device.dwFrame > lastWarnFrame + 60) {
-                Msg("![VK-UI] vertex buffer wrap mid-frame (size=%u, need=%u) — UI corruption likely",
-                    (u32)VulkanUI::VERTEX_BUFFER_SIZE, requiredBytes);
-                lastWarnFrame = Device.dwFrame;
-            }
-            VulkanUI::s_UIVertexOffset = 0;
-            ++VulkanUI::s_FrameStats.bufferWraps;
+        VulkanUI::UISlot& q = VulkanUI::UI();
+        // Some callers only estimate the count. Bound the actual writes.
+        m_MaxVerts = u32((VulkanUI::VERTEX_BUFFER_SIZE - q.vertexOffset) / vertexSize);
+        (void)maxVerts;
+        if (q.count >= VulkanUI::MAX_DEFERRED_CMDS) {
+            m_pWriteTL = nullptr;
+            m_pWriteLIT = nullptr;
+            m_MaxVerts = 0;
+            return ReportUIOverflow("command");
         }
 
         // Writes land in THIS frame-slot's ring region (s_VBBase) — see
         // VulkanUI::OnFrameBegin for the frames-in-flight discipline.
-        u8* base = static_cast<u8*>(VulkanUI::s_pMappedVB) + VulkanUI::s_VBBase + VulkanUI::s_UIVertexOffset;
+        u8* base = static_cast<u8*>(VulkanUI::s_pMappedVB) + q.vbBase + q.vertexOffset;
         if (pointType == pttTL) {
             m_pWriteTL      = reinterpret_cast<FVF::TL*>(base);
             m_pWriteTLStart = m_pWriteTL;
@@ -237,6 +248,15 @@ public:
 
     void PushPoint(float x, float y, float z, u32 C, float u, float v) override
     {
+        if (m_VertCount >= m_MaxVerts) {
+            if (m_pWriteTL || m_pWriteLIT) {
+                ReportUIOverflow("vertex");
+                m_pWriteTL = nullptr;
+                m_pWriteLIT = nullptr;
+                m_VertCount = 0;
+            }
+            return;
+        }
         if (m_PointType == pttTL) {
             if (m_pWriteTL) { m_pWriteTL->set(x, y, z, 1.0f, C, u, v); ++m_pWriteTL; ++m_VertCount; }
         } else if (m_PointType == pttLIT) {
@@ -249,7 +269,19 @@ public:
         const u32 vertCount = m_VertCount;
         if (vertCount == 0) { m_pWriteTL = nullptr; m_pWriteLIT = nullptr; return; }
 
-        VkCommandBuffer cmd = g_VkUI_FrameCmd;
+        // vk_ui_dump 1: every UI draw of the next frame, in order, with its vertex bounds (the scissor, not the
+        // bounds, is what clips it -- SetScissor dumps too). How the sprint veil was found: diff a frame against one.
+        if (UIDumpThisFrame() && m_PointType == pttTL && m_pWriteTLStart) {
+            float x0 = flt_max, y0 = flt_max, x1 = -flt_max, y1 = -flt_max;
+            for (u32 i = 0; i < vertCount; ++i) {
+                const Fvector4& p = m_pWriteTLStart[i].p;
+                x0 = _min(x0, p.x); y0 = _min(y0, p.y); x1 = _max(x1, p.x); y1 = _max(y1, p.y);
+            }
+            auto* vs = dynamic_cast<IVkUIShader*>(m_pCurrentShader);
+            Msg("[VK-UI dump] f%u draw prim %d verts %u rect %.0f,%.0f..%.0f,%.0f col %08x tex '%s' sh '%s'", Device.dwFrame, int(m_PrimitiveType), vertCount,
+                x0, y0, x1, y1, m_pWriteTLStart[0].color, vs ? vs->GetTextureName() : "<dyn>", vs ? vs->GetShaderName() : "");
+        }
+
         const u32 vertexSize = (m_PointType == pttTL) ? sizeof(FVF::TL) : sizeof(FVF::LIT);
 
         // Select the pipeline matching the requested primitive topology. R4 maps
@@ -259,54 +291,17 @@ public:
         if (m_PrimitiveType == IUIRender::ptLineList  && VulkanUI::s_PipelineLineList)  pipe = VulkanUI::s_PipelineLineList;
         else if (m_PrimitiveType == IUIRender::ptLineStrip && VulkanUI::s_PipelineLineStrip) pipe = VulkanUI::s_PipelineLineStrip;
 
-        // ⚠⚠"No command buffer" was NOT the only reason to defer, and the missing
-        // half was a crash: a UI draw issued BEFORE this frame's scene (the cursor
-        // sits at seqRender priority 1, the main menu at 5 -- and the menu is what
-        // renders the world) opened a render pass that the scene then recorded
-        // into. See VulkanUI::s_SceneDone and the note at the end of CRender::Render.
-        if (!cmd || !VulkanUI::s_SceneDone) {
-            // Deferred path: vertex data already in mapped buffer; queue draw.
-            if (VulkanUI::s_DeferredCmdCount < VulkanUI::MAX_DEFERRED_CMDS) {
-                auto& dcmd = VulkanUI::s_DeferredCmds[VulkanUI::s_DeferredCmdCount++];
-                dcmd.type               = VulkanUI::DeferredUICmd::Draw;
-                dcmd.vertexBufferOffset = VulkanUI::s_VBBase + VulkanUI::s_UIVertexOffset;  // absolute (ring slot)
-                dcmd.vertexCount        = vertCount;
-                dcmd.textureSet         = m_CurrentTextureSet;
-                dcmd.pipeline           = pipe;
-            } else { ++VulkanUI::s_FrameStats.droppedCmds; }
-            VulkanUI::s_FrameStats.totalVerts += vertCount;
-            VulkanUI::s_UIVertexOffset += vertCount * vertexSize;
-            m_pWriteTL = nullptr; m_pWriteLIT = nullptr; m_VertCount = 0;
-            return;
-        }
-
-        // Immediate path.
-        VulkanUI::FlushVertexBuffer();
-        if (!VulkanUI::s_bUIPassActive) VulkanUI::BeginUIPassInternal();
-        // ⚠⚠The pass can REFUSE to open (BeginUIPassInternal has four early-outs)
-        // and drawing anyway is not a missing quad, it is a fault: the validation
-        // layer calls it "vkCmdDraw(): must be issued inside an active render
-        // pass", and the frame dies a few commands later. 18-08.
-        if (!VulkanUI::s_bUIPassActive) {
-            m_pWriteTL = nullptr; m_pWriteLIT = nullptr; m_VertCount = 0;
-            return;
-        }
-        if (VulkanUI::s_Pipeline == VK_NULL_HANDLE) return;
-
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
-        float screenSize[2] = { (float)Device.dwWidth, (float)Device.dwHeight };
-        vkCmdPushConstants(cmd, VulkanUI::s_PipelineLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, 8, screenSize);
-
-        VkBuffer     vbs[]     = { VulkanUI::GetVertexBufferHandle() };
-        VkDeviceSize offsets[] = { VulkanUI::s_VBBase + VulkanUI::s_UIVertexOffset };
-        vkCmdBindVertexBuffers(cmd, 0, 1, vbs, offsets);
-
-        VkDescriptorSet texSet = (m_CurrentTextureSet != VK_NULL_HANDLE) ? m_CurrentTextureSet : VulkanUI::s_WhiteTextureSet;
-        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, VulkanUI::s_PipelineLayout, 0, 1, &texSet, 0, nullptr);
-
-        vkCmdDraw(cmd, vertCount, 1, 0, 0);
-
-        VulkanUI::s_UIVertexOffset += vertCount * vertexSize;
+        // Queued like everything else (see SetScissor): the vertices are already in this frame's ring slot.
+        VulkanUI::UISlot& q = VulkanUI::UI();
+        if (q.count < VulkanUI::MAX_DEFERRED_CMDS) {
+            auto& dcmd = q.cmds[q.count++];
+            dcmd.type               = VulkanUI::DeferredUICmd::Draw;
+            dcmd.vertexBufferOffset = q.vbBase + q.vertexOffset;  // absolute (ring slot)
+            dcmd.vertexCount        = vertCount;
+            dcmd.textureSet         = m_CurrentTextureSet;
+            dcmd.pipeline           = pipe;
+        } else ReportUIOverflow("command");
+        q.vertexOffset += vertCount * vertexSize;
         m_pWriteTL = nullptr; m_pWriteLIT = nullptr; m_VertCount = 0;
     }
 

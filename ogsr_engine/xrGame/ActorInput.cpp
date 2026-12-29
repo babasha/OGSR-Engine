@@ -1,27 +1,24 @@
-#include "stdafx.h"
-#include <dinput.h>
+#include "StdAfx.h"
+#include "xr_platform_keys.h"
 #include "Actor.h"
 #include "Torch.h"
 #include "trade.h"
-#include "../xr_3da/camerabase.h"
-#ifdef DEBUG
-#include "PHDebug.h"
-#endif
-#include "hit.h"
+#include "../xr_3da/CameraBase.h"
+#include "Hit.h"
 #include "PHDestroyable.h"
 #include "Car.h"
-#include "HudManager.h"
+#include "HUDManager.h"
 #include "UIGameSP.h"
-#include "inventory.h"
-#include "level.h"
+#include "Inventory.h"
+#include "Level.h"
 #include "game_cl_base.h"
 #include "xr_level_controller.h"
 #include "UsableScriptObject.h"
 #include "clsid_game.h"
-#include "actorcondition.h"
+#include "ActorCondition.h"
 #include "actor_input_handler.h"
 #include "string_table.h"
-#include "UI/UIStatic.h"
+#include "ui/UIStatic.h"
 #include "CharacterPhysicsSupport.h"
 #include "InventoryBox.h"
 #include "player_hud.h"
@@ -30,9 +27,9 @@
 #include "../xr_3da/xr_input.h"
 #include "CustomDetector.h"
 #include "WeaponKnife.h"
+#include "actor_aim_assist.h"
 #include "Missile.h"
 #include "PDA.h"
-#include "ui/UIPDAWnd.h"
 
 bool g_bAutoClearCrouch = true;
 extern int g_bHudAdjustMode;
@@ -331,6 +328,7 @@ void CActor::IR_OnMouseMove(int dx, int dy)
 
     CCameraBase* C = cameras[cam_active];
     float scale = (C->f_fov / g_fov) * psMouseSens * psMouseSensScale / 50.f / LookFactor;
+    scale *= AimAssist::look_factor(); // the pad's aim assist: slower over the target
     if (dx)
     {
         float d = float(dx) * scale;
@@ -401,10 +399,6 @@ extern bool g_bDisableAllInput;
 
 void CActor::ActorUse()
 {
-    auto pGameSP = smart_cast<CUIGameSP*>(HUD().GetUI()->UIGame());
-    if (auto Pda = GetPDA(); Pda && Pda->Is3DPDA() && psActorFlags.test(AF_3D_PDA) && pGameSP->PdaMenu->IsShown())
-        return;
-
     auto active_hud = smart_cast<CHudItem*>(inventory().ActiveItem());
     if (active_hud && active_hud->GetState() != CHudItem::eIdle && Core.Features.test(xrCore::Feature::busy_actor_restrictions))
         return;

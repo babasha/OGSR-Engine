@@ -70,10 +70,8 @@ private:
 private:
     bool m_call_script_callback;
 
-#ifdef USE_HEAD_BONE_PART_FAKE
 private:
     u32 m_script_bone_part_mask{};
-#endif // USE_HEAD_BONE_PART_FAKE
 
 private:
     float m_previous_speed;
@@ -162,14 +160,6 @@ public:
     IC CStalkerAnimationPair& legs();
     IC CStalkerAnimationPair& script();
     IC CAI_Stalker& object() const;
-
-#ifdef DEBUG
-private:
-    void add_animation_stats(const ANIMATION_ID& animation_id, const BLEND_ID* blend_id, bool just_started);
-
-public:
-    void add_animation_stats();
-#endif // DEBUG
 };
 
 #include "stalker_animation_manager_inline.h"

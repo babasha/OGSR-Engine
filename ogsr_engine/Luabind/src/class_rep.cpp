@@ -20,6 +20,7 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE
 // OR OTHER DEALINGS IN THE SOFTWARE.
 #include "stdafx.h"
+#include "xr_platform_seh.h"
 
 #include <luabind/detail/stack_utils.hpp>
 #include <luabind/luabind.hpp>
@@ -115,6 +116,7 @@ luabind::detail::class_rep::class_rep(LUABIND_TYPE_INFO type
 	m_self_ref.set(L);
 
 	m_instance_metatable = r->cpp_instance();
+	m_instance_metatable_nogc = r->cpp_instance_nogc();
 }
 
 luabind::detail::class_rep::class_rep(lua_State* L, const char* name)
@@ -152,6 +154,7 @@ luabind::detail::class_rep::class_rep(lua_State* L, const char* name)
 	m_self_ref.set(L);
 
 	m_instance_metatable = r->lua_instance();
+	m_instance_metatable_nogc = r->lua_instance(); // lua classes always finalize (__finalize, table ref)
 }
 
 // leaves object on lua stack
@@ -489,12 +492,6 @@ int luabind::detail::class_rep::constructor_dispatcher(lua_State* L)
 
 #endif
 
-#ifndef LUABIND_NO_EXCEPTIONS
-
-	try
-	{
-
-#endif
 		void* obj_rep;
 		void* held;
 
@@ -514,37 +511,6 @@ int luabind::detail::class_rep::constructor_dispatcher(lua_State* L)
 		detail::getref(L, crep->m_instance_metatable);
 		lua_setmetatable(L, -2);
 		return 1;
-
-#ifndef LUABIND_NO_EXCEPTIONS
-
-	}
-    
-    catch(const error&)
-    {
-    }
-	catch(const std::exception& e)
-	{
-		lua_pushstring(L, e.what());
-	}
-	catch(const char* s)
-	{
-		lua_pushstring(L, s);
-	}
-	catch(...)
-	{
-		{
-			string_class msg = crep->name();
-			msg += "() threw an exception";
-			lua_pushstring(L, msg.c_str());
-		}
-	}
-
-	// we can only reach this line if an exception was thrown
-	lua_error(L);
-	return 0; // will never be reached
-
-#endif
-
 }
 
 /*
@@ -652,7 +618,7 @@ int luabind::detail::class_rep::function_dispatcher(lua_State* L)
 	}
 
 #endif
-	__try
+	XR_SEH_TRY
 	{
 		const overload_rep& o = rep->overloads()[match_index];
 
@@ -661,7 +627,7 @@ int luabind::detail::class_rep::function_dispatcher(lua_State* L)
 		else
 			return o.call(L, force_static_call != 0);
 	}
-	__except(ExceptStackTrace("[luabind::detail::class_rep::function_dispatcher] stack trace:\n"))
+	XR_SEH_EXCEPT(ExceptStackTrace("[luabind::detail::class_rep::function_dispatcher] stack trace:\n"))
 	{
 		lua_pushstring(L, "[luabind::detail::class_rep::function_dispatcher] Caught unhandled exception!");
 	}
@@ -843,31 +809,8 @@ int luabind::detail::class_rep::super_callback(lua_State* L)
 			lua_error(L);
 		}
 
-			// TODO: should this be a warning or something?
-/*
-			// since the derived class is a lua class
-			// it may have reimplemented virtual functions
-			// therefore, we have to instantiate the Basewrapper
-			// if there is no basewrapper, throw a run-time error
-			if (!rep->overloads[match_index].has_wrapped_construct())
-			{
-				{
-					string_class msg = "Cannot derive from C++ class '";
-					msg += base->name();
-					msg += "'. It does not have a wrapped type";
-					lua_pushstring(L, msg.c_str());
-				}
-				lua_error(L);
-			}
-*/
 #endif
 
-#ifndef LUABIND_NO_EXCEPTIONS
-
-		try
-		{
-
-#endif
 			lua_pushvalue(L, lua_upvalueindex(2));
 			weak_ref backref(L, -1);
 			lua_pop(L, 1);
@@ -913,30 +856,6 @@ int luabind::detail::class_rep::super_callback(lua_State* L)
 			// the type has a wrapped type or not.
 			obj->set_destructor(base->destructor());
 			return 0;
-
-#ifndef LUABIND_NO_EXCEPTIONS
-
-		}
-        catch(const error&)
-        {
-        }
-        catch(const std::exception& e)
-		{
-			lua_pushstring(L, e.what());
-		}
-		catch(const char* s)
-		{
-			lua_pushstring(L, s);
-		}
-		catch(...)
-		{
-			string_class msg = base->m_name;
-			msg += "() threw an exception";
-			lua_pushstring(L, msg.c_str());
-		}
-		// can only be reached if an exception was thrown
-		lua_error(L);
-#endif
 	}
 
 	return 0;

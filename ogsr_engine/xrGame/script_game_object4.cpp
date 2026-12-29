@@ -2,7 +2,7 @@
 // script_game_object_trader.сpp :	функции для торговли и торговцев
 //////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "script_game_object.h"
 
 #include "script_zone.h"
@@ -17,7 +17,7 @@
 #include "sight_manager_space.h"
 #include "sight_control_action.h"
 #include "sight_manager.h"
-#include "inventoryBox.h"
+#include "InventoryBox.h"
 
 #include "WeaponBinoculars.h"
 #include "WeaponKnife.h"
@@ -235,22 +235,22 @@ bool CScriptGameObject::IsInvBoxEmpty()
 }
 // KD
 // functions for testing object class
-#include "car.h"
+#include "Car.h"
 #include "helicopter.h"
-#include "actor.h"
-#include "customoutfit.h"
-#include "customzone.h"
-#include "ai\monsters\basemonster\base_monster.h"
+#include "Actor.h"
+#include "CustomOutfit.h"
+#include "CustomZone.h"
+#include "ai/monsters/basemonster/base_monster.h"
 #include "Artifact.h"
 #include "medkit.h"
 #include "antirad.h"
-#include "scope.h"
-#include "silencer.h"
-#include "torch.h"
+#include "Scope.h"
+#include "Silencer.h"
+#include "Torch.h"
 #include "GrenadeLauncher.h"
 #include "searchlight.h"
 #include "WeaponAmmo.h"
-#include "grenade.h"
+#include "Grenade.h"
 #include "BottleItem.h"
 #include "WeaponMagazinedWGrenade.h"
 #include "WeaponShotgun.h"
@@ -385,7 +385,7 @@ float CScriptGameObject::GetCamFOV() { return g_fov; }
 
 void CScriptGameObject::SetCamFOV(float _fov) { g_fov = _fov; }
 
-#include "HudManager.h"
+#include "HUDManager.h"
 #include "UIGameSP.h"
 void CScriptGameObject::OpenInvBox(CScriptGameObject* obj)
 {

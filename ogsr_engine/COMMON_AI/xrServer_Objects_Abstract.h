@@ -9,21 +9,13 @@
 #pragma once
 
 #include "xrServer_Space.h"
-#ifdef XRGAME_EXPORTS
 #include "../../xrCDB/xrCDB.h"
-#else // XRGAME_EXPORTS
-#include "../xrCDB/xrCDB.h"
-#endif // XRGAME_EXPORTS
 #include "ShapeData.h"
 
 class NET_Packet;
 class CDUInterface;
 
-#ifndef XRGAME_EXPORTS
-#include "Sound.h"
-#endif
-
-#include "..\..\Include\xrRender\DrawUtils.h"
+#include "../../Include/xrRender/DrawUtils.h"
 
 #pragma warning(push)
 #pragma warning(disable : 4005)

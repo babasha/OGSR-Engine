@@ -7,39 +7,6 @@
 
 void CSoundRender_Emitter::fill_data(u8* _dest, u32 offset, u32 size)
 {
-    /*
-        Msg				("stream: %10s - %d",*source->fname,size);
-        CopyMemory	(_dest,&source->m_buffer.front()+offset,size);
-        return;
-    //*/
-    /*
-        Memory.mem_fill	(_dest,0,size);	// debug only
-        //	Msg			("stream: %10s - %d",*source->fname,size);
-        int				dummy;
-        ov_pcm_seek		(source->ovf,(psSoundFreq==sf_22K)?offset:offset/2);
-    //	ov_pcm_seek		(source->ovf,0);
-        char* dest		= (char*)_dest;
-        u32	left		= size;
-        while (left)
-        {
-            int ret		= ov_read(source->ovf,dest,left,0,2,1,&dummy);
-    //		Msg			("Part: %d - %d",left,ret);
-            if (ret==0){
-                ret=0;
-                break;
-            }if (ret>0){
-                left		-= ret;
-                dest		+= ret;
-            }else{
-                switch (ret){
-                case OV_HOLE:		Msg("OV_HOLE");		continue; break;
-                case OV_EBADLINK:	Msg("OV_EBADLINK"); continue; break;
-                }
-                break;
-            }
-        }
-    //	Msg			("Final: %d - %d",size,size-left);
-    /*/
     //*
     u32 line_size = SoundRender->cache.get_linesize();
     u32 line = offset / line_size;
@@ -53,7 +20,7 @@ void CSoundRender_Emitter::fill_data(u8* _dest, u32 offset, u32 size)
         // cache access
         if (SoundRender->cache.request(source()->CAT, line))
         {
-            source()->decompress(line, target->get_data());
+            source()->decompress(line, target);
         }
 
         // fill block
@@ -128,15 +95,9 @@ void CSoundRender_Emitter::fill_block(void* ptr, u32 size)
             {
                 rem = (m_cur_handle_cursor + bt_handle) - get_cursor(true);
 
-#ifdef DEBUG
-                Msg("reminder from prev source %d", rem);
-#endif // #ifdef DEBUG
                 fill_data(dest, get_cursor(false), rem);
                 move_cursor(rem);
             }
-#ifdef DEBUG
-            Msg("recurce from next source %d", size - rem);
-#endif // #ifdef DEBUG
             fill_block(dest + rem, size - rem);
         }
         else

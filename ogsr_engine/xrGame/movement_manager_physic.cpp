@@ -6,25 +6,19 @@
 //	Description : Movement manager : physic character movement
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "movement_manager.h"
 #include "PHMovementControl.h"
 #include "detail_path_manager.h"
-#include "level.h"
-#include "custommonster.h"
+#include "Level.h"
+#include "CustomMonster.h"
 #include "IColisiondamageInfo.h"
 
 
 // Lain: added
 #include "steering_behaviour.h"
 
-#ifdef DEBUG
-#include "PHDebug.h"
-#define DBG_PH_MOVE_CONDITIONS(c) c
-
-#else
 #define DBG_PH_MOVE_CONDITIONS(c)
-#endif
 
 #define DISTANCE_PHISICS_ENABLE_CHARACTERS 2.f
 
@@ -175,6 +169,29 @@ void CMovementManager::move_along_path(CPHMovementControl* movement_control, Fve
     dest_position = object().Position();
 
     float precision = 0.5f;
+
+    // ⚠While the server owns this creature's position, this whole function is
+    // the wrong answer, on either of its branches.
+    //
+    // dest_position is object().Position() -- what the server asserted for this
+    // tick -- and the caller writes whatever comes back out of here straight
+    // into the transform. Both branches below replace it: one with the physics
+    // capsule's position, the other with a step along the creature's OWN detail
+    // path. Either way the assertion is partly undone, every frame, and the
+    // creature walks at roughly a third of the speed it was ordered to while
+    // every counter on the server reads the full speed. Returning the position
+    // unchanged is what "the server says where this thing is" means.
+    //
+    // The capsule is still kept in sync by the move itself (net_MoveTo ->
+    // SetPosition), so when the claim lapses the creature carries on from where
+    // it actually is rather than snapping back to wherever it was left.
+    if (object().server_driven())
+    {
+        // Speed still has to be honest: SelectAnimation reads it, so reporting
+        // zero would have a walking creature play a standing animation.
+        m_speed = object().server_driven_speed();
+        return;
+    }
 
     // Если нет движения по пути
     if (!move_along_path())

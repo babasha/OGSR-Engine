@@ -13,22 +13,17 @@ struct XRCORE_API smem_value
     u8 value[];
 };
 
-// predicate for insertion - just a quick estimate
-IC bool smem_search(const smem_value* A, const smem_value* B)
-{
-    if (A->dwCRC < B->dwCRC)
-        return true;
-    if (A->dwCRC > B->dwCRC)
-        return false;
-    return A->dwSize < B->dwSize;
-};
 #pragma warning(default : 4200)
 
 //////////////////////////////////////////////////////////////////////////
 class XRCORE_API smem_container
 {
 private:
-    typedef xr_vector<smem_value*> cdb;
+    // Keyed by (CRC << 32 | size). This used to be a vector kept sorted by
+    // (CRC, size): every new entry memmoved half of it, and the motion keys of
+    // all stalker animations put ~10^5 entries there -- on the Switch a dog's
+    // first model_Create spent ~365 ms in these inserts (its .omf is 1 MB).
+    using cdb = std::unordered_multimap<u64, smem_value*, std::hash<u64>, std::equal_to<u64>, xr_allocator<std::pair<const u64, smem_value*>>>;
     xrCriticalSection cs;
     cdb container;
     bool bDisable{};
@@ -39,11 +34,13 @@ public:
     void dump();
     u32 stat_economy();
     bool disabled() const { return bDisable; }
-#ifdef PROFILE_CRITICAL_SECTIONS
-    smem_container() : cs(MUTEX_PROFILE_ID(smem_container)) {}
-#endif // PROFILE_CRITICAL_SECTIONS
 
-    smem_container(bool disable) { bDisable = disable; }
+    smem_container(bool disable)
+    {
+        bDisable = disable;
+        if (!bDisable)
+            container.reserve(1u << 17);
+    }
     ~smem_container();
 };
 XRCORE_API extern smem_container* g_pSharedMemoryContainer;

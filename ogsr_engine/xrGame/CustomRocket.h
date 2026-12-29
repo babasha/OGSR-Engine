@@ -62,9 +62,6 @@ public:
     //	Rocket Properties
     //////////////////////////////////////////////////////////////////////////
 public:
-#ifdef DEBUG
-    CGameObject* owner() { return m_pOwner; }
-#endif
     virtual void StartEngine();
     virtual void StopEngine();
     virtual void UpdateEngine();
@@ -147,10 +144,6 @@ protected:
 
     Fvector m_vPrevVel;
     float m_time_to_explode;
-#ifdef DEBUG
-    float gbg_rocket_speed1;
-    float gbg_rocket_speed2;
-#endif
 protected:
     virtual void StartEngineParticles();
     virtual void StopEngineParticles();

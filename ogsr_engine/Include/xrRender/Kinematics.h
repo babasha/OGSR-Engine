@@ -96,10 +96,6 @@ public:
     virtual IRenderVisual* dcast_RenderVisual() = 0;
     virtual IKinematicsAnimated* dcast_PKinematicsAnimated() = 0;
 
-    // debug
-#ifdef DEBUG
-    virtual void DebugRender(Fmatrix& XFORM) = 0;
-#endif
     virtual shared_str getDebugName() = 0;
 };
 

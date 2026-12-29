@@ -1,5 +1,5 @@
-#include "stdafx.h"
-#include <dinput.h>
+#include "StdAfx.h"
+#include "xr_platform_keys.h"
 #include "key_binding_registrator.h"
 #include "xr_level_controller.h"
 #include "../xr_3da/xr_input.h"

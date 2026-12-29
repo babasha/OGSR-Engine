@@ -9,9 +9,9 @@
 //	левая(верхняя) и центральная
 //=============================================================================
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "UIFrameLine.h"
-#include "../hudmanager.h"
+#include "../HUDManager.h"
 #include "UITextureMaster.h"
 
 //////////////////////////////////////////////////////////////////////////

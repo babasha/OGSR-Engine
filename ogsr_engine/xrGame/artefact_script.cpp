@@ -1,5 +1,5 @@
-#include "stdafx.h"
-#include "artifact.h"
+#include "StdAfx.h"
+#include "Artifact.h"
 #include "MercuryBall.h"
 #include "GraviArtifact.h"
 #include "BlackDrops.h"

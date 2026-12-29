@@ -15,12 +15,15 @@
 // PBM_ADD for lightning) inside the "Rain" pass, after Particles.
 
 #include "stdafx.h"
+#include "vk_env_light.h"
+#include "vk_render_view.h"
+#include "vk_env_snapshot.h"
 #include <thread>                  // Rain.h: max_desired_items uses hardware_concurrency
 #include <algorithm>               // std::clamp
 #include "vk_rain.h"
 #include "vk_Particles.h"          // EParticleBlendMode
 #include "vk_pass_particles.h"     // ParticlePass::GetPipeline/GetLayout/GetTextureSet
-#include "vk_pass_ssao.h"          // DeriveProjTerms (camera basis — Device.vCameraRight unverified on VK)
+#include "vk_pass_ssao.h"          // DeriveProjTerms (camera basis — RV().vCameraRight unverified on VK)
 #include "vk_buffer.h"
 #include "vk_command_buffer.h"
 #include "vk_R_Backend.h"          // CBackend (pass-through reference only)
@@ -41,6 +44,9 @@ extern float    ps_r2_no_details_radius;
 extern float    ps_r2_no_rain_radius;  // splash-free radius around the camera
 extern int      ps_r_rain_debug;       // r_rain_debug — solid red streaks (geometry vs texture triage)
 extern int      ps_r_rain_enable;      // r_rain — master rain on/off
+extern int      ps_r_rain_drops;       // r_rain_drops — max drops (0 = stock max_desired_items)
+extern int      ps_r_rain_rq_static;   // r_rain_rq_static — drop rays against the static level only
+extern int      ps_r_rain_hcache;      // r_rain_hcache — those static rays from a 0.5 m height cache (CEffect_Rain)
 extern float    ps_r_rain_sun;         // r_rain_sun — forward-scatter lobe on the sun/moon/lightning direction
 
 namespace {
@@ -133,23 +139,30 @@ struct DrawChunk { shared_str tex; EParticleBlendMode mode; u32 first; u32 count
 VK::CVulkanBuffer s_Ring[kFramesInFlight];
 bool              s_RingInit = false;
 u8*               s_RingBase = nullptr;   // mapped while Pass_Rain runs
-u32               s_VtxUsed  = 0;
-xr_vector<DrawChunk> s_Chunks;
-const VK::FrameContext* s_Ctx = nullptr;
+// Two-slot pipeline: what Rain_Extract (main) builds for a frame -- the chunk list, how much of the ring it used, the
+// "built for frame N" tag -- lives in that frame's slot, so extract of N+1 never clears the list Pass_Rain(N) is walking.
+struct RainSlot { xr_vector<DrawChunk> chunks; u32 vtxUsed = 0; u32 frame = u32(-1); bool raining = false; };
+RT::PerSlot<RainSlot> s_rainSlots;
+inline RainSlot& RS() { return s_rainSlots.cur(); }
+bool              s_ExtractOn = false;    // true only while Rain_Extract runs (what s_Ctx used to say)
+// 10-10 [VK Rain] cpu: the main thread paid +3.3 ms a frame in the rain on the Switch (v309: neither r_rain_rq_static nor
+// r_rain_drops moved it) -- where it goes, summed over 300 frames.
+u64 s_tCalc = 0, s_tDrops = 0, s_tSplash = 0, s_tBolt = 0, s_tMap = 0;
+u32 s_nRays = 0, s_nBorn = 0, s_nSplash = 0, s_nFrames = 0, s_nItems = 0, s_nProbe = 0;   // s_nProbe: height-cache misses (vertical rays)
 
 FVF::LIT* RingAlloc(u32 count, u32& first)
 {
-    if (!s_RingBase || s_VtxUsed + count > kRingVerts)
+    if (!s_RingBase || RS().vtxUsed + count > kRingVerts)
         return nullptr;
-    first = s_VtxUsed;
-    s_VtxUsed += count;
+    first = RS().vtxUsed;
+    RS().vtxUsed += count;
     return (FVF::LIT*)(s_RingBase + (size_t)first * kVtxStride);
 }
 
 void Commit(const shared_str& tex, EParticleBlendMode mode, u32 first, u32 count, u8 kind = 0)
 {
     if (count)
-        s_Chunks.push_back({ tex, mode, first, count, kind });
+        RS().chunks.push_back({ tex, mode, first, count, kind });
 }
 
 // CEffect_Rain::Render / CEffect_Thunderbolt::Render take a CBackend& they
@@ -202,8 +215,12 @@ public:
         if (factor < EPS_L)
             return;
 
+        owner.hcache = ps_r_rain_hcache != 0;   // 10-10: the static rays from the height cache (CEffect_Rain::RayPickCached)
         const float _drop_speed = ps_ssfx_rain_1.z;
-        const size_t desired_items = iFloor(min_desired_items + (factor * (max_desired_items - min_desired_items)));
+        // 10-10: r_rain_drops caps the count (every drop wrapping round the camera casts a ray, main thread)
+        const float maxItems = ps_r_rain_drops > 0 ? float(ps_r_rain_drops) : max_desired_items;
+        const float minItems = ps_r_rain_drops > 0 ? maxItems / 10.f : min_desired_items;
+        const size_t desired_items = iFloor(minItems + (factor * (maxItems - minItems)));
 
         constexpr float b_radius_wrap_sqr = _sqr(source_radius * 1.5f);
 
@@ -211,33 +228,42 @@ public:
         while (owner.items.size() < desired_items)
         {
             auto& one = owner.items.emplace_back();
-            owner.Born(one, source_radius, _drop_speed);
+            ++s_nBorn, owner.Born(one, source_radius, _drop_speed, ps_r_rain_rq_static ? collide::rqtStatic : collide::rqtBoth);
         }
+        // r_rain_drops lowered mid-rain: drop the excess (stock keeps them flying until the density falls)
+        if (ps_r_rain_drops > 0 && owner.items.size() > size_t(maxItems))
+            owner.items.resize(size_t(maxItems));
+        s_nItems = (u32)owner.items.size();
+        s_nProbe += owner.hprobes;   // 10-10: the height cache's misses so far this frame (births above)
+        owner.hprobes = 0;
 
         // build source plane
         Fplane src_plane;
         constexpr Fvector norm{0.f, -1.f, 0.f};
         Fvector upper;
-        upper.set(Device.vCameraPosition.x, Device.vCameraPosition.y + source_offset, Device.vCameraPosition.z);
+        upper.set(RV().vCameraPosition.x, RV().vCameraPosition.y + source_offset, RV().vCameraPosition.z);
         src_plane.build(upper, norm);
 
-        const Fvector& vEye = Device.vCameraPosition;
+        const Fvector& vEye = RV().vCameraPosition;
         u32 total_cnt = (u32)owner.items.size();
+        size_t kept = 0;
 
         for (auto& one : owner.items)
         {
-            if (one.dwTime_Hit < Device.dwTimeGlobal)
+            if (one.dwTime_Hit < RV().dwTimeGlobal)
                 owner.Hit(one.Phit);
 
-            if (one.dwTime_Life < Device.dwTimeGlobal)
+            if (one.dwTime_Life < RV().dwTimeGlobal)
             {
-                if (total_cnt <= desired_items)
-                    owner.Born(one, source_radius, _drop_speed);
-                else
-                    total_cnt--;
+                if (total_cnt > desired_items)
+                {
+                    --total_cnt;
+                    continue;
+                }
+                ++s_nBorn, owner.Born(one, source_radius, _drop_speed, ps_r_rain_rq_static ? collide::rqtStatic : collide::rqtBoth);
             }
 
-            const float dt = Device.fTimeDelta;
+            const float dt = RV().fTimeDelta;
             one.P.mad(one.D, one.fSpeed * dt);
 
             Fvector wdir;
@@ -263,7 +289,8 @@ public:
                         const float dist_sqr = one.P.distance_to_sqr(src_p);
                         float height = max_distance;
 
-                        if (owner.RayPick(src_p, one.D, height, collide::rqtBoth))
+                        ++s_nRays;
+                        if (owner.RayPickCached(src_p, one.D, height, ps_r_rain_rq_static ? collide::rqtStatic : collide::rqtBoth))
                         {
                             if (_sqr(height) <= dist_sqr)
                                 one.invalidate();                                       // need born
@@ -281,28 +308,36 @@ public:
                     }
                 }
             }
+            // Compact in place only after the first expired excess drop.
+            if (&one != &owner.items[kept])
+                owner.items[kept] = one;
+            ++kept;
         }
+        owner.items.resize(kept);
     }
 
     // ----- visualization (dxRainRender::Render over the ring) ---------------
     void Render(CBackend& /*unused*/, CEffect_Rain& owner) override
     {
-        if (!s_Ctx || !s_RingBase)
+        if (!s_ExtractOn || !s_RingBase)
             return;
 
         const float factor = g_pGamePersistent->Environment().CurrentEnv->rain_density;
-        if (factor < EPS_L || owner.items.empty())
+        if (factor < EPS_L)
             return;
 
-        const float _drop_len   = ps_ssfx_rain_1.x;
+        // Fixed 1/100 s shutter, independent of simulation dt. Keep the art limit in metres.
+        const float maxTrail = _max(0.f, ps_ssfx_rain_1.x);
+        const Fmatrix& clip = RV().mFullTransform;
+        const float aspect = float(RV().dwWidth) / float(_max(1u, RV().dwHeight));
         const float _drop_width = ps_ssfx_rain_1.y;
 
         const float factor_visual = factor / 2.f + .5f;
         // ssfx_rain_1.y is tuned for the SSFX refraction shader (0.02 m — the
         // refraction makes sub-pixel streaks visible). Our plain alpha quads
         // need ≥ ~1.5 px on screen or they vanish: widen with distance.
-        const float pixAngle = (Device.dwHeight > 0)
-            ? deg2rad(Device.fFOV) / float(Device.dwHeight) : 0.0012f;
+        const float pixAngle = (RV().dwHeight > 0)
+            ? deg2rad(RV().fFOV) / float(RV().dwHeight) : 0.0012f;
         const float minWidthPerMeter = pixAngle * 0.9f;   // ~1 px: thin streaks, not "tracers"
         // Colours. SSFX drop output = refracted background + hemi×brightness at
         // alpha 0.4 — the NET effect over the backdrop is a faint hemi-tinted
@@ -323,12 +358,13 @@ public:
         // A floor is kept (0.12) so drops never fully vanish side-on.
         Fvector sunD = E->sun_dir;
         sunD.normalize_safe();
-        const float fwd = -Device.vCameraDirection.dotproduct(sunD);   // +1 = looking INTO the light
+        const float fwd = -RV().vCameraDirection.dotproduct(sunD);   // +1 = looking INTO the light
         const float g = _max(0.f, fwd);
         const float lobe = ps_r_rain_sun * (0.12f + 0.88f * g * g * g);
-        u32 u_drop_color = color_rgba_f(_min(E->hemi_color.x * 0.6f + E->sun_color.x * lobe, 1.f),
-                                        _min(E->hemi_color.y * 0.6f + E->sun_color.y * lobe, 1.f),
-                                        _min(E->hemi_color.z * 0.6f + E->sun_color.z * lobe, 1.f),
+        const auto beam = VK::EnvLight::AuxiliarySunRadiance(E->sun_color.x, E->sun_color.y, E->sun_color.z);
+        u32 u_drop_color = color_rgba_f(_min(E->hemi_color.x * 0.6f + beam.x * lobe, 1.f),
+                                        _min(E->hemi_color.y * 0.6f + beam.y * lobe, 1.f),
+                                        _min(E->hemi_color.z * 0.6f + beam.z * lobe, 1.f),
                                         factor_visual * 0.32f);
         // Splashes stay alpha-blended (their texture alpha works): fog+hemi mix.
         const u32 u_splash_color = color_rgba_f(_min(E->fog_color.x + E->hemi_color.x * 0.4f, 1.f),
@@ -339,10 +375,10 @@ public:
             u_drop_color = color_rgba(255, 32, 32, 255);   // alpha 1.0 → solid-quad debug path
 
         CFrustum view;
-        Fmatrix vp = *s_Ctx->viewProj;
+        Fmatrix vp = RV().mFullTransform;
         view.CreateFromMatrix(vp, FRUSTUM_P_LRTB | FRUSTUM_P_FAR);
 
-        const Fvector& vEye = Device.vCameraPosition;
+        const Fvector& vEye = RV().vCameraPosition;
 
         // --- drop streaks: camera-facing quads, 6 verts each ---
         u32 first = 0;
@@ -355,13 +391,36 @@ public:
         {
             Fvector& pos_head = one.P;
             Fvector pos_trail;
-            pos_trail.mad(pos_head, one.D, -_drop_len * factor_visual);
+            const float length = _min(one.fSpeed * 0.01f, maxTrail);
+            if (length <= 0.f)
+                continue;
+            pos_trail.mad(pos_head, one.D, -length);
+
+            // Limit the projected segment to 1/25 of the image height. Solve
+            // for its 3D fraction before perspective division, including dz.
+            // The Fvector overload already divides by w. Use homogeneous inputs.
+            Fvector4 head, tail, point;
+            point.set(pos_head.x, pos_head.y, pos_head.z, 1.f);
+            clip.transform(head, point);
+            point.set(pos_trail.x, pos_trail.y, pos_trail.z, 1.f);
+            clip.transform(tail, point);
+            if (head.w <= 0.01f)
+                continue;
+            const float dx = (tail.x - head.x * (tail.w / head.w)) * aspect;
+            const float dy = tail.y - head.y * (tail.w / head.w);
+            const float extent = _sqrt(dx * dx + dy * dy);
+            constexpr float limit = 2.f / 25.f; // NDC
+            if (extent > limit * tail.w)
+            {
+                const float fraction = limit * head.w / (extent + limit * (head.w - tail.w));
+                pos_trail.mad(pos_head, one.D, -length * fraction);
+            }
 
             // Culling
             Fvector sC, lineD;
             float sR;
             sC.sub(pos_head, pos_trail);
-            lineD.normalize(sC);
+            lineD.set(one.D);
             sC.mul(.5f);
             sR = sC.magnitude();
             sC.add(pos_trail);
@@ -376,7 +435,8 @@ public:
             const float dist = camDir.magnitude();
             camDir.div(_max(dist, 0.01f));
             lineTop.crossproduct(camDir, lineD);
-            const float w = _max(_drop_width, dist * minWidthPerMeter);
+            // Limit physical diameter to 4 mm before the screen-space minimum.
+            const float w = _max(_min(_drop_width, 0.002f), dist * minWidthPerMeter);
             const u32 s = one.uv_set;
             P0.mad(pos_trail, lineTop, -w);
             P1.mad(pos_trail, lineTop, w);
@@ -391,14 +451,15 @@ public:
             out[vCount + 5].set(P3, u_drop_color, UV[s][3].x, UV[s][3].y);
             vCount += 6;
         }
-        s_VtxUsed -= (u32)owner.items.size() * 6 - vCount;   // return the unused tail
+        RS().vtxUsed -= (u32)owner.items.size() * 6 - vCount;   // return the unused tail
+        const u64 tDropsEnd = CPU::QPC_us();
         Commit("fx\\fx_rain", PBM_BLEND, first, vCount, /*kind*/ 2);
 
         // --- splash particles (detail model per active particle) ---
         if (!m_DM || !owner.particle_active)
             return;
 
-        const float dt = Device.fTimeDelta;
+        const float dt = RV().fTimeDelta;
         const u32 dmVerts = m_DM->EmitCount();
         Fmatrix mXform, mScale;
         u32 splashFirst = 0, splashCount = 0;
@@ -417,7 +478,7 @@ public:
             }
 
             if (view.testSphere_dirty(P->bounds.P, P->bounds.R)
-                && (fis_zero(ps_r2_no_details_radius) || Device.vCameraPosition.distance_to(P->bounds.P) > ps_r2_no_rain_radius))
+                && (fis_zero(ps_r2_no_details_radius) || RV().vCameraPosition.distance_to(P->bounds.P) > ps_r2_no_rain_radius))
             {
                 u32 f = 0;
                 FVF::LIT* dst = RingAlloc(dmVerts, f);
@@ -435,6 +496,8 @@ public:
             P = next;
         }
         Commit(m_DM->texture, PBM_BLEND, splashFirst, splashCount, /*kind*/ 1);
+        s_tSplash += CPU::QPC_us() - tDropsEnd;
+        s_nSplash += dmVerts ? splashCount / dmVerts : 0;
 
         static bool s_diag = false;
         if (!s_diag && vCount) {
@@ -486,12 +549,12 @@ public:
 
     void Render(CBackend& /*unused*/, CEffect_Thunderbolt& owner) override
     {
-        if (!s_Ctx || !s_RingBase || !owner.current)
+        if (!s_ExtractOn || !s_RingBase || !owner.current)
             return;
 
-        // Camera basis: Device.vCameraRight/Top are not maintained on the VK
+        // Camera basis: RV().vCameraRight/Top are not maintained on the VK
         // path — derive from the matrix that renders the frame.
-        const VK::ProjTerms pt = VK::DeriveProjTerms(*s_Ctx->viewProj);
+        const VK::ProjTerms pt = VK::DeriveProjTerms(RV().mFullTransform);
 
         // --- lightning model (UV v-anim like dxThunderboltRender) ---
         float dv = owner.lightning_phase * 0.5f;
@@ -562,18 +625,21 @@ public:
 // ===========================================================================
 namespace VK {
 
-void Pass_Rain(FrameContext& ctx)
+// RENDER_THREAD_PLAN step 8: the simulation tick (eff_Rain->Calculate: drop physics, ray-picks, splash spawn) and the
+// vertex build touch live game state, so they run here, in the PREPARE phase. Pass_Rain only draws the chunks.
+
+void Rain_Extract()
 {
+    RT_ASSERT_MAIN();
+    RS().chunks.clear(); RS().vtxUsed = 0; RS().frame = u32(-1); RS().raining = false;
     if (!ps_r_rain_enable) return;   // master off (r_rain 0): no drops/splashes/thunderbolt
-    if (ctx.cmd == VK_NULL_HANDLE || !ctx.viewProj || !ParticlePass::Ready()
-        || !g_pGameLevel || !g_pGamePersistent)
-        return;
+    if (!ParticlePass::Ready() || !g_pGameLevel || !g_pGamePersistent) return;
 
     CEnvironment& env = g_pGamePersistent->Environment();
     if (!env.eff_Rain || !env.eff_Thunderbolt)
         return;
 
-    // Cheap out: nothing falling, nothing flashing → skip the ring map.
+    // Cheap out: nothing falling, nothing flashing -> skip the ring map.
     const bool raining = env.CurrentEnv && env.CurrentEnv->rain_density > EPS_L;
 
     if (!s_RingInit) {
@@ -581,43 +647,84 @@ void Pass_Rain(FrameContext& ctx)
             s_Ring[i].Create(kRingBytes, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, VMA_MEMORY_USAGE_AUTO_PREFER_HOST);
         s_RingInit = true;
     }
+    CVulkanBuffer& ring = s_Ring[RV().ringSlot];
+    if (!ring.IsValid())
+        return;
+
+    s_ExtractOn = true;
+    const u64 t0 = CPU::QPC_us();
+    s_RingBase = (u8*)ring.Map();
+
+    if (s_RingBase)
+    {
+        u64 t1 = CPU::QPC_us(), t2 = t1, t3 = t1;
+        if (raining)
+        {
+            env.eff_Rain->Calculate();
+            t2 = CPU::QPC_us();
+            env.eff_Rain->Render(DummyBackend());
+            t3 = CPU::QPC_us();
+        }
+        env.eff_Thunderbolt->Render(DummyBackend());   // gated on stWorking inside
+        const u64 t4 = CPU::QPC_us();
+        ring.Flush();
+        ring.Unmap();
+        s_RingBase = nullptr;
+        if (raining)
+        {
+            s_tCalc += t2 - t1;
+            s_tDrops += t3 - t2;   // drops + splashes; the splashes alone in s_tSplash
+            s_tBolt += t4 - t3;
+            s_tMap += (t1 - t0) + (CPU::QPC_us() - t4);
+            if (++s_nFrames >= 300)
+            {
+                const float k = 1.f / (1000.f * float(s_nFrames));
+                Msg("[VK Rain] cpu per frame: calc %.2f ms (%.0f births + %.0f wrap rays, %.1f height-cache rays) | drops %.2f | splashes %.2f (%.0f) | bolt %.2f | map %.2f | %u drops",
+                    float(s_tCalc) * k, float(s_nBorn) / float(s_nFrames), float(s_nRays) / float(s_nFrames), float(s_nProbe) / float(s_nFrames), float(s_tDrops - s_tSplash) * k, float(s_tSplash) * k,
+                    float(s_nSplash) / float(s_nFrames), float(s_tBolt) * k, float(s_tMap) * k, s_nItems);
+                s_tCalc = s_tDrops = s_tSplash = s_tBolt = s_tMap = 0;
+                s_nRays = s_nBorn = s_nSplash = s_nFrames = s_nProbe = 0;
+            }
+        }
+    }
+    s_ExtractOn = false;
+    RS().frame   = RV().frameIndex;
+    RS().raining = raining;
+}
+
+void Pass_Rain(FrameContext& ctx)
+{
+    if (!ps_r_rain_enable) return;
+    if (ctx.cmd == VK_NULL_HANDLE || !ctx.viewProj || !ParticlePass::Ready()
+        || !g_pGameLevel || !g_pGamePersistent)
+        return;
+    if (RS().frame != RV().frameIndex || !s_RingInit)   // built by Rain_Extract for THIS frame, or nothing
+        return;
     CVulkanBuffer& ring = s_Ring[CommandManager.GetCurrentFrame()];
     if (!ring.IsValid())
         return;
 
-    s_Ctx = &ctx;
-    s_RingBase = (u8*)ring.Map();
-    s_VtxUsed = 0;
-    s_Chunks.clear();
-
-    if (s_RingBase)
-    {
-        // Simulation tick + vertex build. RenderLast's sync path equivalent:
-        // Calculate (drop physics, ray-picks, splash spawn) then Render.
-        if (raining)
-        {
-            env.eff_Rain->Calculate();
-            env.eff_Rain->Render(DummyBackend());
-        }
-        env.eff_Thunderbolt->Render(DummyBackend());   // gated on stWorking inside
-    }
-
-    if (!s_Chunks.empty())
+    if (!RS().chunks.empty())
     {
         VkPipelineLayout layout = ParticlePass::GetLayout();
 
         // Colour LOAD + depth LOAD (test, no write) — the shared overlay contract.
-        VK::BeginOverlayRendering(ctx.cmd, ctx, VK_ATTACHMENT_STORE_OP_DONT_CARE);
+        VK::BeginOverlayRendering(ctx.cmd, ctx, VK_ATTACHMENT_STORE_OP_NONE);
 
-        vkCmdPushConstants(ctx.cmd, layout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(Fmatrix), ctx.viewProj);
+        // ⚠ VERTEX|FRAGMENT, not VERTEX alone. The particle layout declares its range over
+    // BOTH stages, and a push must name EVERY stage of every range it overlaps — a
+    // subset is invalid (VUID-vkCmdPushConstants-offset-01796). Only reproduces in
+    // weather that actually draws, which is why it hid until a rainy validation run.
+    vkCmdPushConstants(ctx.cmd, layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                       0, sizeof(Fmatrix), ctx.viewProj);
         VkBuffer vbuf = ring.GetHandle();
         VkDeviceSize voff = 0;
         vkCmdBindVertexBuffers(ctx.cmd, 0, 1, &vbuf, &voff);
 
         VkPipeline lastPipe = VK_NULL_HANDLE;
-        for (const DrawChunk& ch : s_Chunks)
+        for (const DrawChunk& ch : RS().chunks)
         {
-            VkDescriptorSet set = ParticlePass::GetTextureSet(ch.tex.c_str());
+            VkDescriptorSet set = ParticlePass::GetTextureSetAsync(ch.tex.c_str(), nullptr);   // a first use loads behind the frame
             if (set == VK_NULL_HANDLE) {
                 // Once per name: a silently skipped chunk looks exactly like
                 // "drops don't render" — make the cause visible in the log.
@@ -633,6 +740,7 @@ void Pass_Rain(FrameContext& ctx)
                                              : ParticlePass::GetPipeline(ch.mode);
             if (want == VK_NULL_HANDLE)
                 continue;
+            if (want != lastPipe && !ParticlePass::BindOverlayInputs(ctx.cmd, want, *ctx.viewProj)) continue;
             if (want != lastPipe) { vkCmdBindPipeline(ctx.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, want); lastPipe = want; }
             vkCmdBindDescriptorSets(ctx.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &set, 0, nullptr);
             vkCmdDraw(ctx.cmd, ch.count, 1, ch.first, 0);
@@ -641,22 +749,14 @@ void Pass_Rain(FrameContext& ctx)
         vkCmdEndRendering(ctx.cmd);
     }
 
-    if (s_RingBase)
-    {
-        ring.Flush();
-        ring.Unmap();
-        s_RingBase = nullptr;
-    }
-    s_Ctx = nullptr;
-
-    // Periodic state line while raining (~every 10 s) — enough to diagnose
+    // Periodic state line while raining (~every 10 s) -- enough to diagnose
     // "no drops / no wetness" reports from the log alone, no debug flags.
-    if (raining) {
+    if (RS().raining && ES().CurrentEnv) {
         static u32 s_stateCd = 0;
         if (s_stateCd == 0) {
             s_stateCd = 600;
             Msg("[VK Rain] state: density=%.2f envWet=%.3f chunks=%u verts=%u",
-                env.CurrentEnv->rain_density, env.wetness_factor, (u32)s_Chunks.size(), s_VtxUsed);
+                ES().CurrentEnv->rain_density, ES().wetness_factor, (u32)RS().chunks.size(), RS().vtxUsed);
         } else --s_stateCd;
     }
 }
@@ -669,7 +769,7 @@ void RainPass_Destroy()
             s_Ring[i].Destroy();
         s_RingInit = false;
     }
-    s_Chunks.clear();
+    for (RainSlot& s : s_rainSlots.v) s.chunks.clear();
 }
 
 }  // namespace VK

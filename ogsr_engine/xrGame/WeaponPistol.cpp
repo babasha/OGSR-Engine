@@ -1,7 +1,7 @@
-#include "stdafx.h"
-#include "weaponpistol.h"
+#include "StdAfx.h"
+#include "WeaponPistol.h"
 #include "ParticlesObject.h"
-#include "actor.h"
+#include "Actor.h"
 #include "../xr_3da/x_ray.h"
 
 CWeaponPistol::CWeaponPistol(LPCSTR name) : CWeaponCustomPistol(name)

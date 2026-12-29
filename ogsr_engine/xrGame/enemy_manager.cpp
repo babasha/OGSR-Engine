@@ -6,7 +6,7 @@
 //	Description : Enemy manager
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "enemy_manager.h"
 #include "memory_manager.h"
 #include "visual_memory_manager.h"
@@ -16,11 +16,11 @@
 #include "ef_pattern.h"
 #include "ai_object_location.h"
 #include "level_graph.h"
-#include "level.h"
+#include "Level.h"
 #include "script_game_object.h"
 #include "ai_space.h"
 
-#include "actor.h"
+#include "Actor.h"
 #include "ai/stalker/ai_stalker.h"
 #include "movement_manager.h"
 #include "agent_manager.h"
@@ -29,12 +29,6 @@
 static const u32 ENEMY_INERTIA_TIME_TO_SOMEBODY = 3000;
 static const u32 ENEMY_INERTIA_TIME_TO_ACTOR = 0;
 static const u32 ENEMY_INERTIA_TIME_FROM_ACTOR = 6000;
-
-#ifdef DEBUG
-bool g_enemy_manager_second_update = false;
-#endif // DEBUG
-
-#define USE_EVALUATOR
 
 CEnemyManager::CEnemyManager(CCustomMonster* object)
 {
@@ -105,19 +99,6 @@ float CEnemyManager::evaluate(const CEntityAlive* object) const
     if (m_object->memory().visual().visible_now(object))
         penalty -= 1000.f;
 
-        // if object is actor and he/she sees us
-        //	if (actor) {
-        //		if (smart_cast<const CActor*>(object)->memory().visual().visible_now(m_object))
-        //			penalty			-= 900.f;
-        //	}
-        //	else {
-        //		// if object is npc and it sees us
-        //		const CCustomMonster	*monster = smart_cast<const CCustomMonster*>(object);
-        //		if (monster && monster->memory().visual().visible_now(m_object))
-        //			penalty			-= 300.f;
-        //	}
-
-#ifdef USE_EVALUATOR
     ai().ef_storage().non_alife().member_item() = 0;
     ai().ef_storage().non_alife().enemy_item() = 0;
     ai().ef_storage().non_alife().member() = m_object;
@@ -125,10 +106,6 @@ float CEnemyManager::evaluate(const CEntityAlive* object) const
 
     float distance = m_object->Position().distance_to_sqr(object->Position());
     return (penalty + distance / 100.f + ai().ef_storage().m_pfVictoryProbability->ffGetValue() / 100.f);
-#else // USE_EVALUATOR
-    float distance = m_object->Position().distance_to_sqr(object->Position());
-    return (1000.f * (visible ? 0.f : 1.f) + distance);
-#endif // USE_EVALUATOR
 }
 
 bool CEnemyManager::expedient(const CEntityAlive* object) const
@@ -281,10 +258,6 @@ void CEnemyManager::process_wounded(bool& only_wounded)
 
     if (only_wounded)
     {
-#if 0 // def DEBUG
-		if (g_enemy_manager_second_update)
-			Msg					("%6d ONLY WOUNDED LEFT %s",Device.dwTimeGlobal,*m_object->cName());
-#endif // DEBUG
         return;
     }
 

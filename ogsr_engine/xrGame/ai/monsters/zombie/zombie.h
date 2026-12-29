@@ -1,5 +1,5 @@
 #pragma once
-#include "../BaseMonster/base_monster.h"
+#include "../basemonster/base_monster.h"
 #include "../controlled_entity.h"
 #include "../ai_monster_bones.h"
 #include "../anim_triple.h"
@@ -50,12 +50,6 @@ public:
 
     bool fake_death_fall_down(); // return true if everything is ok
     void fake_death_stand_up();
-
-    /*
-    #ifdef DEBUG
-        virtual void	debug_on_key			(int key);
-    #endif
-    */
 
     DECLARE_SCRIPT_REGISTER_FUNCTION
 };

@@ -1,5 +1,5 @@
-#include "stdafx.h"
-#include "weaponsvd.h"
+#include "StdAfx.h"
+#include "WeaponSVD.h"
 #include "game_object_space.h"
 
 CWeaponSVD::CWeaponSVD(void) : CWeaponCustomPistol("SVD") {}

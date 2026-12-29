@@ -1,23 +1,49 @@
-#include "stdafx.h"
-#include "HUDmanager.h"
+#include "StdAfx.h"
+#include "HUDManager.h"
 #include "LevelGameDef.h"
 #include "ai_space.h"
 #include "ParticlesObject.h"
 #include "script_engine.h"
-#include "level.h"
+#include "Level.h"
 #include "game_cl_base.h"
 #include "../xr_3da/x_ray.h"
-#include "../xr_3da/gamemtllib.h"
+#include "../xr_3da/GameMtlLib.h"
 #include "PhysicsCommon.h"
 #include "level_sounds.h"
 #include "GamePersistent.h"
+#include "ai_house.h"
 
 BOOL CLevel::Load_GameSpecific_Before()
 {
     // AI space
     g_pGamePersistent->LoadTitle("st_loading_ai_objects");
 
+    // The static cover tree has been building on a worker since the alife phase
+    // (ai_space::load). This is the last point before Objects.Load spawns anything
+    // that could ask for a cover, so it is where the wait belongs -- by now the
+    // whole render phase has passed and there is normally nothing left to wait for.
+    {
+        CTimer _t; _t.Start();
+        ai().wait_cover_ready();
+        const float ms = _t.GetElapsed_ms_total();
+        if (ms > 1.f)
+            Msg("[load step]   static cover join: waited %.0f ms", ms);
+    }
+
+    // A network client has no local xrServer and no local ALife simulator — the
+    // world (ALife + game graph) lives on the server and is streamed to the client
+    // over the network, so the absence of ai().get_alife() here is expected for a
+    // pure client and must not fault. For a fused single-player host (Server !=
+    // nullptr) the ALife simulator is always constructed, so its absence there is
+    // still a genuine bug and keeps asserting.
+    if (!Server)
+        return (TRUE);
+
     ASSERT_FMT(ai().get_alife(), "ai().get_alife() does not exist!");
+
+    // the houses and their openings for the combat AI: from the cache, else
+    // baked on a worker -- the collision is loaded by now, and nothing fights yet
+    AIHouse::BakeStart();
 
     return (TRUE);
 }

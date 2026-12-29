@@ -14,6 +14,7 @@
 #include "xrUIXmlParser.h"
 #include "UIXmlInit.h"
 #include "string_table.h"
+#include "../ui_rml.h"
 
 UILoadingScreen::UILoadingScreen()
     : loadingProgress(nullptr), loadingProgressPercent(nullptr), loadingLogo(nullptr), loadingStage(nullptr), loadingHeader(nullptr), loadingTipNumber(nullptr),
@@ -58,6 +59,34 @@ void UILoadingScreen::Initialize()
     loadingLevelDescription = UIHelper::CreateStatic(uiXml, "loading_level_description", this, false);
 }
 
+// The gauge and the captions of loading.rml over the picture (ui_rml_load.cpp). The legacy ones go: in the 1024x768 stage the
+// level description ran to ten lines off the bottom of a 720p screen.
+//
+// Opened on the first call rather than in the constructor: CApplication::SetLoadingScreen deletes a second screen made while one
+// is up, and that one would have closed the document of the screen that stays -- only the registered one is ever called.
+bool UILoadingScreen::UseRml()
+{
+    if (rmlTried)
+        return rmlOverlay;
+    rmlTried = true;
+    rmlOverlay = UIRml::LoadScreenOpen();
+    if (rmlOverlay)
+    {
+        for (CUIWindow* w : {static_cast<CUIWindow*>(loadingProgress), static_cast<CUIWindow*>(loadingProgressPercent), static_cast<CUIWindow*>(loadingStage),
+                             static_cast<CUIWindow*>(loadingHeader), static_cast<CUIWindow*>(loadingTipNumber), static_cast<CUIWindow*>(loadingTip),
+                             static_cast<CUIWindow*>(loadingLevelName), static_cast<CUIWindow*>(loadingLevelDescription)})
+            if (w)
+                w->Show(false);
+    }
+    return rmlOverlay;
+}
+
+UILoadingScreen::~UILoadingScreen()
+{
+    if (rmlOverlay)
+        UIRml::LoadScreenClose();
+}
+
 void UILoadingScreen::Update(const int stagesCompleted, const int stagesTotal)
 {
     std::scoped_lock<decltype(loadingLock)> lock(loadingLock);
@@ -74,8 +103,16 @@ void UILoadingScreen::Update(const int stagesCompleted, const int stagesTotal)
         loadingProgressPercent->SetText(buf);
     }
 
+    const bool rml = UseRml(); // before Draw: it hides the legacy captions
+
     CUIWindow::Update();
     Draw();
+
+    if (rml)
+    {
+        UIRml::LoadScreenProgress(stagesTotal > 0 ? float(stagesCompleted) / float(stagesTotal) : 0.f);
+        UIRml::LoadScreenRender();
+    }
 }
 
 void UILoadingScreen::ForceFinish()
@@ -94,6 +131,9 @@ void UILoadingScreen::ForceFinish()
     }
 
     loadingProgress->m_inertion = prev;
+
+    if (UseRml())
+        UIRml::LoadScreenProgress(1.f);
 }
 
 void UILoadingScreen::SetLevelLogo(const char* name)
@@ -121,6 +161,12 @@ void UILoadingScreen::SetLevelText(const char* name)
         xr_sprintf(levelDescription, "%s_description", name);
         loadingLevelDescription->SetText(CStringTable().translate(levelDescription).c_str());
     }
+
+    if (UseRml())
+    {
+        xr_sprintf(levelDescription, "%s_description", name);
+        UIRml::LoadScreenLevel(CStringTable().translate(name).c_str(), CStringTable().translate(levelDescription).c_str());
+    }
 }
 
 void UILoadingScreen::SetStageTitle(const char* title)
@@ -129,6 +175,9 @@ void UILoadingScreen::SetStageTitle(const char* title)
 
     if (loadingStage)
         loadingStage->SetText(title);
+
+    if (UseRml())
+        UIRml::LoadScreenStage(title);
 }
 
 void UILoadingScreen::SetStageTip()

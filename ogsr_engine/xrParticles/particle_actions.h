@@ -31,7 +31,7 @@ class ParticleActions
     PAVec m_actions;
 
 public:
-    std::shared_mutex m_bLocked;
+    xrSharedMutex m_bLocked; // xrSyncronize.h: priority-inheriting on the Switch
 
     ParticleActions() { m_actions.reserve(4); }
     ~ParticleActions() { clear(); }

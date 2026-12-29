@@ -15,6 +15,7 @@
 
 #pragma once
 #include "vk_core.h"
+#include "../../xrCore/render_thread.h"
 #include <vulkan/vulkan.h>
 
 // Current frame's command buffer, set by CRender::Begin and reset by End.
@@ -35,30 +36,23 @@ namespace VulkanUI
     // machine needs to be able to say which one it took.
     void TraceUIPass(u32 lines);
 
-    // Per-frame ring rotation: selects this in-flight slot's vertex-buffer
-    // region and resets the write offset. MUST be called from CRender::Begin
-    // AFTER the slot's fence was waited — that's the proof the GPU finished
-    // reading this region (frames-in-flight discipline, same as the bone SSBO).
-    // Resetting the offset anywhere else (it used to happen in EndUIPass) lets
-    // the CPU overwrite vertex data the GPU is still reading → in Release the
-    // HUD flickered with alien fragments (font glyphs on the minimap etc.);
-    // Debug masked it by being too slow to outrun the GPU.
-    void OnFrameBegin(u32 frameSlot);
+    // Render thread, at the head of the frame (Begin_Render): a fresh command buffer has no rendering instance open, so the
+    // UI pass state is reset. The PRODUCER side (vertex ring region, write offset, draw queue) is per frame slot and is reset on
+    // the main thread by BeginExtract, after the ring slot's fence was waited (that wait is the proof the GPU finished reading
+    // the region -- frames-in-flight discipline, same as the bone SSBO).
+    void OnFrameBegin();
+
+    // TWO-SLOT PIPELINE: the PRODUCER side (the vertex ring region, the write offset, the draw queue) belongs to a frame
+    // slot. The main thread emits UI into the slot of the frame it extracts while the render thread replays the previous
+    // frame's from the other one. BeginExtract resets the extract slot and picks its ring region; it runs on the main thread
+    // for EVERY frame (a frame that never reaches End used to leave its count and offset behind).
+    void BeginExtract(u32 ringSlot, bool ringReady = true);   // ringReady false: the region may still be in the GPU's hands -- emit nothing
 
     // Exposed for vkUIRender — write target for PushPoint, drain for FlushPrimitive.
     extern void*           s_pMappedVB;
-    extern u32             s_UIVertexOffset;   // slot-relative write offset
-    extern u32             s_VBBase;           // byte base of this frame-slot's region
-    extern VkDescriptorSet s_WhiteTextureSet;
+    extern VkDescriptorSet s_WhiteTextureSet;   // olive: a texture that should be there and is not
+    extern VkDescriptorSet s_PlainTextureSet;   // pure white: a shader with no texture by design
     extern bool            s_bUIPassActive;
-    // ⚠⚠Has the scene of THIS frame been recorded yet? UI drawn before it must
-    // not open a render pass, because the scene would then record its barriers,
-    // its query resets and its own vkCmdBeginRendering INSIDE that pass -- and
-    // the frame dies a few commands later. Cleared per frame, raised at the end
-    // of CRender::Render. Until it is up, every UI draw takes the deferred queue
-    // and is replayed by CRender::End, on top of the finished image, which is
-    // both safe and where UI belongs anyway. See the note in CRender::Render.
-    extern bool            s_SceneDone;
     extern VkPipeline      s_Pipeline;          // TRIANGLE_LIST
     extern VkPipeline      s_PipelineLineList;   // LINE_LIST  (crosshair)
     extern VkPipeline      s_PipelineLineStrip;  // LINE_STRIP (UIWindow borders)
@@ -86,14 +80,14 @@ namespace VulkanUI
 
     };
     static const u32 MAX_DEFERRED_CMDS = 4096;
-    extern DeferredUICmd s_DeferredCmds[MAX_DEFERRED_CMDS];
-    extern u32           s_DeferredCmdCount;
-
-    // Stats — minimal counters; vkUIRender already does its own throttled logging.
-    struct FrameStats { u32 droppedCmds = 0; u32 bufferWraps = 0; u32 deferredCmds = 0; u32 deferredDraws = 0; u32 totalVerts = 0; };
-    extern FrameStats s_FrameStats;
-
-    // VertexBuffer accessor — vkUIRender::FlushPrimitive needs the VkBuffer handle.
-    VkBuffer GetVertexBufferHandle();
-    void     FlushVertexBuffer();
+    struct UISlot
+    {
+        DeferredUICmd cmds[MAX_DEFERRED_CMDS];
+        u32 count        = 0;
+        u32 vertexOffset = 0;   // slot-relative write offset
+        u32 vbBase       = 0;   // byte base of this frame region of the vertex ring
+        bool dead        = false;   // the region is not proven free (failed fence wait): UI emission is dropped for this frame
+    };
+    extern RT::PerSlot<UISlot> g_UISlots;
+    inline UISlot& UI() { return g_UISlots.cur(); }   // by role: extract writes its slot, End_Render replays its own
 }

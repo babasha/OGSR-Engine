@@ -1,4 +1,4 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "PHSkeleton.h"
 #include "PhysicsShellHolder.h"
 #include "xrServer_Objects_ALife.h"
@@ -187,75 +187,7 @@ void CPHSkeleton::Update(u32 dt)
 void CPHSkeleton::SaveNetState(NET_Packet& P)
 {
     SyncNetState();
-    /* Весь этот код больше не нужен, но оставляю его на всякий
-       случай. Вместо того, что бы окольными путями записывать данные в
-       нетпакет, который потом прочитает CSE_PHSkeleton::load(), мы может
-       поместить все напрямую в CSE_PHSkeleton, что и делает
-       SyncNetState().
-
-        //Msg("!!Called [CPHSkeleton::SaveNetState]");
-
-        CPhysicsShellHolder* obj=PPhysicsShellHolder();
-        CPhysicsShell* pPhysicsShell=obj->PPhysicsShell();
-        IKinematics* K	=smart_cast<IKinematics*>(obj->Visual());
-        if(pPhysicsShell&&pPhysicsShell->isActive())			m_flags.set(CSE_PHSkeleton::flActive,pPhysicsShell->isEnabled());
-
-        P.w_u8 (m_flags.get());
-        VisMask _vm;
-        if(K)
-        {
-            _vm = K->LL_GetBonesVisible();
-            P.w_u64(_vm._visimask.flags);
-    //		P.w_u64(K->LL_GetBonesVisible());
-            P.w_u16(K->LL_GetBoneRoot());
-        }
-        else
-        {
-            P.w_u64(u64(-1));
-            P.w_u16(0);
-        }
-        /////////////////////////////
-        Fvector min,max;
-
-        min.set(F_MAX,F_MAX,F_MAX);
-        max.set(-F_MAX,-F_MAX,-F_MAX);
-        /////////////////////////////////////
-
-        u16 bones_number=obj->PHGetSyncItemsNumber();
-        for(u16 i=0;i<bones_number;i++)
-        {
-            SPHNetState state;
-            obj->PHGetSyncItem(i)->get_State(state);
-            Fvector& p=state.position;
-            if(p.x<min.x)min.x=p.x;
-            if(p.y<min.y)min.y=p.y;
-            if(p.z<min.z)min.z=p.z;
-
-            if(p.x>max.x)max.x=p.x;
-            if(p.y>max.y)max.y=p.y;
-            if(p.z>max.z)max.z=p.z;
-        }
-
-        min.sub(2.f*EPS_L);
-        max.add(2.f*EPS_L);
-
-        P.w_vec3(min);
-        P.w_vec3(max);
-
-        P.w_u16(bones_number);
-        if (bones_number > 64)
-        {
-            Msg("!![CPHSkeleton::SaveNetState] bones_number is [%u]!", bones_number);
-            P.w_u64(K ? _vm._visimask_ex.flags : u64(-1));
-        }
-
-        for(u16 i=0;i<bones_number;i++)
-        {
-            SPHNetState state;
-            obj->PHGetSyncItem(i)->get_State(state);
-            state.net_Save(P,min,max);
-        }
-    */
+    // Состояние пишется напрямую в CSE_PHSkeleton (SyncNetState), а не через нетпакет для CSE_PHSkeleton::load().
 }
 
 void CPHSkeleton::RestoreNetState(CSE_PHSkeleton* /*po*/)

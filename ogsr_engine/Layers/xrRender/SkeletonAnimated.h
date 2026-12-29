@@ -1,8 +1,8 @@
 //---------------------------------------------------------------------------
 #pragma once
 
-#include "skeletoncustom.h"
-#include "animation.h"
+#include "SkeletonCustom.h"
+#include "Animation.h"
 #include "../../xr_3da/SkeletonMotions.h"
 
 #include "../../Include/xrRender/KinematicsAnimated.h"
@@ -142,6 +142,14 @@ public:
     void LL_UpdateTracks(float dt, bool b_force, bool leave_blends); // Update motions
     void LL_UpdateFxTracks(float dt);
     void DestroyCycle(CBlend& B);
+
+    // Make room for one more cycle by retiring the oldest existing one.
+    // `part` < 0 searches every partition; `prefer_channel` is tried first so a
+    // storm on one channel does not cost an overlay on another. Returns false
+    // only if there was nothing left to retire. See the note at the call site
+    // in LL_PlayCycle: this exists so that animation driven from the network
+    // cannot kill the process.
+    bool FreeOldestCycle(int part, u8 prefer_channel);
 
     // cycles
     MotionID ID_Cycle(const shared_str& N) override;

@@ -17,7 +17,7 @@ class CPathManager<CLevelGraph, _DataStorage, SNearestVertex<_dist_type, _index_
 protected:
     typedef CLevelGraph _Graph;
     typedef SNearestVertex<_dist_type, _index_type, _iteration_type> _Parameters;
-    typedef typename CPathManager<_Graph, _DataStorage, SBaseParameters<_dist_type, _index_type, _iteration_type>, _dist_type, _index_type, _iteration_type> inherited;
+    typedef CPathManager<_Graph, _DataStorage, SBaseParameters<_dist_type, _index_type, _iteration_type>, _dist_type, _index_type, _iteration_type> inherited;
 
     using inherited::best_node;
     using inherited::data_storage;

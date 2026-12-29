@@ -1,7 +1,7 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "console_registrator.h"
-#include "..\xr_3da\XR_IOConsole.h"
-#include "..\xr_3da\xr_ioc_cmd.h"
+#include "../xr_3da/XR_IOConsole.h"
+#include "../xr_3da/xr_ioc_cmd.h"
 
 using namespace luabind;
 

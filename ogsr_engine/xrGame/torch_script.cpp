@@ -1,5 +1,5 @@
-#include "stdafx.h"
-#include "torch.h"
+#include "StdAfx.h"
+#include "Torch.h"
 #include "script_game_object.h"
 #include "inventory_item_object.h"
 #include "../xr_3da/LightAnimLibrary.h"

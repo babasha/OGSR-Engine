@@ -156,6 +156,9 @@ namespace luabind { namespace detail
 //		int self_ref() const noexcept { return m_self_ref; }
 		// the lua reference to the metatable for this class' instances
 		int metatable_ref() const noexcept { return m_instance_metatable; }
+		// OGSR: the instance metatable WITHOUT __gc (cpp classes; a lua class
+		// gets its normal one), for userdata whose finalizer would be a no-op.
+		int metatable_ref_nogc() const noexcept { return m_instance_metatable_nogc; }
 
 		void get_table(lua_State* L) const { m_table_ref.get(L); }
 		void get_default_table(lua_State* L) const { m_default_table_ref.get(L); }
@@ -407,6 +410,7 @@ namespace luabind { namespace detail
 		// that is to be used as meta table for all instances
 		// of this class.
 		int m_instance_metatable;
+		int m_instance_metatable_nogc;
 
 		// ***** the maps below contains all members in this class *****
 

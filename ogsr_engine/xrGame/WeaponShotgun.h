@@ -1,6 +1,6 @@
 #pragma once
 
-#include "weaponcustompistol.h"
+#include "WeaponCustomPistol.h"
 #include "script_export_space.h"
 
 class CWeaponShotgun : public CWeaponCustomPistol
@@ -31,11 +31,6 @@ public:
     virtual void UpdateCL();
 
     virtual bool Action(s32 cmd, u32 flags);
-
-#ifdef DUPLET_STATE_SWITCH
-    bool is_duplet_enabled = false;
-    void SwitchDuplet();
-#endif // !DUPLET_STATE_SWITCH
 
 protected:
     virtual void OnAnimationEnd(u32 state);

@@ -1,4 +1,4 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "telekinesis.h"
 #include "../../entity_alive.h"
 #include "../../PhysicsShell.h"
@@ -110,16 +110,6 @@ void CTelekinesis::remove_object(TELE_OBJECTS_IT it)
         CPHUpdateObject::Deactivate();
         active = false;
     }
-}
-void CTelekinesis::fire_all(const Fvector& target)
-{
-    if (!active)
-        return;
-
-    for (u32 i = 0; i < objects.size(); i++)
-        objects[i]->fire(target, 1.f);
-
-    deactivate();
 }
 
 // бросить объект 'obj' в позицию 'target' с учетом коэф силы

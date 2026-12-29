@@ -1,7 +1,7 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "alife_space.h"
-#include "phmovementcontrol.h"
-#include "entity.h"
+#include "PHMovementControl.h"
+#include "Entity.h"
 #include "PHDynamicData.h"
 #include "Physics.h"
 #include "PHAICharacter.h"
@@ -30,14 +30,6 @@ const u64 after_creation_collision_hit_block_steps_number = 100;
 CPHMovementControl::CPHMovementControl(CObject* parent)
 {
     pObject = parent;
-
-#ifdef DEBUG
-    if (ph_dbg_draw_mask1.test(ph_m1_DbgTrackObject) && (!!pObject->cName()) && _stricmp(PH_DBG_ObjectTrack(), *pObject->cName()) == 0)
-    {
-        Msg("CPHMovementControl::CPHMovementControl %s (constructor) %f,%f,%pObjectf", PH_DBG_ObjectTrack(), pObject->Position().x, pObject->Position().y, pObject->Position().z);
-    }
-
-#endif
 
     m_capture = nullptr;
     b_exect_position = true;
@@ -201,18 +193,42 @@ void CPHMovementControl::UpdateCollisionDamage()
         gcontact_HealthLost = ((fContactSpeed - fMinCrashSpeed)) / (fMaxCrashSpeed - fMinCrashSpeed);
         // VERIFY(m_character);
         // m_character->SetHitType(DefineCollisionHitType(m_character->LastMaterialIDX()));
+
+        // ⭐⭐THE ONE POINT BOTH PATHS CONVERGE ON, so the one place worth
+        // instrumenting.
+        //
+        // A contact becomes damage through two completely separate functions --
+        // UpdateStaticDamage for world geometry, UpdateDynamicDamage for a body
+        // -- and from outside they produce an identical `strike` hit whose
+        // source is the victim himself. USER-REPORTED "убился прыгнув на НПС"
+        // twice; the first repair went into the dynamic path and the hit kept
+        // arriving, which proves only that the path was not the one taken.
+        //
+        // So print the INPUTS at the moment of the decision: the speed, the two
+        // thresholds it is measured against, and who the engine blames. Which
+        // branch produced it is then a fact rather than an inference.
+        static u32 s_said = 0;
+        ++s_said;
+        if (s_said <= 40 || 0 == (s_said % 100))
+        {
+            const u16 init_id = di->DamageInitiatorID();
+            CObject* init = (init_id != u16(-1)) ? Level().Objects.net_Find(init_id) : nullptr;
+            // ⭐travelling= is the number that decides whether this is an impact
+            // or an artefact. fActualVelocity is the character's SAFE velocity,
+            // taken three lines before this call; the contact speed comes off
+            // the raw ODE body, which during penetration recovery holds an
+            // ejection, not a motion. A body cannot strike the world faster
+            // than it was going -- when these two disagree by a factor, the
+            // bigger one is not a measurement of anything.
+            Msg("~ [phys] collision damage on '%s': contact %.2f travelling %.2f (min %.2f max %.2f) -> health lost %.4f | blamed=%u '%s'%s",
+                pObject ? pObject->cName().c_str() : "?", fContactSpeed, fActualVelocity, fMinCrashSpeed, fMaxCrashSpeed, gcontact_HealthLost, init_id,
+                init ? init->cName().c_str() : "<none>", (pObject && init == pObject) ? " (itself -- world geometry or a fall)" : " (another object)");
+        }
     }
 }
 
 void CPHMovementControl::Calculate(const xr_vector<DetailPathManager::STravelPathPoint>& path, float speed, u32& travel_point, float& precision)
 {
-#ifdef DEBUG
-    if (ph_dbg_draw_mask1.test(ph_m1_DbgTrackObject) && (!!pObject->cName()) && _stricmp(PH_DBG_ObjectTrack(), *pObject->cName()) == 0)
-    {
-        Msg("CPHMovementControl::Calculate in %s (Object Position) %f,%f,%f", PH_DBG_ObjectTrack(), pObject->Position().x, pObject->Position().y, pObject->Position().z);
-        Msg("CPHMovementControl::Calculate in %s (CPHMovementControl::vPosition) %f,%f,%f", PH_DBG_ObjectTrack(), vPosition.x, vPosition.y, vPosition.z);
-    }
-#endif
     if (!m_character->b_exist)
         return;
 
@@ -325,14 +341,6 @@ void CPHMovementControl::Calculate(const xr_vector<DetailPathManager::STravelPat
         vExternalImpulse.set(0.f, 0.f, 0.f);
         bExernalImpulse = false;
     }
-    /////////////////////////
-    // if(!PhyssicsOnlyMode()){
-    //	Fvector	v;//m_character->GetVelocity(v);
-    //	v.mul(dir,speed);
-    //	SetVelocity(v);//hk
-    //
-    // }
-    /////////////////////////
     m_character->SetMaximumVelocity(speed);
     m_character->SetAcceleration(dir);
     //////////////////////////////////////////////////////
@@ -433,13 +441,6 @@ void CPHMovementControl::PathNearestPoint(const xr_vector<DetailPathManager::STr
         index = i;
         near_line = false;
     }
-#ifdef DEBUG
-    if (ph_dbg_draw_mask1.test(ph_m1_DbgTrackObject) && (!!pObject->cName()) && _stricmp(PH_DBG_ObjectTrack(), *pObject->cName()) == 0)
-    {
-        Msg("CPHMovementControl::Calculate out %s (Object Position) %f,%f,%f", PH_DBG_ObjectTrack(), pObject->Position().x, pObject->Position().y, pObject->Position().z);
-        Msg("CPHMovementControl::Calculate out %s (CPHMovementControl::vPosition) %f,%f,%f", PH_DBG_ObjectTrack(), vPosition.x, vPosition.y, vPosition.z);
-    }
-#endif
     return;
 }
 
@@ -750,12 +751,6 @@ void CPHMovementControl::Load(LPCSTR section)
     bb.grow(vBOX0_size);
     SetBox(0, bb);
 
-    //// m_PhysicMovementControl: Foots
-    // Fvector	vFOOT_center= pSettings->r_fvector3	(section,"ph_foot_center"	);
-    // Fvector	vFOOT_size	= pSettings->r_fvector3	(section,"ph_foot_size"		);
-    // bb.set	(vFOOT_center,vFOOT_center); bb.grow(vFOOT_size);
-    // SetFoots	(vFOOT_center,vFOOT_size);
-
     // m_PhysicMovementControl: Crash speed and mass
     float cs_min = pSettings->r_float(section, "ph_crash_speed_min");
     float cs_max = pSettings->r_float(section, "ph_crash_speed_max");
@@ -769,13 +764,6 @@ void CPHMovementControl::Load(LPCSTR section)
     R_ASSERT3(fCollisionDamageFactor <= 1.f, "ph_collision_damage_factor >1.", section);
     SetCrashSpeeds(cs_min, cs_max);
     SetMass(mass);
-
-    // m_PhysicMovementControl: Frictions
-    // float af, gf, wf;
-    // af					= pSettings->r_float	(section,"ph_friction_air"	);
-    // gf					= pSettings->r_float	(section,"ph_friction_ground");
-    // wf					= pSettings->r_float	(section,"ph_friction_wall"	);
-    // SetFriction	(af,wf,gf);
 
     // BOX activate
     //	ActivateBox	(0);
@@ -817,13 +805,6 @@ void CPHMovementControl::SetEnvironment(int enviroment, int old_enviroment)
 }
 void CPHMovementControl::SetPosition(const Fvector& P)
 {
-#ifdef DEBUG
-    if (ph_dbg_draw_mask1.test(ph_m1_DbgTrackObject) && (!!pObject->cName()) && _stricmp(PH_DBG_ObjectTrack(), *pObject->cName()) == 0)
-    {
-        Msg("CPHMovementControl::SetPosition %s (Object Position) %f,%f,%f", PH_DBG_ObjectTrack(), pObject->Position().x, pObject->Position().y, pObject->Position().z);
-        Msg("CPHMovementControl::SetPosition %s (CPHMovementControl::vPosition) %f,%f,%f", PH_DBG_ObjectTrack(), vPosition.x, vPosition.y, vPosition.z);
-    }
-#endif
     vPosition.set(P);
     m_character->SetPosition(vPosition);
 }
@@ -831,13 +812,6 @@ bool CPHMovementControl::TryPosition(Fvector& pos)
 {
     VERIFY_BOUNDARIES2(pos, phBoundaries, m_character->PhysicsRefObject(), "CPHMovementControl::TryPosition	arqument pos");
 
-#ifdef DEBUG
-    if (ph_dbg_draw_mask1.test(ph_m1_DbgTrackObject) && (!!pObject->cName()) && _stricmp(PH_DBG_ObjectTrack(), *pObject->cName()) == 0)
-    {
-        Msg("CPHMovementControl::TryPosition %s (Object Position) %f,%f,%f", PH_DBG_ObjectTrack(), pObject->Position().x, pObject->Position().y, pObject->Position().z);
-        Msg("CPHMovementControl::TryPosition %s (CPHMovementControl::vPosition) %f,%f,%f", PH_DBG_ObjectTrack(), vPosition.x, vPosition.y, vPosition.z);
-    }
-#endif
     if (m_character->b_exist)
     {
         bool ret = m_character->TryPosition(pos, b_exect_position) && !bExernalImpulse;
@@ -853,13 +827,6 @@ void CPHMovementControl::GetPosition(Fvector& P)
 {
     VERIFY_BOUNDARIES2(P, phBoundaries, m_character->PhysicsRefObject(), "CPHMovementControl::GetPosition	arqument pos");
 
-#ifdef DEBUG
-    if (ph_dbg_draw_mask1.test(ph_m1_DbgTrackObject) && (!!pObject->cName()) && _stricmp(PH_DBG_ObjectTrack(), *pObject->cName()) == 0)
-    {
-        Msg("CPHMovementControl::GetPosition %s (Object Position) %f,%f,%f", PH_DBG_ObjectTrack(), pObject->Position().x, pObject->Position().y, pObject->Position().z);
-        Msg("CPHMovementControl::GetPosition %s (CPHMovementControl::vPosition) %f,%f,%f", PH_DBG_ObjectTrack(), vPosition.x, vPosition.y, vPosition.z);
-    }
-#endif
     P.set(vPosition);
     VERIFY_BOUNDARIES2(vPosition, phBoundaries, m_character->PhysicsRefObject(), "CPHMovementControl::GetPosition	out pos");
 }
@@ -874,13 +841,6 @@ void CPHMovementControl::AllocateCharacterObject(CharacterType type)
     eCharacterType = type;
     m_character->SetMas(fMass);
     m_character->SetPosition(vPosition);
-#ifdef DEBUG
-    if (ph_dbg_draw_mask1.test(ph_m1_DbgTrackObject) && (!!pObject->cName()) && _stricmp(PH_DBG_ObjectTrack(), *pObject->cName()) == 0)
-    {
-        Msg("CPHMovementControl::AllocateCharacterObject %s (Object Position) %f,%f,%f", PH_DBG_ObjectTrack(), pObject->Position().x, pObject->Position().y, pObject->Position().z);
-        Msg("CPHMovementControl::AllocateCharacterObject %s (CPHMovementControl::vPosition) %f,%f,%f", PH_DBG_ObjectTrack(), vPosition.x, vPosition.y, vPosition.z);
-    }
-#endif
 }
 
 void CPHMovementControl::PHCaptureObject(CPhysicsShellHolder* object, LPCSTR capture_bone, bool hard_mode)
@@ -941,6 +901,23 @@ void CPHMovementControl::PHReleaseObject()
 
 void CPHMovementControl::DestroyCharacter()
 {
+    // ⚠⚠⚠Tearing the capsule down while the physics world is stepping is FATAL
+    // (CPHSimpleCharacter::Destroy asserts on exactly that), and this is called
+    // from AI and from mod Lua -- neither of which knows what the physics thread
+    // is doing. Measured 27-07: a stalker going wounded from xr_wounded.script
+    // killed the headless server outright, and so did the first NPC death, once
+    // creatures on that host had skeletons to become ragdolls with.
+    //
+    // ⭐So the order is remembered rather than obeyed. Callers get the same
+    // outcome one frame later, from CCharacterPhysicsSupport::in_UpdateCL,
+    // which retries whatever is pending as soon as physics is idle.
+    if (CharacterExist() && ph_world && (ph_world->Processing() || ph_world->IsFreezed()))
+    {
+        m_destroy_pending = true;
+        return;
+    }
+    m_destroy_pending = false;
+
     // [mod-compat diag] actor frozen in mcFall — who tears the capsule down?
     if (pObject && !!pObject->cName() && 0 == xr_strcmp(*pObject->cName(), "single_player"))
         Msg("[CharPhys] actor DestroyCharacter (was exist=%d)", (int)CharacterExist());
@@ -1031,13 +1008,6 @@ void CPHMovementControl::CreateCharacter()
     dVector3 size = {aabb.x2 - aabb.x1, aabb.y2 - aabb.y1, aabb.z2 - aabb.z1};
     m_character->Create(size);
     m_character->SetAirControlFactor(fAirControlParam);
-#ifdef DEBUG
-    if (ph_dbg_draw_mask1.test(ph_m1_DbgTrackObject) && (!!pObject->cName()) && _stricmp(PH_DBG_ObjectTrack(), *pObject->cName()) == 0)
-    {
-        Msg("CPHMovementControl::CreateCharacter %s (Object Position) %f,%f,%f", PH_DBG_ObjectTrack(), pObject->Position().x, pObject->Position().y, pObject->Position().z);
-        Msg("CPHMovementControl::CreateCharacter %s (CPHMovementControl::vPosition) %f,%f,%f", PH_DBG_ObjectTrack(), vPosition.x, vPosition.y, vPosition.z);
-    }
-#endif
     m_character->SetPosition(vPosition);
     m_character->SetCollisionDamageFactor(fCollisionDamageFactor * fCollisionDamageFactor);
     trying_times[0] = trying_times[1] = trying_times[2] = trying_times[3] = trying_times[4] = u32(-1);
@@ -1075,12 +1045,6 @@ void CPHMovementControl::ActivateBox(DWORD id, BOOL Check /*false*/)
         return;
     dVector3 size = {aabb.x2 - aabb.x1, aabb.y2 - aabb.y1, aabb.z2 - aabb.z1};
     m_character->SetBox(size);
-    // Fvector v;
-    // m_character->GetVelocity(v);
-    // m_character->Destroy();
-    // CreateCharacter();
-    // m_character->SetVelocity(v);
-    // m_character->SetPosition(vPosition);
 }
 void CPHMovementControl::InterpolateBox(DWORD id, float k)
 {

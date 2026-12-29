@@ -16,4 +16,10 @@ IC CAI_Stalker& CObjectHandlerPlanner::object() const
 
 IC u32 CObjectHandlerPlanner::action_state_id(_condition_type action_id) const { return (action_id & 0xffff); }
 
-IC u32 CObjectHandlerPlanner::current_action_state_id() const { return (action_state_id(current_action_id())); }
+IC u32 CObjectHandlerPlanner::current_action_state_id() const
+{
+    // the replicated answer wins where there is nobody to compute one
+    if (u32(-1) != m_net_forced_state)
+        return (m_net_forced_state);
+    return (action_state_id(current_action_id()));
+}

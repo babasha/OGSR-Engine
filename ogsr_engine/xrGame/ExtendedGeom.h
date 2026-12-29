@@ -2,12 +2,9 @@
 #define EXTENDED_GEOM
 #include "PHObject.h"
 #include "ode_include.h"
-#include "physicscommon.h"
+#include "PhysicsCommon.h"
 #include "MathUtils.h"
 
-#ifdef DEBUG
-extern u32 dbg_total_saved_tries;
-#endif
 class CPhysicsShellHolder;
 
 class CObjectContactCallback
@@ -115,16 +112,6 @@ struct dxGeomUserData
     xr_vector<int> cashed_tries;
     Fvector last_aabb_size;
     Fvector last_aabb_pos;
-
-    //	struct ContactsParameters
-    //	{
-    //	dReal damping;
-    //	dReal spring;
-    //	dReal bonce;
-    //	dReal bonce_vel;
-    //	dReal mu;
-    //	unsigned int maxc;
-    //	};
 };
 
 IC dxGeomUserData* dGeomGetUserData(dxGeom* geom) { return (dxGeomUserData*)dGeomGetData(geom); }
@@ -174,11 +161,6 @@ IC void dGeomCreateUserData(dxGeom* geom)
     (dGeomGetUserData(geom))->element_position = u16(-1);
     (dGeomGetUserData(geom))->bone_id = u16(-1);
     (dGeomGetUserData(geom))->callback_data = NULL;
-    //((dxGeomUserData*)dGeomGetData(geom))->ContactsParameters::mu=1.f;
-    //((dxGeomUserData*)dGeomGetData(geom))->ContactsParameters::damping=1.f;
-    //((dxGeomUserData*)dGeomGetData(geom))->ContactsParameters::spring=1.f;
-    //((dxGeomUserData*)dGeomGetData(geom))->ContactsParameters::bonce=0.f;
-    //((dxGeomUserData*)dGeomGetData(geom))->ContactsParameters::bonce_vel=0.f;
 }
 
 IC void dGeomDestroyUserData(dxGeom* geom)
@@ -188,9 +170,6 @@ IC void dGeomDestroyUserData(dxGeom* geom)
     dxGeomUserData* P = dGeomGetUserData(geom);
     if (P)
     {
-#ifdef DEBUG
-        dbg_total_saved_tries -= P->cashed_tries.size();
-#endif
         P->cashed_tries.clear();
         xr_delete(P->object_callbacks);
     }
@@ -247,9 +226,6 @@ IC void dGeomUserDataClearCashedTries(dxGeom* geom)
 {
     dxGeomUserData* P = dGeomGetUserData(geom);
 
-#ifdef DEBUG
-    dbg_total_saved_tries -= P->cashed_tries.size();
-#endif
     P->cashed_tries.clear();
     P->last_aabb_size.set(0.f, 0.f, 0.f);
 }

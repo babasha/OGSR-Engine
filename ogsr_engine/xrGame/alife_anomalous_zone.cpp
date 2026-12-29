@@ -6,7 +6,7 @@
 //	Description : ALife anomalous zone class
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "xrServer_Objects_ALife_Monsters.h"
 #include "ai_space.h"
 #include "alife_simulator.h"
@@ -34,9 +34,6 @@ CSE_ALifeDynamicObject* CSE_ALifeAnomalousZone::tpfGetBestDetector()
 {
     VERIFY2(false, "This function shouldn't be called");
     NODEFAULT;
-#ifdef DEBUG
-    return (0);
-#endif
 }
 
 void CSE_ALifeAnomalousZone::spawn_artefacts()
@@ -139,18 +136,6 @@ void CSE_ALifeAnomalousZone::spawn_artefacts()
 
             i->m_tSpawnID = m_tSpawnID;
             i->m_bALifeControl = true;
-
-            //ai().alife().spawns().assign_artefact_position(this, i);
-
-            //Fvector t = i->o_Position;
-            //u32 p = i->m_tNodeID;
-            //float q = i->m_fDistance;
-
-            //alife().graph().change(i, m_tGraphID, i->m_tGraphID);
-
-            //i->o_Position = t;
-            //i->m_tNodeID = p;
-            //i->m_fDistance = q;
 
             CSE_ALifeItemArtefact* l_tpALifeItemArtefact = smart_cast<CSE_ALifeItemArtefact*>(i);
             R_ASSERT2(l_tpALifeItemArtefact, "Anomalous zone can't generate non-artefact objects since they don't have an 'anomaly property'!");

@@ -3,7 +3,7 @@
 
 #include "stdafx.h"
 
-#include "../../Include/xrApi/xrAPI.h"
+#include "../../Include/xrAPI/xrAPI.h"
 
 XRCORE_API IRender_interface* Render = nullptr;
 XRCORE_API IRenderFactory* RenderFactory = nullptr;

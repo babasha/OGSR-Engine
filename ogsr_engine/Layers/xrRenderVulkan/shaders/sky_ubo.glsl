@@ -33,6 +33,7 @@ layout(set = 0, binding = 4) uniform SkyParams {
     vec4 cirrus;    // x = amount, y = altitude (m), z = uv scale
     vec4 atmo;      // mirror of atmoParams for the cloud lighting reads
     vec4 timeP;     // x = animation time (s)
+    vec4 fogColor;  // 10-10: rgb = the distance fog colour (linear, = L.fog_color), w = horizon band (r_sky_fog_horizon, 0 = off)
 } S;
 
 // clouds.glsl addresses the cloud fields through `CL` so it stays readable as its own

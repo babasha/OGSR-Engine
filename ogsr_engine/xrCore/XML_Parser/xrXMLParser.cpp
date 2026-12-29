@@ -219,19 +219,6 @@ XML_NODE* CXml::NavigateToNodeWithAttribute(LPCSTR tag_name, LPCSTR attrib_name,
     return NULL;
 }
 
-bool CXml::HasNode(LPCSTR path, int index)
-{
-    const XML_NODE* node = NavigateToNode(path, index);
-    return !!node;
-}
-
-bool CXml::HasNodeAttribute(LPCSTR path, int index, LPCSTR attrib)
-{
-    XML_NODE* node = NavigateToNode(path, index);
-    LPCSTR result = ReadAttrib(node, attrib, NULL);
-    return !!result;
-}
-
 LPCSTR CXml::Read(LPCSTR path, int index, LPCSTR default_str_val)
 {
     XML_NODE* node = NavigateToNode(path, index);
@@ -505,26 +492,3 @@ XML_NODE* CXml::SearchForAttribute(XML_NODE* start_node, LPCSTR tag_name, LPCSTR
     }
     return NULL;
 }
-
-#ifdef DEBUG // debug & mixed
-
-LPCSTR CXml::CheckUniqueAttrib(XML_NODE* start_node, LPCSTR tag_name, LPCSTR attrib_name)
-{
-    m_AttribValues.clear();
-
-    int tags_num = GetNodesNum(start_node, tag_name);
-
-    for (int i = 0; i < tags_num; i++)
-    {
-        LPCSTR attrib = ReadAttrib(start_node, tag_name, i, attrib_name, NULL);
-
-        xr_vector<shared_str>::iterator it = std::find(m_AttribValues.begin(), m_AttribValues.end(), attrib);
-
-        if (m_AttribValues.end() != it)
-            return attrib;
-
-        m_AttribValues.push_back(attrib);
-    }
-    return NULL;
-}
-#endif

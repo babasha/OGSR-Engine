@@ -37,9 +37,6 @@ public:
     T* CreateT();
     T* CreateH();
     T* GetE();
-    T* GetD();
-    T* GetT();
-    T* GetH();
     virtual void InitEnabledState(LPCSTR texture_e);
     virtual void InitDisabledState(LPCSTR texture_d);
     virtual void InitHighlightedState(LPCSTR texture_h);
@@ -150,24 +147,6 @@ template <class T>
 T* CUIInteractiveBackground<T>::GetE()
 {
     return m_stateEnabled;
-}
-
-template <class T>
-T* CUIInteractiveBackground<T>::GetD()
-{
-    return m_stateDisabled;
-}
-
-template <class T>
-T* CUIInteractiveBackground<T>::GetT()
-{
-    return m_stateTouched;
-}
-
-template <class T>
-T* CUIInteractiveBackground<T>::GetH()
-{
-    return m_stateHighlighted;
 }
 
 template <class T>

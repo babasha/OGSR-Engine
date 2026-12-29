@@ -15,9 +15,9 @@ layout(push_constant) uniform PC {
     mat4  mViewProj;    // world → clip
     float uvScale;      // 1/2048 — tree UV quant (FTreeVisual_quant = 32768/16)
     float alphaRef;     // fragment alpha cutoff
-    float statsOn;      // 1 = tree.frag marks the visible-tree bitset (r_profiler diagnostics)
+    float lodBand;      // R1 crossfade band D_B/D_A: > 1 = the crown dithers OUT over the band its billboard dithers in (0 = off)
     float shadeDist;    // r_tree_shade_dist: metres past which tree.frag drops its subtle terms (0 = never)
-    vec4  vSunColor;    // env sun colour (rgb)
+    vec4  vSunColor;    // env sun colour (rgb); w = the crossfade's base D (r_tree_mesh_dist)
     vec4  vHemiColor;   // env hemi colour (rgb)
     vec4  wind_params;  // SSFX (wind_direction, wind_velocity, _, _)
     vec4  wsetup_trees; // SSFX (branchSpeed, trunkSpeed, bend, minWindSpeed)

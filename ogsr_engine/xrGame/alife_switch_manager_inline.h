@@ -11,6 +11,12 @@
 IC CALifeSwitchManager::CALifeSwitchManager(xrServer* server, LPCSTR section) : inherited(server, section)
 {
     m_switch_distance = pSettings->r_float(section, "switch_distance");
+#ifdef __SWITCH__
+    // Fewer online (fully simulated) NPCs = less scheduler / AI / physics work: sched+phys+ai were ~25 ms of a 35-50 ms CPU
+    // frame on the console (v64). Offline NPCs keep living through the abstract A-Life simulation.
+    if (m_switch_distance > 80.f)
+        m_switch_distance = 80.f;
+#endif
     m_switch_factor = pSettings->r_float(section, "switch_factor");
     set_switch_distance(m_switch_distance);
 }

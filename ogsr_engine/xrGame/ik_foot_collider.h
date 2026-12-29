@@ -16,17 +16,7 @@ public:
 
     bool is_valid() const
     {
-#ifdef DEBUG
-        if (point() != ik_foot_geom::none)
-        {
-            VERIFY(range() >= 0.f);
-            VERIFY(fsimilar(dir().magnitude(), 1.f));
-            return true;
-        }
-        return false;
-#else
         return point() != ik_foot_geom::none;
-#endif
     }
 
     IC bool is_equal(const ik_pick_query& q) const

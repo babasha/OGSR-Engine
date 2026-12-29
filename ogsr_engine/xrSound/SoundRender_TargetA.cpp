@@ -1,8 +1,8 @@
 #include "stdafx.h"
 
-#include "soundrender_TargetA.h"
-#include "soundrender_emitter.h"
-#include "soundrender_source.h"
+#include "SoundRender_TargetA.h"
+#include "SoundRender_Emitter.h"
+#include "SoundRender_Source.h"
 
 #include <efx.h>
 
@@ -46,7 +46,17 @@ void CSoundRender_TargetA::_destroy()
 {
     // clean up target
     if (alIsSource(pSource))
+    {
+        if (pFilter)
+        {
+            A_CHK(alSourcei(pSource, AL_DIRECT_FILTER, AL_FILTER_NULL));
+        }
         alDeleteSources(1, &pSource);
+    }
+    if (pFilter && snd_efx::delete_filters)
+        snd_efx::delete_filters(1, &pFilter);
+    pFilter = 0;
+    cache_hf = 1.f;
     A_CHK(alDeleteBuffers(sdef_target_count, pBuffers));
 }
 
@@ -67,11 +77,15 @@ void CSoundRender_TargetA::start(CSoundRender_Emitter* E)
 
 void CSoundRender_TargetA::render()
 {
-    for (u32 buf_idx = 0; buf_idx < sdef_target_count; buf_idx++)
+    // snd_start_blocks: decode only the first block(s) now -- that is what a start costs (~8 ms a block on the
+    // Switch) -- and queue the rest from the next updates; the first 400 ms are playing meanwhile.
+    const u32 first = u32(_min(_max(snd_start_blocks, 1), int(sdef_target_count)));
+    for (u32 buf_idx = 0; buf_idx < first; buf_idx++)
         fill_block(pBuffers[buf_idx]);
 
-    A_CHK(alSourceQueueBuffers(pSource, sdef_target_count, pBuffers));
+    A_CHK(alSourceQueueBuffers(pSource, first, pBuffers));
     A_CHK(alSourcePlay(pSource));
+    m_unqueued = sdef_target_count - first;
 
     inherited::render();
 }
@@ -84,6 +98,7 @@ void CSoundRender_TargetA::stop()
         A_CHK(alSourcei(pSource, AL_BUFFER, NULL));
         A_CHK(alSourcei(pSource, AL_SOURCE_RELATIVE, TRUE));
     }
+    m_unqueued = 0;
     inherited::stop();
 }
 
@@ -97,11 +112,21 @@ void CSoundRender_TargetA::rewind()
         fill_block(pBuffers[buf_idx]);
     A_CHK(alSourceQueueBuffers(pSource, sdef_target_count, pBuffers));
     A_CHK(alSourcePlay(pSource));
+    m_unqueued = 0;
 }
 
 void CSoundRender_TargetA::update()
 {
     inherited::update();
+
+    // the rest of a progressive start: one more buffer per update, until all sdef_target_count are in the queue
+    if (m_unqueued)
+    {
+        ALuint BufferID = pBuffers[sdef_target_count - m_unqueued];
+        fill_block(BufferID);
+        A_CHK(alSourceQueueBuffers(pSource, 1, &BufferID));
+        m_unqueued--;
+    }
 
     // Msg("--[%s] bEFX is [%d]", __FUNCTION__, this->bEFX);
 
@@ -187,11 +212,6 @@ void CSoundRender_TargetA::update()
 
 void CSoundRender_TargetA::fill_parameters(CSoundRender_Core* core)
 {
-#ifdef DEBUG
-    CSoundRender_Emitter* SE = m_pEmitter;
-    VERIFY(SE);
-#endif
-
     inherited::fill_parameters(core);
 
     // 3D params
@@ -202,7 +222,9 @@ void CSoundRender_TargetA::fill_parameters(CSoundRender_Core* core)
     A_CHK(alSourcef(pSource, AL_MAX_DISTANCE, m_pEmitter->p_source.max_distance));
 
     VERIFY2(m_pEmitter, SE->source()->file_name());
-    A_CHK(alSource3f(pSource, AL_POSITION, m_pEmitter->p_source.position.x, m_pEmitter->p_source.position.y, -m_pEmitter->p_source.position.z));
+    // snd_prop: a source heard round an obstacle sits toward the opening (render_position = position otherwise)
+    const Fvector pos = m_pEmitter->render_position();
+    A_CHK(alSource3f(pSource, AL_POSITION, pos.x, pos.y, -pos.z));
 
     VERIFY2(m_pEmitter, SE->source()->file_name());
     A_CHK(alSourcei(pSource, AL_SOURCE_RELATIVE, m_pEmitter->b2D));
@@ -210,12 +232,39 @@ void CSoundRender_TargetA::fill_parameters(CSoundRender_Core* core)
     A_CHK(alSourcef(pSource, AL_ROLLOFF_FACTOR, psSoundRolloff));
 
     VERIFY2(m_pEmitter, SE->source()->file_name());
-    float _gain = m_pEmitter->smooth_volume;
+    float _gain = m_pEmitter->smooth_volume * m_pEmitter->hdr_gain; // snd_hdr: ducked under a loud event
     clamp(_gain, EPS_S, 1.f);
     if (!fsimilar(_gain, cache_gain, 0.01f))
     {
         cache_gain = _gain;
         A_CHK(alSourcef(pSource, AL_GAIN, _gain));
+    }
+
+    // ⭐snd_occ_mode 1: what the obstacle took of the highs. EFX copies a filter's settings when it is attached,
+    // so a change is set on the filter and then attached again.
+    if (bEFX && snd_efx::gen_filters)
+    {
+        float hf = m_pEmitter->b2D ? 1.f : m_pEmitter->occluder_hf;
+        clamp(hf, 0.f, 1.f);
+        if (!fsimilar(hf, cache_hf, 0.02f) || (hf >= 1.f) != (cache_hf >= 1.f))
+        {
+            if (!pFilter)
+            {
+                snd_efx::gen_filters(1, &pFilter);
+                snd_efx::filteri(pFilter, AL_FILTER_TYPE, AL_FILTER_LOWPASS);
+            }
+            cache_hf = hf;
+            if (hf >= .999f)
+            {
+                A_CHK(alSourcei(pSource, AL_DIRECT_FILTER, AL_FILTER_NULL));
+            }
+            else
+            {
+                snd_efx::filterf(pFilter, AL_LOWPASS_GAIN, 1.f);
+                snd_efx::filterf(pFilter, AL_LOWPASS_GAINHF, _max(hf, .01f));
+                A_CHK(alSourcei(pSource, AL_DIRECT_FILTER, ALint(pFilter)));
+            }
+        }
     }
 
     VERIFY2(m_pEmitter, SE->source()->file_name());
@@ -249,9 +298,4 @@ void CSoundRender_TargetA::fill_block(ALuint BufferID)
     }
 
     A_CHK(alBufferData(BufferID, format, &g_target_temp_data.front(), buf_block, m_pEmitter->source()->m_wformat.nSamplesPerSec));
-}
-void CSoundRender_TargetA::source_changed()
-{
-    dettach();
-    attach();
 }

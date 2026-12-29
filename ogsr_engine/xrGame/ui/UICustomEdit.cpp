@@ -1,4 +1,5 @@
-#include "stdafx.h"
+#include "StdAfx.h"
+#include "xr_platform_time.h"
 #include "../../xr_3da/xr_input.h"
 #include "UICustomEdit.h"
 #include "../../xr_3da/LightAnimLibrary.h"
@@ -209,7 +210,7 @@ void CUICustomEdit::Update()
     {
         static u32 last_time;
 
-        u32 cur_time = GetTickCount();
+        u32 cur_time = xrPlatform::TickCount();
 
         if (m_iKeyPressAndHold)
         {

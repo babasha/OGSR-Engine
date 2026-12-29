@@ -112,19 +112,6 @@ void CGameMtlLibrary::Load()
             SGameMtlPair* M = xr_new<SGameMtlPair>(this);
             M->Load(*O);
             material_pairs.push_back(M);
-
-            /*if (M->mtl0 == actor_material_idx)
-            {
-                if (!M->StepSoundNames.empty())
-                {
-                    Msg("~ MtlPair with step ID0=%d, ID1=%d [%s]", M->mtl0, M->mtl1, (*GetMaterialItByID(M->mtl1))->m_Name.c_str());
-
-                    for (const auto& step_sound_name : M->StepSoundNames)
-                    {
-                        Msg("~ MtlPair step sound [%s]", step_sound_name.c_str());
-                    }
-                }
-            }*/
         }
         OBJ->close();
         loadSounds();
@@ -152,14 +139,6 @@ void CGameMtlLibrary::Load()
         material_pairs_rt[idx1] = S;
     }
 
-    /*
-        for (GameMtlPairIt p_it=material_pairs.begin(); material_pairs.end() != p_it; ++p_it){
-            SGameMtlPair* S	= *p_it;
-            for (int k=0; k<S->StepSounds.size(); k++){
-                Msg("%40s - 0x%x", S->StepSounds[k].handle->file_name(), S->StepSounds[k].g_type);
-            }
-        }
-    */
     FS.r_close(F);
 }
 
@@ -194,14 +173,3 @@ void CGameMtlLibrary::loadParticles()
 
     Msg("* [%s]: particles creating time: [%.3f s.]", __FUNCTION__, timer.GetElapsed_sec());
 }
-
-#ifdef DEBUG
-LPCSTR SGameMtlPair::dbg_Name()
-{
-    static string256 nm;
-    SGameMtl* M0 = GMLib.GetMaterialByID(GetMtl0());
-    SGameMtl* M1 = GMLib.GetMaterialByID(GetMtl1());
-    xr_sprintf(nm, sizeof(nm), "Pair: %s - %s", *M0->m_Name, *M1->m_Name);
-    return nm;
-}
-#endif

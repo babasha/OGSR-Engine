@@ -30,6 +30,7 @@
 // ============================================================================
 #pragma once
 #include "stdafx.h"
+#include "../../xrCore/load_prof.h" // VK_CPU_PROBE feeds [rt prof]
 
 namespace VK { namespace Prof {
 
@@ -71,7 +72,7 @@ void DumpCheckpoints(const char* why);   // call on device loss / fence timeout 
 constexpr u32 kMaxZones    = 128;  // top-level passes + sub-zones (World/*, Shadow/*, Deform, VSM/*, Bins/*) + headroom
 constexpr u32 kHistory     = 96;   // samples kept per zone (avg/min/max + graph)
 
-// Called by ExecutePasses. FrameBegin reads back the previous occupant of this
+// Called by CRender::Begin_Render. FrameBegin reads back the previous occupant of this
 // slot (its fence already proved completion), folds it into the history, then
 // resets the slot. ZoneBegin/ZoneEnd bracket one pass (GPU timestamps + CPU QPC
 // + a debug label). FrameEnd closes the slot.
@@ -121,7 +122,8 @@ struct CpuProbeScope {
 // One-liner: static slot + scope. Usage: VK_CPU_PROBE("cpu:TexStream");
 #define VK_CPU_PROBE2(name, line) \
     static const int _cpslot##line = VK::Prof::CpuProbeSlot(name); \
-    VK::Prof::CpuProbeScope _cpscope##line(_cpslot##line)
+    VK::Prof::CpuProbeScope _cpscope##line(_cpslot##line); \
+    LoadProf::Scope _cplp##line(name) /* [rt prof]: a probe also names a part of a slow render-thread job */
 #define VK_CPU_PROBE1(name, line) VK_CPU_PROBE2(name, line)
 #define VK_CPU_PROBE(name) VK_CPU_PROBE1(name, __LINE__)
 

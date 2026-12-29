@@ -1,8 +1,8 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "alife_space.h"
-#include "hit.h"
+#include "Hit.h"
 #include "ode_include.h"
-#include "../xr_3da/NET_Server_Trash/net_utils.h"
+#include "../xr_3da/NET_Server_Trash/NET_utils.h"
 #include "xrMessages.h"
 #include "Level.h"
 
@@ -117,23 +117,6 @@ void SHit::Write_Packet(NET_Packet& Packet)
 
     Write_Packet_Cont(Packet);
 };
-
-#ifdef DEBUG
-void SHit::_dump()
-{
-    Msg("SHit::_dump()---begin");
-    Log("power=", power);
-    Log("impulse=", impulse);
-    Log("dir=", dir);
-    Log("whoID=", whoID);
-    Log("weaponID=", weaponID);
-    Log("element=", boneID);
-    Log("p_in_bone_space=", p_in_bone_space);
-    Log("hit_type=", (int)hit_type);
-    Log("ap=", ap);
-    Msg("SHit::_dump()---end");
-}
-#endif
 
 void SHit::set_hit_initiator(CScriptGameObject* script_obj)
 {

@@ -30,10 +30,15 @@ bool           Ready();
 // Call once per frame at the start of the shadow pass; stored for GetLightVP().
 void           ComputeLightVP(const Fvector& sunDir);
 const Fmatrix& GetLightVP();
+// The same matrices for any centre, without touching the stored ones (any thread): the far map's caster collect runs
+// on a worker for a box it builds ahead, and SetLightVP installs that box on the frame the map is redrawn.
+void           BuildLightVP(const Fvector& sunDir, const Fvector& center, Fmatrix& outView, Fmatrix& outVP);
+void           SetLightVP(const Fmatrix& view, const Fmatrix& vp);
 
 // Caster culling: does a world-space sphere intersect the current light ortho
 // box (valid after ComputeLightVP)? Outside → cannot affect the shadow map.
 bool           SphereVisible(const Fvector& center, float radius);
+bool           SphereVisibleIn(const Fmatrix& lightView, const Fvector& center, float radius);
 
 // TWO maps: the STATIC map holds the cached statics-only depth (re-rendered only
 // when the camera/sun moves — see vk_pass_shadow); the COMBINED map is what
@@ -58,6 +63,9 @@ u32            Size();                        // square dimension (texels)
 constexpr u32  kNumSunCascades = 2;
 void           ComputeCascadeVP(u32 i, const Fvector& sunDir);   // per frame
 const Fmatrix& GetCascadeVP(u32 i);
+// nfs47: the same VP with the far plane at SunCfg::kCascadeZCull -- for caster CULLING only (planes); raster with
+// GetCascadeVP so the depth range (and every bias tuned against it) stays the same.
+const Fmatrix& GetCascadeCullVP(u32 i);
 // Caster cull vs the cascade light column; inflate widens the box (cached
 // caster queues stay valid while the camera/sun drift between rebuilds).
 bool           CascadeSphereVisible(u32 i, const Fvector& center, float radius, float inflate = 0.f);
@@ -69,6 +77,9 @@ u32            CascadeSize(u32 i);
 // standing camera re-rasters nothing and only the dynamic (skinned) overlay + copy
 // run each frame. See vk_pass_shadow.cpp.
 VkImage        GetCascadeStaticImage(u32 i);
+// nfs48: the MID layer (static copy + live trees) of a cascade in SunCfg::kNpcLayerMask; VK_NULL_HANDLE otherwise.
+VkImage        GetCascadeMidImage(u32 i);
+VkImageView    GetCascadeMidView(u32 i);
 VkImageView    GetCascadeStaticView(u32 i);
 
 // (The dedicated volumetric-fog sun-shadow map lived here — REMOVED 12-08-2026 as
@@ -116,19 +127,24 @@ u32            SpotAtlasX();                  // tiles per row (4)
 u32            SpotAtlasY();                  // rows (2)
 const Fmatrix& GetSpotVP();                   // the COOKIE spot's VP (flashlight beam texture)
 void           SetSpotVP(const Fmatrix& vp);
-Fmatrix        ComputeSpotVPFor(const Fvector& pos, const Fvector& dir, float range, float cone);
+// The part of every tile the spot maps are rendered into (r_spot_scale, latched by the
+// shadow pass each frame so the receivers' UBO matches the raster): 1 = the whole tile.
+float          SpotTileScale();
+void           SetSpotTileScale(float s);
+float          SpotMapFov(float cone, bool pattern);   // full angle of a spot map; pattern = the lamp shines through a cookie
+Fmatrix        ComputeSpotVPFor(const Fvector& pos, const Fvector& dir, float range, float fov);
 void           SetSpotTileVP(u32 tile, const Fmatrix& vp);
 const Fmatrix& GetSpotTileVP(u32 tile);
 
 // Point POOL: D32 cube ARRAY (kMaxShadowPoints cubes, 6 faces each, 90° persp).
 // Face order = Vulkan cube layers (+X,-X,+Y,-Y,+Z,-Z), D3D orientation.
-constexpr float kPointNear = 0.1f;
+constexpr float kPointNear = 0.01f;
 VkImage        GetPointImage();
 VkImageView    GetPointCubeView();                    // CUBE_ARRAY view (sampling)
 VkImageView    GetPointFaceView(u32 cube, u32 face);  // 2D layer view (rendering)
 VkImage        GetPointStaticImage();                 // cached statics-only cube array (copy SRC)
 VkImageView    GetPointStaticFaceView(u32 cube, u32 face);
 u32            PointSize();                            // 512
-Fmatrix        ComputePointFaceVP(const Fvector& pos, float range, u32 face);
+Fmatrix        ComputePointFaceVP(const Fvector& pos, float range, u32 face, float zNear = kPointNear);
 
 }}  // namespace VK::ShadowMap

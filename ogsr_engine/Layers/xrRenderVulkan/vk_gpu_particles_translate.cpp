@@ -88,31 +88,6 @@ namespace {
         }
     }
 
-    // Actions the gp_simulate interpreter understands. Tier-A (Phase 2a) plus
-    // the frame-invariant Tier-B/C set (Random*/Turbulence/TargetRotate) added
-    // in the full-interpreter pass. An action outside this set is serialised as
-    // an UNSUPPORTED sentinel (preserving list order/count) and no-ops in the
-    // shader — counted + logged here so the mismatch with CPU is honest.
-    bool IsInterpreted(u32 t)
-    {
-        switch (t) {
-        // Tier-A
-        case PADampingID: case PAGravityID: case PAKillOldID: case PAMoveID:
-        case PASpeedLimitID: case PATargetColorID: case PATargetSizeID:
-        case PATargetVelocityID: case PATargetVelocityDID:
-        // Tier-B/C (frame-invariant — correct in world space without an
-        // emitter origin; positional force fields Vortex/Orbit/Scatter wait
-        // for the per-particle origin pass).
-        case PARandomVelocityID: case PARandomAccelID: case PARandomDisplaceID:
-        case PATurbulenceID: case PATargetRotateID: case PATargetRotateDID:
-        // Positional force fields (world centre = emitter origin + local centre).
-        case PAVortexID: case PAOrbitPointID: case PAOrbitLineID: case PAScatterID:
-            return true;
-        default:
-            return false;
-        }
-    }
-
     // gp_simulate ignores any action carrying this opcode (its `default` case).
     // Used for actions we don't interpret yet, so an unsupported action can
     // never accidentally drive a live opcode's case with zero params.

@@ -138,10 +138,8 @@ public:
 	LPCSTR GetToken(LPCSTR cmd) const;
     const xr_token* GetXRToken(LPCSTR cmd) const;
 	Fvector GetFVector3(LPCSTR cmd) const;
-    void GetFVector3Bounds(LPCSTR cmd, Fvector& imin, Fvector& imax) const;
 	Fvector* GetFVector3Ptr(LPCSTR cmd) const;
     Fvector4 GetFVector4(LPCSTR cmd) const;
-    void GetFVector4Bounds(LPCSTR cmd, Fvector4& imin, Fvector4& imax) const;
     Fvector4* GetFVector4Ptr(LPCSTR cmd) const;
 
 	IConsole_Command* GetCommand(LPCSTR cmd) const;
@@ -170,7 +168,6 @@ protected:
 		mark12 = '/'
 	};
 
-	bool is_mark(Console_mark type);
 	u32 get_mark_color(Console_mark type);
 
 	void DrawBackgrounds(bool bGame);
@@ -199,7 +196,6 @@ protected:
 	void PageDown_tips();
 
 	void Execute_cmd();
-	void Show_cmd();
 	void Hide_cmd();
 	void Hide_cmd_esc();
 
@@ -218,7 +214,6 @@ protected:
 	void reset_selected_tip();
 
 	IConsole_Command* find_next_cmd(LPCSTR in_str, shared_str& out_str);
-	bool add_next_cmds(LPCSTR in_str, vecTipsEx& out_v);
 	bool add_internal_cmds(LPCSTR in_str, vecTipsEx& out_v);
 
 	void update_tips();

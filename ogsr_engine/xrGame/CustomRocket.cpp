@@ -3,22 +3,18 @@
 //						(умеет лететь, светиться и отыгрывать партиклы)
 //////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
-#include "customrocket.h"
+#include "StdAfx.h"
+#include "CustomRocket.h"
 #include "ParticlesObject.h"
 #include "PhysicsShell.h"
-#include "extendedgeom.h"
-#include "level.h"
+#include "ExtendedGeom.h"
+#include "Level.h"
 #include "xrMessages.h"
-#include "../xr_3da/gamemtllib.h"
+#include "../xr_3da/GameMtlLib.h"
 #include "tri-colliderknoopc/dTriList.h"
-#include "..\Include/xrRender/Kinematics.h"
+#include "../Include/xrRender/Kinematics.h"
 #include "CalculateTriangle.h"
-#include "actor.h"
-#ifdef DEBUG
-#include "PHDebug.h"
-#include "game_base_space.h"
-#endif
+#include "Actor.h"
 
 #define CHOOSE_MAX(x, inst_x, y, inst_y, z, inst_z) \
     if (x > y) \
@@ -102,10 +98,6 @@ void CCustomRocket::SetLaunchParams(const Fmatrix& xform, const Fvector& vel, co
     //	}
     m_vLaunchAngularVelocity = angular_vel;
     m_time_to_explode = Device.fTimeGlobal + pSettings->r_float(cNameSect(), "force_explode_time") / 1000.0f;
-#ifdef DEBUG
-    gbg_rocket_speed1 = 0;
-    gbg_rocket_speed2 = 0;
-#endif
 }
 
 void CCustomRocket::activate_physic_shell()
@@ -223,9 +215,6 @@ void CCustomRocket::ObjectContactCallback(bool& do_colide, bool bo1, dContact& c
         {
             Fvector l_pos;
             l_pos.set(l_this->Position());
-#ifdef DEBUG
-            bool corrected_pos = false;
-#endif
             if (!l_pUD1 || !l_pUD2)
             {
                 dGeomID g = NULL;
@@ -249,20 +238,9 @@ void CCustomRocket::ObjectContactCallback(bool& do_colide, bool bo1, dContact& c
                         float dist = neg_tri.dist / cosinus;
                         velocity.mul(dist * 1.1f);
                         l_pos.sub(velocity);
-#ifdef DEBUG
-                        corrected_pos = true;
-//.	DBG_OpenCashedDraw();
-//.	const Fvector*	 V_array	= Level().ObjectSpace.GetStaticVerts();
-//.	DBG_DrawTri(neg_tri.T, V_array, D3DCOLOR_XRGB(255,255,0));
-//.	DBG_ClosedCashedDraw(50000);
-#endif
                     }
                 }
             }
-#ifdef DEBUG
-            if (ph_dbg_draw_mask.test(phDbgDrawExplosionPos))
-                DBG_DrawPoint(l_pos, 0.05f, D3DCOLOR_XRGB(255, 255, (!corrected_pos) * 255));
-#endif
 
             l_this->Contact(l_pos, vUp);
             l_this->m_pPhysicsShell->DisableCollision();

@@ -1,10 +1,10 @@
 #pragma once
 
-#include "..\xr_3da\feel_touch.h"
-#include "..\xr_3da\feel_sound.h"
-#include "..\xr_3da\iinputreceiver.h"
-#include "..\Include/xrRender/KinematicsAnimated.h"
-#include "actor_flags.h"
+#include "../xr_3da/Feel_Touch.h"
+#include "../xr_3da/Feel_Sound.h"
+#include "../xr_3da/IInputReceiver.h"
+#include "../Include/xrRender/KinematicsAnimated.h"
+#include "Actor_Flags.h"
 #include "actor_defs.h"
 #include "entity_alive.h"
 #include "PHMovementControl.h"
@@ -60,6 +60,7 @@ class CActorStatisticMgr;
 class CLocationManager;
 
 class CActorCameraManager;
+class CActorFirstPersonBody;
 
 class CCar;
 
@@ -81,10 +82,6 @@ class CActor : public CEntityAlive,
                public CPhraseDialogManager,
                public CStepManager,
                public Feel::Sound
-#ifdef DEBUG
-    ,
-               public pureRender
-#endif
 {
     friend class CActorCondition;
     friend class CScriptActor;
@@ -124,12 +121,15 @@ public:
     virtual void renderable_Render(u32 context_id, IRenderable* root) override;
     virtual BOOL renderable_ShadowReceive() override;
 
+    // First-person visible body. The actor model itself is setVisible(false) in
+    // first eye (see shedule_Update), so the body is a separate visual that
+    // CHUDManager submits explicitly. Owned here; see ActorFirstPersonBody.h.
+    void RenderFirstPersonBody(u32 context_id, IRenderable* root);
+    CActorFirstPersonBody* FirstPersonBody() const { return m_first_person_body; }
+
     virtual void feel_sound_new(CObject* who, int type, CSound_UserDataPtr user_data, const Fvector& Position, float power);
     virtual Feel::Sound* dcast_FeelSound() { return this; }
     float m_snd_noise;
-#ifdef DEBUG
-    virtual void OnRender();
-#endif
 
     // Имеется ли воздействие пси-ауры на ГГ (тряска рук)
     bool PsyAuraAffect{};
@@ -205,6 +205,12 @@ public:
     virtual void OnItemDropUpdate();
 
     virtual void Die(CObject* who);
+
+    // The server revived this player. On top of what CEntityAlive undoes, an
+    // actor has a camera parked in death view and a "game over" screen holding
+    // its input -- a body that is alive but cannot be looked out of or moved is
+    // not, from the player's seat, revived at all.
+    virtual void OnServerRevive(float health_fraction) override;
     virtual void Hit(SHit* pHDS);
     virtual void PHHit(SHit& H);
     virtual void HitSignal(float P, Fvector& vLocalDir, CObject* who, s16 element);
@@ -307,6 +313,7 @@ protected:
 public:
     SActorMotions* m_anims;
     SActorVehicleAnims* m_vehicle_anims;
+    CActorFirstPersonBody* m_first_person_body{};
 
     CBlend* m_current_legs_blend;
     CBlend* m_current_torso_blend;
@@ -354,6 +361,10 @@ public:
     IC CCameraBase* cam_FirstEye() { return cameras[eacFirstEye]; }
     IC EActorCameras active_cam() { return cam_active; } // KD: need to know which cam active outside actor methods
     CEffectorBobbing* GetEffectorBobbing() { return pCamBobbing; }
+    // Ground height the camera rides on: the capsule's Y with cam_Update's stair
+    // step-up smoothing applied. Anything hung off the view (the first-person body)
+    // must sit on this, not on Position().y, or it pops on every bump.
+    float CameraFeetY() const { return fPrevCamPos; }
 
 protected:
     void cam_Set(EActorCameras style);
@@ -576,14 +587,6 @@ protected:
     float HCoeff[3][4]; //коэффициэнты для сплайна Эрмита
     Fvector IPosS, IPosH, IPosL; //положение актера после интерполяции Бизье, Эрмита, линейной
 
-#ifdef DEBUG
-    DEF_DEQUE(VIS_POSITION, Fvector);
-
-    VIS_POSITION LastPosS;
-    VIS_POSITION LastPosH;
-    VIS_POSITION LastPosL;
-#endif
-
     //////////////////////////////////////////////////////////////////////////
     // Actor physics
     //////////////////////////////////////////////////////////////////////////
@@ -593,9 +596,11 @@ public:
 
     void ForceTransform(const Fmatrix& m) override;
     void ForceTransformAndDirection(const Fmatrix& m) override;
+    void net_MoveTo(const Fmatrix& m) override;
 
     //	virtual void			UpdatePosStack	( u32 Time0, u32 Time1 );
-    virtual void MoveActor(Fvector NewPos, Fvector NewDir);
+    // correct = false: no collision correction (net_MoveTo) -- perf_route walk moves the actor through houses every frame
+    virtual void MoveActor(Fvector NewPos, Fvector NewDir, bool correct = true);
 
     virtual void spawn_supplies();
     virtual bool human_being() const { return (true); }
@@ -627,9 +632,6 @@ protected:
     shared_str m_DefaultVisualOutfit;
 
     u32 last_hit_frame;
-#ifdef DEBUG
-    friend class CLevelGraph;
-#endif
 
 public:
     void SetWeaponHideState(u32 State, bool bSet, bool now = false);

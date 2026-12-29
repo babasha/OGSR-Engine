@@ -40,12 +40,10 @@ public:
         else
             return m_pParentWnd->GetTop();
     }
-    CUIWindow* GetCurrentMouseHandler();
     CUIWindow* GetChildMouseHandler();
 
     //поднять на вершину списка выбранное дочернее окно
     bool BringToTop(CUIWindow* pChild);
-    bool BringToBottom(CUIWindow* pChild);
 
     //поднять на вершину списка всех родителей окна и его самого
     void BringAllToTop();
@@ -95,10 +93,9 @@ public:
         Enable(status);
     }
     IC bool IsShown() { return this->GetVisible(); }
-    void ShowChildren(bool show);
 
     //абсолютные координаты
-    IC void GetAbsoluteRect(Frect& r);
+    void GetAbsoluteRect(Frect& r); // defined in UIWindow.cpp; was IC with no body in the header (ODR)
     IC void GetAbsolutePos(Fvector2& p)
     {
         Frect abs;
@@ -207,13 +204,6 @@ protected:
     bool m_bCursorOverWindow;
     bool m_bCursorOverWindowChanged;
     bool m_bClickable;
-
-#ifdef DEBUG
-    int m_dbg_id;
-    Flags32 m_dbg_flag;
-#endif
-
-    static void create_ui_snd(ref_sound& S, LPCSTR fName);
 
 public:
     inline float GetMousePosX() const { return cursor_pos.x; }

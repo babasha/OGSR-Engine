@@ -1,11 +1,6 @@
-RD /s /q 3rd_party\Src\DirectXTex\DirectXTex
-git clone --branch mar2025 --depth 1 https://github.com/microsoft/DirectXTex.git 3rd_party/Src/DirectXTex/DirectXTex
-
-RD /s /q 3rd_party\Src\DirectXMesh\DirectXMesh
-git clone --branch main --depth 1 https://github.com/OGSR/DirectXMesh.git 3rd_party/Src/DirectXMesh/DirectXMesh
-
-RD /s /q 3rd_party\Src\DirectXMath\DirectXMath
-git clone --branch main --depth 1 https://github.com/microsoft/DirectXMath.git 3rd_party/Src/DirectXMath/DirectXMath
+REM DirectXTex / DirectXMesh / DirectXMath are gone: the only consumers were the
+REM D3D11 renderer (screenshot encode, dx10Texture, 3D-fluid math), which no
+REM longer exists. Nothing in the Vulkan tree includes them.
 
 RD /s /q 3rd_party\Src\concurrentqueue\concurrentqueue
 git clone --branch master --depth 1 https://github.com/cameron314/concurrentqueue.git 3rd_party\Src\concurrentqueue\concurrentqueue
@@ -21,6 +16,10 @@ git clone --branch dev --depth 1 https://github.com/facebook/zstd.git 3rd_party\
 
 RD /s /q 3rd_party\Src\mimalloc\mimalloc
 git clone --branch dev2 --depth 1 https://github.com/microsoft/mimalloc.git 3rd_party\Src\mimalloc\mimalloc
+REM Our Release builds mimalloc with MI_GUARDED=1 and no MI_PADDING: without this patch mi_usable_size counts the
+REM guard page in and realloc of a guarded block faults (the CMemoryWriter start-up crash, 10-10-2026).
+git -C 3rd_party\Src\mimalloc\mimalloc apply --ignore-space-change ..\patches\0001-guarded-usable-size-without-padding.patch
+if errorlevel 1 exit /b 1
 
 RD /s /q 3rd_party\Src\NVIDIA_DLSS\DLSS
 git clone --branch v310.4.0 --depth 1 https://github.com/NVIDIA/DLSS.git 3rd_party\Src\NVIDIA_DLSS\DLSS
@@ -53,5 +52,41 @@ REM   meshoptimizer: clone https://github.com/zeux/meshoptimizer.git (tag v1.2) 
 REM                  into 3rd_party\Src\meshoptimizer
 REM   Streamline:    shipped as a RELEASE asset (prebuilt bin/include/lib), not a source
 REM                  clone — unpack the v2.12.0 release into 3rd_party\Src\NVIDIA_Streamline
+
+REM ===== RmlUi 6.2 + freetype 2.13.3 — the HTML/CSS UI layer (xrGame\ui_rml.cpp) =====
+REM Gitignored for the same reason as the two above: they unpack FLAT into their
+REM dependency folder, not into a nested clone dir. Unlike every other dependency
+REM here they are also BUILT in place, and xrGame.vcxproj links the result by path:
+REM     3rd_party\Src\RmlUi\Include
+REM     3rd_party\Src\RmlUi\build\Release\rmlui.lib
+REM     3rd_party\Src\freetype\build\Release\freetype.lib
+REM Move these folders and the game project stops linking.
+REM
+REM Deliberately NOT executable, same reasoning as above: delete-then-clone removes
+REM the folder FIRST, so a moved tag destroys a working dependency and cannot put it
+REM back. Here it would also throw away the CMake build tree, which is most of the
+REM 216 MB these two occupy.
+REM
+REM   RD /s /q 3rd_party\Src\freetype
+REM   git clone --branch VER-2-13-3 --depth 1 https://gitlab.freedesktop.org/freetype/freetype.git 3rd_party\Src\freetype
+REM   cmake -S 3rd_party\Src\freetype -B 3rd_party\Src\freetype\build -A x64
+REM   cmake --build 3rd_party\Src\freetype\build --config Release
+REM
+REM   RD /s /q 3rd_party\Src\RmlUi
+REM   git clone --branch 6.2 --depth 1 https://github.com/mikke89/RmlUi.git 3rd_party\Src\RmlUi
+REM   cmake -S 3rd_party\Src\RmlUi -B 3rd_party\Src\RmlUi\build -A x64 -DBUILD_SHARED_LIBS=OFF -DRMLUI_SAMPLES=OFF
+REM   cmake --build 3rd_party\Src\RmlUi\build --config Release
+REM
+REM freetype FIRST: RmlUi's font engine links against it, so its lib must exist before
+REM RmlUi is configured. RMLUI_STATIC_LIB is already defined in xrGame.vcxproj to match
+REM BUILD_SHARED_LIBS=OFF.
+
+REM ===== AMD FidelityFX SDK 1.1.4 — FSR for the Vulkan renderer =====
+REM Not vendored (585 MB). Engine_properties.props links 3rd_party\Src\AMD_FidelityFX\sdk\bin\ffx_sdk,
+REM so after the clone build the SDK's Vulkan backend once, as its own readme describes.
+REM Manual for the same reason as RmlUi: delete-then-clone would throw away the built SDK.
+REM
+REM   RD /s /q 3rd_party\Src\AMD_FidelityFX
+REM   git clone --branch v1.1.4 --depth 1 https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK.git 3rd_party\Src\AMD_FidelityFX
 
 pause

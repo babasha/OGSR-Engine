@@ -17,20 +17,6 @@ CUITabButton::CUITabButton()
 }
 
 CUITabButton::~CUITabButton() {}
-/*
-void CUITabButton::AssociateWindow(CUIFrameWindow* pWindow){
-    this->m_pAssociatedWindow = pWindow;
-}
-
-CUIFrameWindow* CUITabButton::GetAssociatedWindow(){
-    return this->m_pAssociatedWindow;
-}
-
-void CUITabButton::ShowAssociatedWindow(bool bShow){
-    if (this->m_pAssociatedWindow)
-        this->m_pAssociatedWindow->Show(bShow);
-}
-*/
 bool CUITabButton::OnMouse(float x, float y, EUIMessages mouse_action) { return CUIWindow::OnMouse(x, y, mouse_action); }
 
 bool CUITabButton::OnMouseDown(int mouse_btn)

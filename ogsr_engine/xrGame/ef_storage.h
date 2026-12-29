@@ -133,30 +133,11 @@ public:
     //CMainWeaponPreference* m_pfMainWeaponPreference;
     CItemValue* m_pfItemValue;
     //CWeaponAmmoCount* m_pfWeaponAmmoCount;
-    //CDetectorType* m_pfDetectorType;
 
     //CPersonalHealthFunction* m_pfPersonalHealth;
     //CPersonalMoraleFunction* m_pfPersonalMorale;
     //CPersonalCreatureTypeFunction* m_pfPersonalCreatureType;
     CPersonalWeaponTypeFunction* m_pfPersonalWeaponType;
-    //CPersonalAccuracyFunction* m_pfPersonalAccuracy;
-    //CPersonalIntelligenceFunction* m_pfPersonalIntelligence;
-    //CPersonalRelationFunction* m_pfPersonalRelation;
-    //CPersonalGreedFunction* m_pfPersonalGreed;
-    //CPersonalAggressivenessFunction* m_pfPersonalAggressiveness;
-    //CPersonalEyeRange* m_pfPersonalEyeRange;
-    //CPersonalMaxHealth* m_pfPersonalMaxHealth;
-
-    //CEnemyHealthFunction* m_pfEnemyHealth;
-    //CEnemyCreatureTypeFunction* m_pfEnemyCreatureType;
-    //CEnemyWeaponTypeFunction* m_pfEnemyWeaponType;
-    //CEnemyEquipmentCostFunction* m_pfEnemyEquipmentCost;
-    //CEnemyRukzakWeightFunction* m_pfEnemyRukzakWeight;
-    //CEnemyAnomalityFunction* m_pfEnemyAnomality;
-    //CEnemyEyeRange* m_pfEnemyEyeRange;
-    //CEnemyMaxHealth* m_pfEnemyMaxHealth;
-    //CEnemyAnomalyType* m_pfEnemyAnomalyType;
-    //CEnemyDistanceToGraphPoint* m_pfEnemyDistanceToGraphPoint;
 
     // complex functions
     CPatternFunction* m_pfWeaponEffectiveness;
@@ -171,18 +152,6 @@ public:
     //CPatternFunction* m_pfEquipmentValue;
     CPatternFunction* m_pfMainWeaponValue;
     CPatternFunction* m_pfSmallWeaponValue;
-    //CPatternFunction* m_pfTerrainType;
-    //CPatternFunction* m_pfWeaponAttackTimes;
-    //CPatternFunction* m_pfWeaponSuccessProbability;
-    //CPatternFunction* m_pfEnemyDetectability;
-    //CPatternFunction* m_pfEnemyDetectProbability;
-    //CPatternFunction* m_pfEnemyRetreatProbability;
-    //CPatternFunction* m_pfAnomalyDetectProbability;
-    //CPatternFunction* m_pfAnomalyInteractProbability;
-    //CPatternFunction* m_pfAnomalyRetreatProbability;
-    //CPatternFunction* m_pfBirthPercentage;
-    //CPatternFunction* m_pfBirthProbability;
-    //CPatternFunction* m_pfBirthSpeed;
 
     CEF_Storage();
     virtual ~CEF_Storage();

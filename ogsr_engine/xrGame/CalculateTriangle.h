@@ -4,7 +4,7 @@
 #include "MathUtils.h"
 #include "Level.h"
 #include "Geometry.h"
-#include "tri-colliderknoopc/dtricollidermath.h"
+#include "tri-colliderknoopc/dTriColliderMath.h"
 
 ICF void GetNormal(CDB::TRI* XTri, Fvector& n)
 {
@@ -169,12 +169,6 @@ ICF float DistToTri(Triangle* T, const float* pos, float* dir, float* p, ETriDis
     else
         tdist = 0.f;
     return tdist;
-    // u16 c2;
-    // float tdist2=DistToFragmenton(pos,VRT[0],VRT[1],p,dir,c);
-    // u16 c3;
-    // float tdist3=DistToFragmenton(pos,VRT[0],VRT[1],p,dir,c);
-    // u16 cc;float tdist;
-    // MIN_OF(tdist1,cc=c1;tdist=tdist1,tdist2,cc=c2;tdist=tdist2,tdist3,cc=c3;tdist=tdist3);
 
     // return _min(_min(DistToFragmenton(pos)))
 }

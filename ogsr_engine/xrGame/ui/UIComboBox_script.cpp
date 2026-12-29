@@ -7,7 +7,7 @@
 // Copyright 2004 GSC Game World
 //
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "UIComboBox.h"
 
 using namespace luabind;

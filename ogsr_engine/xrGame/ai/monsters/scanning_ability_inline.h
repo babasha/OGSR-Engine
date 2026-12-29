@@ -1,5 +1,8 @@
 #pragma once
 #include "ai_monster_effector.h"
+#include "../../ActorEffector.h"
+#include "../../CharacterPhysicsSupport.h" // get_velocity(): non-dependent member access needs complete types
+#include "../../PHMovementControl.h"
 
 #define TEMPLATE_SPECIALIZATION template <typename _Object>
 

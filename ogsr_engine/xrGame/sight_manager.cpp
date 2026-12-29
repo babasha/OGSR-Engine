@@ -6,9 +6,9 @@
 //	Description : Sight manager
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "sight_manager.h"
-#include "custommonster.h"
+#include "CustomMonster.h"
 #include "ai/stalker/ai_stalker.h"
 #include "detail_path_manager.h"
 #include "level_graph.h"
@@ -19,7 +19,6 @@
 
 using namespace StalkerSpace;
 
-//#define SIGHT_DEBUG
 
 CSightManager::CSightManager(CAI_Stalker* object) : inherited(object)
 {
@@ -62,17 +61,8 @@ void CSightManager::SetFirePointLookAngles(const Fvector& tPosition, float& yaw,
     if (object && object->use_center_to_aim())
     {
         m_object->Center(tTemp);
-#if 1
         //. hack is here, just because our actor model is animated with 20cm shift
         m_object->XFORM().transform_tiny(tTemp, Fvector().set(.2f, tTemp.y - m_object->Position().y, 0.f));
-#else
-        const CEntityAlive* entity_alive = smart_cast<const CEntityAlive*>(object);
-        if (!entity_alive || entity_alive->g_Alive())
-        {
-            tTemp.x = m_object->Position().x;
-            tTemp.z = m_object->Position().z;
-        }
-#endif
         tTemp.sub(tPosition, Fvector(tTemp));
         if (fis_zero(tTemp.square_magnitude()))
             tTemp.set(0.f, 0.f, 1.f);
@@ -247,11 +237,6 @@ void CSightManager::Exec_Look(float dt)
     if (current_action().change_head_speed())
         head_speed = current_action().head_speed();
 
-#ifdef SIGHT_DEBUG
-    Msg("%6d BEFORE BODY [%f] -> [%f]", Device.dwTimeGlobal, object().movement().m_body.current.yaw, object().movement().m_body.target.yaw);
-    Msg("%6d BEFORE HEAD [%f] -> [%f]", Device.dwTimeGlobal, object().movement().m_head.current.yaw, object().movement().m_head.target.yaw);
-#endif
-
     vfValidateAngleDependency(body.current.yaw, body.target.yaw, head.current.yaw);
 
     m_object->angle_lerp_bounds(body.current.yaw, body.target.yaw, body_speed, dt);
@@ -260,36 +245,7 @@ void CSightManager::Exec_Look(float dt)
     m_object->angle_lerp_bounds(head.current.yaw, head.target.yaw, head_speed, dt);
     m_object->angle_lerp_bounds(head.current.pitch, head.target.pitch, head_speed, dt);
 
-#ifdef SIGHT_DEBUG
-    // normalizing torso angles
-    body.current.yaw = angle_normalize_signed(body.current.yaw);
-    body.current.pitch = angle_normalize_signed(body.current.pitch);
-
-    // normalizing head angles
-    head.current.yaw = angle_normalize_signed(head.current.yaw);
-    head.current.pitch = angle_normalize_signed(head.current.pitch);
-
-    Msg("%6d AFTER  BODY [%f] -> [%f]", Device.dwTimeGlobal, object().movement().m_body.current.yaw, object().movement().m_body.target.yaw);
-    Msg("%6d AFTER  HEAD [%f][%f] -> [%f][%f]", Device.dwTimeGlobal, object().movement().m_head.current.yaw, object().movement().m_head.current.pitch,
-        object().movement().m_head.target.yaw, object().movement().m_head.target.pitch);
-#endif
-
-#if 0
-	Fmatrix				mXFORM;
-	mXFORM.setHPB		(-body.current.yaw,0,0);
-	mXFORM.c.set		(m_object->Position());
-	m_object->XFORM().set(mXFORM);
-#else
-
     Fmatrix& m = m_object->XFORM();
-    /*
-        if(m_object->animation_movement_controlled	( )	)
-        {
-            //m.getHPB
-            body.current.yaw = - atan2(m.i.x,m.i.z);
-            body.target.yaw = body.current.yaw;
-        } else {
-    */
     float h = -body.current.yaw;
     float _sh = _sin(h), _ch = _cos(h);
     m.i.set(_ch, 0.f, _sh);
@@ -298,8 +254,6 @@ void CSightManager::Exec_Look(float dt)
     m._24_ = 0.f;
     m.k.set(-_sh, 0.f, _ch);
     m._34_ = 0.f;
-//	}
-#endif
     STOP_PROFILE
 }
 
@@ -397,8 +351,8 @@ bool CSightManager::GetDirectionAnglesByPrevPositions(float& yaw, float& pitch)
 
 void CSightManager::remove_links(CObject* object)
 {
-    setup_actions::iterator I = actions().begin();
-    setup_actions::iterator E = actions().end();
+    auto I = actions().begin();
+    auto E = actions().end();
     for (; I != E; ++I)
         (*I).second->remove_links(object);
 }

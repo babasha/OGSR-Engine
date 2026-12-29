@@ -6,7 +6,7 @@
 //	Description : Agent enemy manager
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "agent_enemy_manager.h"
 #include "agent_manager.h"
 #include "agent_memory_manager.h"
@@ -401,33 +401,10 @@ void CAgentEnemyManager::assign_wounded()
 {
     VERIFY(m_only_wounded_left);
 
-#if 0 // def DEBUG
-	u32						enemy_mask = 0;
-	ENEMIES::iterator		I = m_enemies.begin();
-	ENEMIES::iterator		E = m_enemies.end();
-	for ( ; I != E; ++I) {
-		VERIFY				(!(*I).m_distribute_mask.get());
-		enemy_mask			|= (*I).m_mask.get();
-	}
-	VERIFY					(enemy_mask == object().member().combat_mask());
-#endif // DEBUG
-
     u32 previous_wounded_count = m_wounded.size();
     WOUNDED_ENEMY* previous_wounded = (WOUNDED_ENEMY*)_alloca(previous_wounded_count * sizeof(WOUNDED_ENEMY)); //-V630
     std::copy(m_wounded.begin(), m_wounded.end(), previous_wounded);
     m_wounded.clear();
-
-#ifdef DEBUG
-    {
-        ENEMIES::iterator I = m_enemies.begin();
-        ENEMIES::iterator E = m_enemies.end();
-        for (; I != E; ++I)
-        {
-            VERIFY(!(*I).m_distribute_mask.get());
-            VERIFY((*I).m_mask.get());
-        }
-    }
-#endif // DEBUG
 
     squad_mask_type assigned = 0;
     {
@@ -502,31 +479,6 @@ void CAgentEnemyManager::assign_wounded()
             ++population_level;
         }
 
-#ifdef DEBUG
-        if (!enemy)
-        {
-            Msg(" ");
-            Msg(" ");
-            Msg("error will occur now, dumping valuable info");
-            Msg("wounded enemies(%d):", m_enemies.size());
-            {
-                typedef ENEMIES::iterator iterator;
-                iterator I = m_enemies.begin();
-                iterator E = m_enemies.end();
-                for (; I != E; ++I)
-                    Msg("  [%s][0x%08x][0x%08x][%.2f]", *(*I).m_object->cName(), (*I).m_mask.get(), (*I).m_distribute_mask.get(), (*I).m_probability);
-            }
-            Msg("combat members(%d):", object().member().combat_members().size());
-            {
-                typedef CAgentMemberManager::MEMBER_STORAGE::const_iterator const_iterator;
-                const_iterator I = object().member().combat_members().begin();
-                const_iterator E = object().member().combat_members().end();
-                for (; I != E; ++I)
-                    Msg("  [%s][0x%08x][0x%08x]", *(*I)->object().cName(), object().member().mask(&(*I)->object()), (*I)->selected_enemy());
-            }
-        }
-#endif
-
         //		VERIFY						(enemy);
         //		VERIFY						(processor);
 
@@ -560,12 +512,6 @@ void CAgentEnemyManager::assign_wounded()
         VERIFY((assigned | mask) != assigned);
         assigned |= mask;
     }
-
-    //	Msg								("[%6d] assigned = %x",Device.dwTimeGlobal,assigned);
-    //	ENEMIES::iterator				I = m_enemies.begin();
-    //	ENEMIES::iterator				E = m_enemies.end();
-    //	for ( ; I != E; ++I)
-    //		Msg							("[%6d] [%s] = %x",Device.dwTimeGlobal,*(*I).m_object->cName(),(*I).m_distribute_mask.get());
 }
 
 void CAgentEnemyManager::distribute_enemies()

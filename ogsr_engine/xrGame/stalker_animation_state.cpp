@@ -6,10 +6,10 @@
 //	Description : Stalker state animations
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "stalker_animation_state.h"
 #include "object_broker.h"
-#include "..\Include/xrRender/KinematicsAnimated.h"
+#include "../Include/xrRender/KinematicsAnimated.h"
 
 CStalkerAnimationState::CStalkerAnimationState() { m_in_place = xr_new<IN_PLACE_ANIMATIONS>(); }
 

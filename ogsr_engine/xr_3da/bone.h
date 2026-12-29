@@ -13,6 +13,32 @@ class ENGINE_API CBoneInstance;
 // callback
 typedef void BoneCallbackFunction(CBoneInstance* P);
 typedef BoneCallbackFunction* BoneCallback;
+
+// ---------------------------------------------------------------------------
+// ⭐⭐БЕЛЫЙ СПИСОК КОСТНЫХ КОЛБЭКОВ, КОТОРЫЕ МОЖНО ЗВАТЬ С ЧУЖОГО ПОТОКА.
+//
+// Зачем он есть. `CalculateBones` выгодно считать на пуле (`r_bones_mt`:
+// −0.32 core-ms с главного потока), но она зовёт костные колбэки, а это
+// игровой код. Перепись 19-09 живьём (прибор `[BoneCb]`, Кордон) нашла 251
+// срабатывание в кадр и ЧЕТЫРНАДЦАТЬ разных функций из 46 мест регистрации в
+// коде -- то есть по списку регистраций судить нельзя, в сцене живут единицы,
+// и какие именно зависит от того, кто рядом стоит.
+//
+// Почему именно список ФУНКЦИЙ, а не «у скелета нет колбэков». Попытка
+// «параллелить только скелеты без колбэков» измерена и отвергнута: таких 45 из
+// 116, но это лишь 23% цены -- дорогие скелеты ровно те, у кого колбэки есть.
+//
+// Почему согласие ЯВНОЕ и по имени, дефолт «нельзя»: установка сборки -- мод,
+// и колбэк может появиться такой, которого в этой переписи не было. Найденный
+// пример уже есть: `animation_movement_controller::RootBoneCallback` ПИШЕТ
+// `m_pObjXForm`, то есть мировую матрицу объекта, а не только свою кость. В
+// этой сцене он не срабатывал ни разу -- и именно поэтому список белый, а не
+// чёрный.
+//
+// Критерий для внесения: колбэк только ЧИТАЕТ чужое состояние и пишет ТОЛЬКО
+// `B->mTransform` своей кости. Никаких контейнеров, аллокаций, Lua.
+ENGINE_API void BoneCallbackMarkMtSafe(BoneCallback fn);
+ENGINE_API bool BoneCallbackIsMtSafe(BoneCallback fn);
 // typedef void  (* BoneCallback)		(CBoneInstance* P);
 
 //*** Bone Instance *******************************************************************************
@@ -91,14 +117,6 @@ struct ENGINE_API vertBoned1W // (3+3+3+3+2+1)*4 = 15*4 = 60 bytes
     float u, v;
     u32 matrix;
     void get_pos(Fvector& p) const { p.set(P); }
-#ifdef DEBUG
-    static const u8 bones_count = 1;
-    u16 get_bone_id(u8 bone) const
-    {
-        VERIFY(bone < bones_count);
-        return u16(matrix);
-    }
-#endif
 };
 struct ENGINE_API vertBoned2W // (1+3+3 + 1+3+3 + 2)*4 = 16*4 = 64 bytes
 {
@@ -111,14 +129,6 @@ struct ENGINE_API vertBoned2W // (1+3+3 + 1+3+3 + 2)*4 = 16*4 = 64 bytes
     float w;
     float u, v;
     void get_pos(Fvector& p) const { p.set(P); }
-#ifdef DEBUG
-    static const u8 bones_count = 2;
-    u16 get_bone_id(u8 bone) const
-    {
-        VERIFY(bone < bones_count);
-        return bone == 0 ? matrix0 : matrix1;
-    }
-#endif
 };
 struct ENGINE_API vertBoned3W // 70 bytes
 {
@@ -130,14 +140,6 @@ struct ENGINE_API vertBoned3W // 70 bytes
     float w[2];
     float u, v;
     void get_pos(Fvector& p) const { p.set(P); }
-#ifdef DEBUG
-    static const u8 bones_count = 3;
-    u16 get_bone_id(u8 bone) const
-    {
-        VERIFY(bone < bones_count);
-        return m[bone];
-    }
-#endif
 };
 struct ENGINE_API vertBoned4W // 76 bytes
 {
@@ -149,14 +151,6 @@ struct ENGINE_API vertBoned4W // 76 bytes
     float w[3];
     float u, v;
     void get_pos(Fvector& p) const { p.set(P); }
-#ifdef DEBUG
-    static const u8 bones_count = 4;
-    u16 get_bone_id(u8 bone) const
-    {
-        VERIFY(bone < bones_count);
-        return m[bone];
-    }
-#endif
 };
 #pragma pack(pop)
 
@@ -271,12 +265,6 @@ struct ECORE_API SJointIKData
             // Kostya Slipchenko say:
             // направление вращения в ОДЕ отличается от направления вращение в X-Ray
             // поэтому меняем знак у лимитов
-            // F.w_float	(_min(-limits[k].limit.x,-limits[k].limit.y)); // min (swap special for ODE)
-            // F.w_float	(_max(-limits[k].limit.x,-limits[k].limit.y)); // max (swap special for ODE)
-
-            VERIFY(_min(-limits[k].limit.x, -limits[k].limit.y) == -limits[k].limit.y);
-            VERIFY(_max(-limits[k].limit.x, -limits[k].limit.y) == -limits[k].limit.x);
-
             F.w_float(-limit.limit.y); // min (swap special for ODE)
             F.w_float(-limit.limit.x); // max (swap special for ODE)
 
@@ -319,13 +307,6 @@ public:
     //virtual u16 GetNumChildren() const = 0;
 
     virtual const SJointIKData& get_IK_data() const = 0;
-    //virtual const Fmatrix& get_bind_transform() const = 0;
-    //virtual const SBoneShape& get_shape() const = 0;
-    //virtual const Fobb& get_obb() const = 0;
-    //virtual const Fvector& get_center_of_mass() const = 0;
-    //virtual float get_mass() const = 0;
-    //virtual u16 get_game_mtl_idx() const = 0;
-    //virtual u16 GetParentID() const = 0;
     virtual float lo_limit(u8 k) const = 0;
     virtual float hi_limit(u8 k) const = 0;
 };
@@ -421,19 +402,6 @@ public:
     //IC Fvector& _RestOffset() { return rest_offset; }
     //IC Fvector& _RestRotate() { return rest_rotate; }
 
-    //void _Update(const Fvector& T, const Fvector& R)
-    //{
-    //    mot_offset.set(T);
-    //    mot_rotate.set(R);
-    //    mot_length = rest_length;
-    //}
-    //void Reset()
-    //{
-    //    mot_offset.set(rest_offset);
-    //    mot_rotate.set(rest_rotate);
-    //    mot_length = rest_length;
-    //}
-
     // IO
     void Save(IWriter& F);
     void Load_0(IReader& F);
@@ -456,19 +424,6 @@ private:
     //u16 GetSelfID() const { return (u16)SelfID; }
     //u16 GetNumChildren() const { return u16(children.size()); }
     const SJointIKData& get_IK_data() const { return IK_data; }
-    //const Fmatrix& get_bind_transform() const { return local_rest_transform; }
-    //const SBoneShape& get_shape() const { return shape; }
-    //const Fobb& get_obb() const;
-    //const Fvector& get_center_of_mass() const { return center_of_mass; }
-    //float get_mass() const { return mass; }
-    //u16 get_game_mtl_idx() const;
-    //u16 GetParentID() const
-    //{
-    //    if (parent)
-    //        return u16(parent->SelfID);
-    //    else
-    //        return u16(-1);
-    //};
     float lo_limit(u8 k) const { return engine_lo_limit(k); }
     float hi_limit(u8 k) const { return engine_hi_limit(k); }
 };
@@ -510,10 +465,6 @@ public:
 public:
     CBoneData(u16 ID) : SelfID(ID) { VERIFY(SelfID != BI_NONE); }
     virtual ~CBoneData() {}
-#ifdef DEBUG
-    typedef svector<int, 128> BoneDebug;
-    void DebugQuery(BoneDebug& L);
-#endif
     IC void SetParentID(u16 id) { ParentID = id; }
 
     IC u16 GetSelfID() const { return SelfID; }

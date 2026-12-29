@@ -1,4 +1,4 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "UIInventoryUtilities.h"
 #include "../WeaponAmmo.h"
 #include "../UIStaticItem.h"
@@ -14,7 +14,7 @@
 
 #include "../InfoPortion.h"
 #include "../game_base_space.h"
-#include "../actor.h"
+#include "../Actor.h"
 
 #define EQUIPMENT_ICONS "ui\\ui_icon_equipment"
 
@@ -290,42 +290,6 @@ LPCSTR InventoryUtilities::GetTimePeriodAsString(LPSTR _buff, u32 buff_sz, ALife
 
 //////////////////////////////////////////////////////////////////////////
 
-void InventoryUtilities::UpdateWeight(CUIStatic& wnd, bool withPrefix)
-{
-    CInventoryOwner* pInvOwner = smart_cast<CInventoryOwner*>(Level().CurrentEntity());
-    R_ASSERT(pInvOwner);
-    string128 buf{};
-
-    float total = pInvOwner->inventory().CalcTotalWeight();
-    float max = pInvOwner->MaxCarryWeight();
-
-    string16 cl{};
-
-    if (total > max)
-    {
-        strcpy_s(cl, "%c[red]");
-    }
-    else
-    {
-        strcpy_s(cl, "%c[UI_orange]");
-    }
-
-    string32 prefix{};
-
-    if (withPrefix)
-    {
-        sprintf_s(prefix, "%%c[default]%s ", *CStringTable().translate("ui_inv_weight"));
-    }
-    else
-    {
-        strcpy_s(prefix, "");
-    }
-
-    sprintf_s(buf, "%s%s%3.1f %s/%5.1f", prefix, cl, total, "%c[UI_orange]", max);
-    wnd.SetText(buf);
-    //	UIStaticWeight.ClipperOff();
-}
-
 //////////////////////////////////////////////////////////////////////////
 
 void LoadStrings(CharInfoStrings* container, LPCSTR section, LPCSTR field)
@@ -491,7 +455,4 @@ u32 InventoryUtilities::GetRelationColor(ALife::ERelationType relation)
     case ALife::eRelationTypeEnemy: return 0xffff0000; break;
     default: NODEFAULT;
     }
-#ifdef DEBUG
-    return 0xffffffff;
-#endif
 }

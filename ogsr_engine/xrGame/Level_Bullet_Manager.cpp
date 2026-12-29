@@ -2,18 +2,16 @@
 //								все пули и осколки передаются сюда
 //////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "Level.h"
 #include "Level_Bullet_Manager.h"
 #include "game_cl_base.h"
 #include "Actor.h"
-#include "gamepersistent.h"
+#include "GamePersistent.h"
 #include "Weapon.h"
 #include "mt_config.h"
-
-#ifdef DEBUG
-#include "debug_renderer.h"
-#endif
+#include "shot_latency.h" // ShotLatency::OnFired -- the hit rate's denominator
+#include "actor_suppression.h"
 
 #define HIT_POWER_EPSILON 0.05f
 #define WALLMARK_SIZE 0.04f
@@ -140,6 +138,8 @@ void CBulletManager::Clear() //Вызывается при загрузке и �
 {
     m_Bullets.clear();
     m_Events.clear();
+    m_near_miss_sum = 0.f;
+    m_near_miss_count = 0;
 }
 
 SBullet& CBulletManager::AddBullet(const Fvector& position, const Fvector& direction, float starting_speed, float power, float impulse, u16 sender_id, u16 sendersweapon_id,
@@ -153,6 +153,11 @@ SBullet& CBulletManager::AddBullet(const Fvector& position, const Fvector& direc
     bullet.Init(position, direction, starting_speed, power, impulse, sender_id, sendersweapon_id, e_hit_type, maximum_distance, cartridge, SendHit);
     bullet.frame_num = Device.dwFrame;
     bullet.flags.aim_bullet = AimBullet;
+
+    // The denominator of the hit rate. Every round in this process goes through
+    // here exactly once, whoever pulled the trigger -- see shot_latency.h.
+    ShotLatency::OnFired(sender_id);
+
     return bullet;
 }
 
@@ -196,6 +201,8 @@ void CBulletManager::UpdateWorkload()
     }
 }
 
+float SqrDistancePointToSegment(const Fvector& pt, const Fvector& orig, const Fvector& dir);
+
 bool CBulletManager::CalcBullet(collide::rq_results& rq_storage, xr_vector<ISpatial*>& rq_spatial, SBullet* bullet, u32 delta_time)
 {
     VERIFY(bullet);
@@ -227,6 +234,32 @@ bool CBulletManager::CalcBullet(collide::rq_results& rq_storage, xr_vector<ISpat
         range = (rq_storage.r_begin() + rq_storage.r_count() - 1)->range;
     }
     range = std::max(EPS_L, range);
+
+    // ⭐Close past the player, or striking next to him: suppression. The stock
+    // whine played only for a bullet through his own body sphere, so fire into
+    // the wall he hid behind was a distant crackle. The segment ends where the
+    // bullet struck, so a hit on his cover counts by where it landed.
+    if (m_listener_id != u16(-1) && bullet->parent_id != m_listener_id && !bullet->flags.near_miss)
+    {
+        constexpr float near_miss_radius = 2.5f;
+        Fvector way;
+        way.mul(cur_dir, range);
+        const float distance_sqr = SqrDistancePointToSegment(m_listener_pos, bullet->pos, way);
+        if (distance_sqr < _sqr(near_miss_radius))
+        {
+            bullet->flags.near_miss = 1;
+            const float distance = _sqrt(distance_sqr);
+            m_near_miss_sum += 1.f - distance / near_miss_radius;
+            ++m_near_miss_count;
+
+            // and the crack of it going by, where the body sphere did not already give one
+            if (distance > .8f && !bullet->m_whine_snd._feedback())
+            {
+                const float along = std::clamp(Fvector().sub(m_listener_pos, bullet->pos).dotproduct(cur_dir), 0.f, range);
+                PlayWhineSound(bullet, Level().Objects.net_Find(bullet->parent_id), Fvector().mad(bullet->pos, cur_dir, along));
+            }
+        }
+    }
 
     bullet->flags.skipped_frame = (Device.dwFrame >= bullet->frame_num);
 
@@ -276,10 +309,6 @@ bool CBulletManager::CalcBullet(collide::rq_results& rq_storage, xr_vector<ISpat
     return true;
 }
 
-#ifdef DEBUG
-BOOL g_bDrawBulletHit = FALSE;
-#endif
-
 float SqrDistancePointToSegment(const Fvector& pt, const Fvector& orig, const Fvector& dir)
 {
     Fvector diff;
@@ -310,24 +339,6 @@ float SqrDistancePointToSegment(const Fvector& pt, const Fvector& orig, const Fv
 
 void CBulletManager::Render()
 {
-#ifdef DEBUG
-    // 0-рикошет
-    // 1-застрявание пули в материале
-    // 2-пробивание материала
-    if (g_bDrawBulletHit)
-    {
-        extern FvectorVec g_hit[];
-        FvectorIt it;
-        u32 C[3] = {0xffff0000, 0xff00ff00, 0xff0000ff};
-        RCache.set_xform_world(Fidentity);
-        for (int i = 0; i < 3; ++i)
-            for (it = g_hit[i].begin(); it != g_hit[i].end(); ++it)
-            {
-                Level().debug_renderer().draw_aabb(*it, 0.01f, 0.01f, 0.01f, C[i]);
-            }
-    }
-#endif
-
     if (m_BulletsRendered.empty())
         return;
 
@@ -366,21 +377,6 @@ void CBulletManager::Render()
         {
             length = Device.vCameraPosition.distance_to(bullet.pos) - 0.3f;
         }
-        /*
-        //---------------------------------------------
-        Fvector vT, v0, v1;
-        vT.mad(Device.vCameraPosition, Device.vCameraDirection, _sqrt(dist2segSqr));
-        v0.mad(vT, Device.vCameraTop, width*.5f);
-        v1.mad(vT, Device.vCameraTop, -width*.5f);
-        Fvector v0r, v1r;
-        Device.mFullTransform.transform(v0r, v0);
-        Device.mFullTransform.transform(v1r, v1);
-        float ViewWidth = v1r.distance_to(v0r);
-*/
-        //		float dist = _sqrt(dist2segSqr);
-        //		Msg("dist - [%f]; ViewWidth - %f, [%f]", dist, ViewWidth, ViewWidth*float(Device.dwHeight));
-        //		Msg("dist - [%f]", dist);
-        //---------------------------------------------
 
         Fvector center;
         center.mad(bullet.pos, bullet.dir, -length * .5f);
@@ -397,9 +393,13 @@ void CBulletManager::Render()
 void CBulletManager::CommitRenderSet() // @ the end of frame
 {
     m_BulletsRendered = m_Bullets;
+
+    const CActor* listener = smart_cast<const CActor*>(Level().CurrentEntity());
+    m_listener_id = listener && listener->g_Alive() ? listener->ID() : u16(-1);
+    m_listener_pos = Device.vCameraPosition;
     // Msg("!![%s] size of m_BulletsRendered: [%u], m_Bullets: [%u], m_events: [%u]", __FUNCTION__, m_BulletsRendered.size(), m_Bullets.size(), m_Events.size());
     if (g_mt_config.test(mtBullets))
-        Device.add_to_seq_parallel(fastdelegate::MakeDelegate(this, &CBulletManager::UpdateWorkload));
+        Device.add_to_seq_parallel(fastdelegate::MakeDelegate(this, &CBulletManager::UpdateWorkload), "bullets");
     else
         CBulletManager::UpdateWorkload();
 }
@@ -434,6 +434,13 @@ void CBulletManager::CommitEvents() // @ the start of frame
         }
     }
     m_Events.clear();
+
+    if (m_near_miss_count)
+    {
+        ActorSuppression::near_miss(m_near_miss_sum, m_near_miss_count);
+        m_near_miss_sum = 0.f;
+        m_near_miss_count = 0;
+    }
 
     if (m_Bullets.empty())
         m_dwTimeRemainder = 0;

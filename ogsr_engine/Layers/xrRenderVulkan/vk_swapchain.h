@@ -32,6 +32,8 @@ public:
 
     // Depth buffer
     VkImage       m_DepthImage      = VK_NULL_HANDLE;
+    u32           m_DepthGeneration = 0;
+    VkFormat      GetDepthFormat() const { return m_DepthFormat; }
     VkImageView   m_DepthView       = VK_NULL_HANDLE;
     VkImageView   m_DepthImageView  = VK_NULL_HANDLE;  // Alias for m_DepthView (for compatibility)
     VmaAllocation m_DepthAllocation = VK_NULL_HANDLE;
@@ -63,6 +65,12 @@ public:
     void Present(VkSemaphore waitSemaphore, u32 imageIndex);
 
     bool ShouldRender() const { return !m_IsMinimized && m_Swapchain != VK_NULL_HANDLE; }
+
+    // The settings the present mode was chosen from (rs_v_sync, r_fps_lock off). They are
+    // live console values; AcquireNextImage rebuilds the swapchain when they move, so the
+    // options screen applies them without a vid_restart.
+    static u32 PresentKey();
+    u32        m_PresentKey = 0;
 
     // Accessors
     u32 GetWidth() const { return m_Extent.width; }

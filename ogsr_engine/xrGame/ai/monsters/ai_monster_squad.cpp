@@ -1,6 +1,6 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "ai_monster_squad.h"
-#include "../../entity.h"
+#include "../../Entity.h"
 #include "../../entity_alive.h"
 #include "../../memory_manager.h"
 
@@ -101,20 +101,6 @@ void CMonsterSquad::UpdateGoal(CEntity* pE, const SMemberGoal& goal)
     VERIFY(it != m_goals.end());
 
     it->second = goal;
-}
-
-void CMonsterSquad::InformSquadAboutEnemy(CEntityAlive const* const enemy)
-{
-    for (auto it = m_goals.begin(); it != m_goals.end(); ++it)
-    {
-        CBaseMonster* monster = smart_cast<CBaseMonster*>(it->first);
-
-        if (monster)
-        {
-            monster->EnemyMan.add_enemy(enemy);
-            //			monster->memory().make_object_visible_somewhen(enemy);
-        }
-    }
 }
 
 void CMonsterSquad::UpdateCommand(const CEntity* pE, const SSquadCommand& com)

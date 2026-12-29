@@ -1,18 +1,18 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "UIGameTutorial.h"
 #include "UIWindow.h"
 #include "UIStatic.h"
 #include "UIXmlInit.h"
 #include "../object_broker.h"
-#include "..\..\xr_3da\xr_input.h"
+#include "../../xr_3da/xr_input.h"
 #include "../xr_level_controller.h"
-#include "../UIGameSp.h"
+#include "../UIGameSP.h"
 #include "../HUDManager.h"
-#include "../level.h"
+#include "../Level.h"
 #include "UIPdaWnd.h"
-#include "UIInventoryWnd.h"
-#include "UITalkWnd.h"
-#include "UICarBodyWnd.h"
+#include "../ui_rml.h"
+#include "../ai_space.h"
+#include "../script_engine.h"
 
 extern ENGINE_API BOOL bShowPauseString;
 
@@ -27,6 +27,8 @@ CUISequenceSimpleItem::~CUISequenceSimpleItem()
         _I->Stop();
     m_subitems.clear();
     m_sound.stop();
+    if (m_on_hud)
+        UIRml::HudTutorial("");
     delete_data(m_UIWindow);
 }
 
@@ -169,12 +171,31 @@ void CUISequenceSimpleItem::Update()
 
         if (ui_game_sp)
         {
+            bool shown = true;
             if (!m_pda_section || 0 == xr_strlen(m_pda_section))
-                if (ui_game_sp->PdaMenu->IsShown() || ui_game_sp->InventoryMenu->IsShown() || ui_game_sp->TalkMenu->IsShown() || ui_game_sp->UICarBodyMenu->IsShown() ||
-                    ui_game_sp->UIChangeLevelWnd->IsShown())
-                    m_UIWindow->Show(false);
-                else
-                    m_UIWindow->Show(true);
+                shown = !(UIRml::PdaActive() || UIRml::InvActive() || UIRml::TalkActive() || ui_game_sp->UIChangeLevelWnd->IsShown());
+
+            // 13-10-2026 (the owner on the Switch: the artefact tip ran off the screen): in a level the step's TEXT goes
+            // to a card of the RmlUi HUD, laid out for the screen; the legacy statics (1024x768 positions, and highlight
+            // rings around where the legacy HUD's pieces used to be) are not drawn. The menu's sequences (the intro,
+            // the credits) keep their legacy window.
+            m_on_hud = UIRml::HudActive();
+            if (m_on_hud)
+            {
+                xr_string text;
+                if (shown)
+                    for (const SSubItem& s : m_subitems)
+                        if (s.m_visible)
+                            if (LPCSTR t = s.m_wnd->GetText(); t && *t)
+                            {
+                                if (!text.empty())
+                                    text += "\\n";
+                                text += t;
+                            }
+                UIRml::HudTutorial(text.c_str());
+                shown = false;
+            }
+            m_UIWindow->Show(shown);
         }
     }
 }
@@ -205,51 +226,18 @@ void CUISequenceSimpleItem::Start()
 
     if (g_pGameLevel)
     {
-        bool bShowPda = false;
-        CUIGameSP* ui_game_sp = smart_cast<CUIGameSP*>(HUD().GetUI()->UIGame());
-        if (!_stricmp(m_pda_section, "pda_contacts"))
-        {
-            ui_game_sp->PdaMenu->SetActiveSubdialog(eptContacts);
-            bShowPda = true;
-        }
-        else
-        {
-            if (!_stricmp(m_pda_section, "pda_map"))
-            {
-                ui_game_sp->PdaMenu->SetActiveSubdialog(eptMap);
-                bShowPda = true;
-            }
-            else if (!_stricmp(m_pda_section, "pda_quests"))
-            {
-                ui_game_sp->PdaMenu->SetActiveSubdialog(eptQuests);
-                bShowPda = true;
-            }
-            else if (!_stricmp(m_pda_section, "pda_diary"))
-            {
-                ui_game_sp->PdaMenu->SetActiveSubdialog(eptDiary);
-                bShowPda = true;
-            }
-            else if (!_stricmp(m_pda_section, "pda_ranking"))
-            {
-                ui_game_sp->PdaMenu->SetActiveSubdialog(eptRanking);
-                bShowPda = true;
-            }
-            else if (!_stricmp(m_pda_section, "pda_statistics"))
-            {
-                ui_game_sp->PdaMenu->SetActiveSubdialog(eptActorStatistic);
-                bShowPda = true;
-            }
-            else if (!_stricmp(m_pda_section, "pda_encyclopedia"))
-            {
-                ui_game_sp->PdaMenu->SetActiveSubdialog(eptEncyclopedia); //-V595
-                bShowPda = true;
-            }
-        }
-        if (ui_game_sp)
-        {
-            if ((!ui_game_sp->PdaMenu->IsShown() && bShowPda) || (ui_game_sp->PdaMenu->IsShown() && !bShowPda))
-                HUD().GetUI()->StartStopMenu(ui_game_sp->PdaMenu, true);
-        }
+        // 13-10-2026: the PDA a tutorial step asks for is the RmlUi one (ui_rml_pda.cpp); the legacy CUIPdaWnd view is gone
+        static const std::pair<const char*, EPdaTabs> tabs[] = {{"pda_contacts", eptContacts}, {"pda_map", eptMap},           {"pda_quests", eptQuests},
+                                                                 {"pda_diary", eptDiary},       {"pda_ranking", eptRanking},   {"pda_statistics", eptActorStatistic},
+                                                                 {"pda_encyclopedia", eptEncyclopedia}};
+        int tab = -1;
+        for (const auto& [name, t] : tabs)
+            if (!_stricmp(m_pda_section, name))
+                tab = t;
+        if (tab >= 0)
+            UIRml::PdaOpen(tab);
+        else if (UIRml::PdaActive())
+            UIRml::ScreenClose("pda");
     }
 }
 
@@ -260,6 +248,11 @@ bool CUISequenceSimpleItem::Stop(bool bForce)
 
     m_owner->MainWnd()->DetachChild(m_UIWindow);
     m_sound.stop();
+    if (m_on_hud)
+    {
+        UIRml::HudTutorial("");
+        m_on_hud = false;
+    }
 
     if (m_flags.test(etiNeedPauseOn) && !m_flags.test(etiStoredPauseState))
         Device.Pause(FALSE, TRUE, FALSE, "simpleitem_stop");
@@ -270,12 +263,8 @@ bool CUISequenceSimpleItem::Stop(bool bForce)
     if (m_flags.test(etiNeedPauseSound))
         Device.Pause(FALSE, FALSE, TRUE, "simpleitem_stop");
 
-    if (g_pGameLevel)
-    {
-        CUIGameSP* ui_game_sp = smart_cast<CUIGameSP*>(HUD().GetUI()->UIGame());
-        if (ui_game_sp && ui_game_sp->PdaMenu->IsShown())
-            HUD().GetUI()->StartStopMenu(ui_game_sp->PdaMenu, true);
-    }
+    if (g_pGameLevel && UIRml::PdaActive())
+        UIRml::ScreenClose("pda");
     inherited::Stop();
     return true;
 }

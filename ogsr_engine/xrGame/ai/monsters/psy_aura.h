@@ -1,5 +1,5 @@
 #pragma once
-#include "../../../xr_3da/feel_touch.h"
+#include "../../../xr_3da/Feel_Touch.h"
 #include "energy_holder.h"
 
 class CBaseMonster;
@@ -25,7 +25,6 @@ public:
 
     // свойства поля
     void set_radius(float R) { m_radius = R; }
-    float get_radius() { return m_radius; }
 
     CBaseMonster* get_object() { return m_object; }
 };

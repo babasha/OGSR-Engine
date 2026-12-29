@@ -38,6 +38,19 @@ enum
     //-----------------------------------------------------
     
     M_CHANGE_SELF_NAME,
+
+    //-----------------------------------------------------
+    // Administration over the wire. CL: a console command an authenticated
+    // admin typed; SV: what happened. Gated on the role in the join ticket
+    // (xrClientData::role) -- an ordinary player sending one is refused and
+    // logged, because a message type nobody is supposed to send is worth
+    // knowing about.
+    //
+    // ⚠️ Appended at the END of this enum on purpose: these values are the wire
+    // format, and inserting anywhere else renumbers every message after it, so
+    // an old client and a new server would disagree about what a packet means.
+    M_ADMIN_COMMAND,
+    M_ADMIN_REPLY,
 };
 
 enum
@@ -88,6 +101,120 @@ enum
 
     GE_TRANSFER_TAKE,
     GE_TRANSFER_REJECT,
+
+    // ⭐What a creature the SERVER simulates is holding, sent to everyone else.
+    //
+    // Nothing in the original game had to say this: single player runs one
+    // process, and stock multiplayer has no NPCs. So an NPC's weapon reached
+    // clients as an inventory item and stopped there -- the item was replicated,
+    // the fact that it was IN HANDS was not, and remote copies drew an unarmed
+    // man who was shooting. Measured 28-07-2026 from play.
+    //
+    // ⚠Appended at the END of the enum on purpose: these values go on the wire
+    // by ordinal, so inserting anywhere else renumbers every event after it.
+    GE_NPC_ACTIVE_ITEM,
+
+    // ⭐A creature the SERVER simulates pulled the trigger.
+    //
+    // Same shaped hole as the one above, one level deeper. The shot itself is
+    // fully replicated already -- the bullet flies on the server, the hit
+    // arrives as GE_HIT, the victim dies -- but every VISIBLE part of it
+    // (muzzle flash, report, tracer, smoke) is produced locally by the weapon
+    // that fired, and on a remote client that weapon's trigger is never
+    // pulled. Play on 28-07-2026: "не целятся, выстрелов нет, умирают на
+    // расстоянии" over a fight the server's telemetry showed in full detail.
+    //
+    // Carries the fire point and direction the server actually used rather
+    // than letting each client guess: the shooter's AI is on the server, and
+    // a witness whose tracer disagrees with the corpse is worse than none.
+    GE_NPC_SHOT,
+
+    // ⭐An anomaly changed SIZE, said to everyone already looking at it.
+    //
+    // How far a zone reaches is a sphere in its shape list, and that list only
+    // ever travels inside the spawn packet (CSE_Shape::cform_write). That is
+    // the right home for it -- it is the object's definition, not its state --
+    // but it means an operator resizing a live anomaly has no way to tell the
+    // clients that already hold a copy: they were told once, at spawn, and the
+    // protocol has no second sentence. The alternative, destroying and
+    // respawning the entity, changes its id and makes it blink out of the world
+    // in front of whoever is standing in it.
+    //
+    // The server writes the new radius into the entity as well, so a client
+    // that joins afterwards learns it the ordinary way and the two paths cannot
+    // drift apart.
+    //
+    // ⚠Appended at the END, like the two above: these values go on the wire by
+    // ordinal, so inserting anywhere else renumbers every event after it -- and
+    // renumbering here means a client and a server built minutes apart quietly
+    // disagree about what every event means.
+    GE_ZONE_RESHAPE,
+
+    // ⭐A placed object was moved or turned, said to everyone already looking
+    // at it.
+    //
+    // Exactly the hole GE_ZONE_RESHAPE fills, one object class over. Where a
+    // thing STANDS travels in CSE_Abstract::Spawn_Write and nowhere else, so a
+    // prop an operator drags a metre to the left is at the new place for the
+    // next joiner and at the old one for everybody in the room. Furniture is
+    // edited by nudging -- place, look, turn, nudge, look again -- and an
+    // editor whose every adjustment requires a respawn is not an editor.
+    //
+    // Carries the full pose, position and Euler angles both, because a client
+    // that missed one event must not be able to accumulate an error: every
+    // message states where the thing IS rather than how far it moved.
+    //
+    // The server writes the pose into the entity as well, so a client that
+    // joins afterwards learns it the ordinary way and the two paths cannot
+    // drift apart.
+    //
+    // ⚠Appended at the END, like the three above: these values go on the wire
+    // by ordinal, so inserting anywhere else renumbers every event after it --
+    // and renumbering here means a client and a server built minutes apart
+    // quietly disagree about what every event means.
+    GE_PROP_TRANSFORM,
+
+    // ⭐A creature was RE-DRESSED -- and in this content that means it was
+    // re-armoured.
+    //
+    // bones_protection_sect is declared by a model's .ogf userdata and by no
+    // creature section here (sv_visual_armour.h), so "what a stalker wears" and
+    // "how hard it is to kill" are one decision. The server can change the
+    // entity's visual_name whenever it likes, but that field only ever travels
+    // inside the spawn packet (CSE_Visual::visual_write) -- so a creature the
+    // clients are already looking at keeps its old body while the server
+    // computes damage against the new one. Exactly the hole GE_ZONE_RESHAPE and
+    // GE_PROP_TRANSFORM fill for their object classes.
+    //
+    // Carries the model name in full rather than an index into anything: the
+    // catalogue is the filesystem, and a client that joined later must be able
+    // to arrive at the same body from the spawn packet alone.
+    //
+    // ⚠Appended at the END, like the four above: these values go on the wire by
+    // ordinal, so inserting anywhere else renumbers every event after it -- and
+    // a client and a server built minutes apart then quietly disagree about
+    // what every event means.
+    GE_NPC_VISUAL,
+
+    // ⭐The server put somebody back on their feet.
+    //
+    // Nothing in the original game ever had to: single player reloads a save
+    // and stock multiplayer respawns you into a fresh body. A persistent world
+    // has neither -- the body IS the character, with its inventory and its
+    // place in the world -- so death has to be recoverable without destroying
+    // and re-creating the entity, which would change its id and lose everything
+    // hanging off it.
+    //
+    // ⚠Death is not a flag, it is a STATE spread across three layers: the
+    // condition (health at zero), the entity (level death time, which is what
+    // AlreadyDie reads), and the physics (a ragdoll shell instead of a walking
+    // capsule). Sending "you are alive again" means undoing all three on the
+    // machine that owns the body, which is why this is an event to the owner
+    // rather than a health number in an update.
+    //
+    // ⚠Appended at the END, like the five above: these values go on the wire by
+    // ordinal, so inserting anywhere else renumbers every event after it.
+    GE_REVIVE,
 
     GE_FORCEDWORD = u32(-1)
 };

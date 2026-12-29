@@ -6,7 +6,7 @@
 //	Description : ALife combat manager
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "alife_combat_manager.h"
 #include "alife_graph_registry.h"
 #include "alife_schedule_registry.h"

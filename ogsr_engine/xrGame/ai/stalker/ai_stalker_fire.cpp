@@ -6,16 +6,16 @@
 //	Description : Fire and enemy parameters for monster "Stalker"
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "ai_stalker.h"
 #include "ai_stalker_impl.h"
 #include "../../script_entity_action.h"
-#include "../../inventory.h"
+#include "../../Inventory.h"
 #include "../../ef_storage.h"
 #include "../../stalker_decision_space.h"
 #include "../../script_game_object.h"
-#include "../../customzone.h"
-#include "../../../Include\xrRender\Kinematics.h"
+#include "../../CustomZone.h"
+#include "../../../Include/xrRender/Kinematics.h"
 #include "../../agent_manager.h"
 #include "../../stalker_animation_manager.h"
 #include "../../stalker_planner.h"
@@ -25,31 +25,35 @@
 #include "../../enemy_manager.h"
 #include "../../item_manager.h"
 #include "../../stalker_movement_manager.h"
-#include "../../entitycondition.h"
+#include "../../EntityCondition.h"
 #include "../../sound_player.h"
 #include "cover_point.h"
+#include "../../ai_space.h"
+#include "../../Actor.h"
+#include "level_graph.h"
 #include "../../agent_member_manager.h"
+#include "../../member_order.h"
 #include "../../agent_location_manager.h"
 #include "../../danger_cover_location.h"
 #include "../../object_handler_planner.h"
 #include "../../object_handler_space.h"
 #include "../../visual_memory_manager.h"
-#include "../../weapon.h"
+#include "../../Weapon.h"
 #include "ai_stalker_space.h"
-#include "../../effectorshot.h"
+#include "../../EffectorShot.h"
 #include "../../BoneProtections.h"
 #include "../../RadioactiveZone.h"
 #include "../../restricted_object.h"
 #include "../../ai_object_location.h"
-#include "../../missile.h"
-#include "../../phworld.h"
+#include "../../Missile.h"
+#include "../../PHWorld.h"
 #include "../../stalker_animation_names.h"
 #include "../../agent_corpse_manager.h"
 #include "../../CharacterPhysicsSupport.h"
 #include "../../stalker_planner.h"
 #include "../../stalker_decision_space.h"
 #include "../../script_game_object.h"
-#include "../../inventory.h"
+#include "../../Inventory.h"
 #include "../../game_object_space.h"
 #include "../../holder_custom.h"
 
@@ -104,9 +108,6 @@ void CAI_Stalker::g_fireParams(CHudItem* pHudItem, Fvector& P, Fvector& D, const
     //.	VERIFY				(inventory().ActiveItem());
     if (!inventory().ActiveItem())
     {
-#ifdef DEBUG
-        Msg("! CAI_Stalker::g_fireParams() : VERIFY(inventory().ActiveItem())");
-#endif // DEBUG
         P = Position();
         D = Fvector().set(0.f, 0.f, 1.f);
         return;
@@ -140,57 +141,369 @@ void CAI_Stalker::g_fireParams(CHudItem* pHudItem, Fvector& P, Fvector& D, const
         return;
     }
 
-    /* dsh:
-    switch (movement().body_state())
-    {
-    case eBodyStateStand: {
-        if (movement().movement_type() == eMovementTypeStand)
-        {
-            P = eye_matrix.c;
-            D = eye_matrix.k;
-            if (weapon_shot_effector().IsActive())
-                D = weapon_shot_effector_direction(D);
-            VERIFY(!fis_zero(D.square_magnitude()));
-        }
-        else
-        {
-            D.setHP(-movement().m_head.current.yaw, -movement().m_head.current.pitch);
-            if (weapon_shot_effector().IsActive())
-                D = weapon_shot_effector_direction(D);
-            Center(P);
-            P.mad(D, .5f);
-            P.y += .50f;
-            //				P		= weapon->get_LastFP();
-            //				D		= weapon->get_LastFD();
-            VERIFY(!fis_zero(D.square_magnitude()));
-        }
-        return;
-    }
-    case eBodyStateCrouch: {
-        P = eye_matrix.c;
-        D = eye_matrix.k;
-        if (weapon_shot_effector().IsActive())
-            D = weapon_shot_effector_direction(D);
-        VERIFY(!fis_zero(D.square_magnitude()));
-        return;
-    }
-    default: NODEFAULT;
-    }
-    */
-
-#ifdef DEBUG
-    P = weapon->get_LastFP();
-    D = weapon->get_LastFD();
-    VERIFY(!fis_zero(D.square_magnitude()));
-#else
-
     P = eye_matrix.c;
     D = eye_matrix.k;
     if (weapon_shot_effector().IsActive())
         D = weapon_shot_effector_direction(D);
     VERIFY(!fis_zero(D.square_magnitude()));
 
-#endif
+    // the accuracy curve: only the weapon's own shots, never the "could I hit
+    // him from here" checks (they pass no item), or nobody would open fire
+    if (pHudItem && (!fis_zero(m_aim_miss_yaw) || !fis_zero(m_aim_miss_pitch)))
+    {
+        float h, p;
+        D.getHP(h, p);
+        D.setHP(h + m_aim_miss_yaw, p + m_aim_miss_pitch);
+    }
+}
+
+// ⭐The accuracy curve, as in F.E.A.R. A stalker who has just spotted the
+// player fires past him first: the miss starts at ai_aim_first_miss_m metres
+// at the player's range and closes to nothing over ai_aim_ramp_time seconds
+// of keeping him in sight. Losing sight of him for ai_aim_reset_time starts it
+// over, so ducking into cover and coming back out buys the same second again.
+// 📏Why: three UMP bullets in one second from 15 m, the very first burst after
+// being spotted -- no time to react at all. Only against the player; NPC
+// fights keep their stock accuracy.
+// ⚠SIDEWAYS ONLY. The first cut turned the miss round a full circle with the
+// vertical part halved, so whenever it pointed up or down the shot passed a
+// third of a metre from his middle and still found him -- crouched he is tall
+// enough for that. 📏05-10 20:14: the first hit landed 0.7 s after Бодя spotted
+// him, four in a second. Now the miss goes left or right (picked once per
+// sighting, so the burst stays on one side and walks in) with only a little
+// wobble up and down. At 1.5 m over 2.5 s the shots stay at least 0.8 m off
+// his middle -- half a metre clear of the silhouette -- for the first second.
+float g_ai_aim_first_miss_m = 1.5f;
+float g_ai_aim_ramp_time = 2.5f;
+float g_ai_aim_reset_time = 1.f;
+
+void CAI_Stalker::update_aim_miss()
+{
+    m_aim_miss_yaw = m_aim_miss_pitch = 0.f;
+    if (!g_Alive() || g_ai_aim_first_miss_m <= 0.f || g_ai_aim_ramp_time <= 0.f)
+        return;
+
+    const CEntityAlive* enemy = memory().enemy().selected();
+    if (!enemy || !smart_cast<const CActor*>(enemy))
+        return;
+
+    const u32 now = Device.dwTimeGlobal;
+    if (!memory().visual().visible_now(enemy))
+        return;
+
+    if (!m_aim_seen_time || now > m_aim_seen_time + u32(g_ai_aim_reset_time * 1000.f))
+    {
+        m_aim_acquire_time = now;
+        m_aim_miss_side = ::Random.randI(2) ? 1.f : -1.f;
+        m_aim_miss_dir = ::Random.randF(0.f, PI_MUL_2);
+    }
+    m_aim_seen_time = now;
+
+    const float t = float(now - m_aim_acquire_time) / 1000.f;
+    const float left = 1.f - t / g_ai_aim_ramp_time;
+    if (left <= 0.f)
+        return;
+
+    // the burst sways a little in and out and up and down instead of sitting
+    // on one line next to him
+    m_aim_miss_dir += client_update_fdelta() * 3.f;
+
+    const float distance = std::max(Position().distance_to(enemy->Position()), 2.f);
+    const float miss = atanf(g_ai_aim_first_miss_m / distance) * left;
+    m_aim_miss_yaw = m_aim_miss_side * miss * (.95f + .05f * _cos(m_aim_miss_dir));
+    m_aim_miss_pitch = miss * .15f * _sin(m_aim_miss_dir);
+}
+
+// Leaning out from behind cover. The content has no lean, peek or loophole
+// animation -- only the stock aim/attack sets standing and crouched -- so a
+// stalker in cover used to fire straight into the wall in front of him. Rays
+// decide: if the line from the eyes to the enemy hits a wall right in front,
+// try the same line from the eyes moved left and right by exactly as far as
+// the head travels when the upper body rolls; lean to the side that is clear.
+float g_ai_lean_deg = 30.f; // the roll of a full lean; 0 = off
+int g_ai_lean_force = 0; // degrees, every stalker leans that way: checks direction and looks
+
+namespace
+{
+enum ELeanReason : u8
+{
+    eLeanNone, // no enemy, no gun, not in danger
+    eLeanMoving,
+    eLeanClear, // nothing in the way
+    eLeanFar, // blocked, but not by our own cover: leaning will not help
+    eLeanLeft,
+    eLeanRight,
+    eLeanBoth, // blocked from both sides too
+    eLeanForced,
+    eLeanStep, // steps out to the edge of the cover
+};
+
+constexpr u32 LEAN_CHECK_INTERVAL = 250;
+constexpr float LEAN_NEAR_BLOCK = 2.f; // a wall closer than this is the cover we are behind
+constexpr float LEAN_TARGET_SLACK = 1.f; // the enemy's own cover around him is not ours to clear
+constexpr float LEAN_RATE = PI_DIV_2; // rad/s, a full lean in about a third of a second
+// the shares of the roll the spine and the shoulder take: the roll_factor
+// arguments of the spine and shoulder callbacks in stalker_animation_callbacks.cpp
+constexpr float LEAN_SPINE_SHARE = .5f;
+constexpr float LEAN_SHOULDER_SHARE = .5f;
+
+// Where a ray from `from` to `to` hits static geometry, short of `slack` before
+// `to`; 0 if it does not.
+float ray_hit(const Fvector& from, const Fvector& to, float slack)
+{
+    Fvector dir;
+    dir.sub(to, from);
+    const float length = dir.magnitude();
+    const float range = length - slack;
+    if (range <= 0.f)
+        return 0.f;
+    dir.div(length);
+    collide::rq_result result;
+    return Level().ObjectSpace.RayPick(from, dir, range, collide::rqtStatic, result, nullptr) ? std::max(result.range, EPS_L) : 0.f;
+}
+} // namespace
+
+LPCSTR CAI_Stalker::lean_reason() const
+{
+    static constexpr LPCSTR names[] = {"-", "moving", "clear", "far", "left", "right", "both", "forced", "step"};
+    return names[std::min<u32>(m_lean_reason, std::size(names) - 1)];
+}
+
+// How far sideways the head goes for a given roll, from this body's own bones.
+// The spine turns everything above it; the shoulder, higher up, turns the rest
+// by its own share again. 📏The first version guessed 0.6 m * sin(roll), which
+// is the whole roll on one bone: the instrument showed the head going about
+// half as far, so the rays were peeking from a point the eyes never reached.
+float CAI_Stalker::lean_head_shift(float roll) const
+{
+    IKinematics* K = smart_cast<IKinematics*>(Visual());
+    if (!K)
+        return 0.f;
+
+    const u16 spine = K->LL_BoneID(pSettings->r_string(cNameSect(), "bone_spin"));
+    const u16 shoulder = K->LL_BoneID(pSettings->r_string(cNameSect(), "bone_shoulder"));
+    if (BI_NONE == spine || BI_NONE == shoulder || eye_bone < 0)
+        return 0.f;
+
+    // the roll is about model Z, so only the X-Y part of each arm swings;
+    // lengths do not change under the roll, so a body already leaning measures
+    // the same as an upright one
+    const Fvector& h = K->LL_GetTransform(u16(eye_bone)).c;
+    const Fvector& s = K->LL_GetTransform(spine).c;
+    const Fvector& sh = K->LL_GetTransform(shoulder).c;
+    const float arm_spine = _sqrt(_sqr(h.x - s.x) + _sqr(h.y - s.y));
+    const float arm_shoulder = _sqrt(_sqr(h.x - sh.x) + _sqr(h.y - sh.y));
+
+    const float a1 = roll * LEAN_SPINE_SHARE;
+    const float a2 = roll * LEAN_SHOULDER_SHARE;
+    return arm_spine * _sin(a1) + arm_shoulder * (_sin(a1 + a2) - _sin(a1));
+}
+
+// ⭐No camp bounds in a fight. 📏06-10 16:00: the village kept to its camp's
+// restrictor -- one cover of 49 in front of the house's back window it could
+// go to, no bare ground at all -- and the player in the house had the whole
+// back of it to himself. In a fight the stalker's own restrictors are lifted;
+// RESTORE_DELAY after the last enemy they are back and he walks home.
+void CAI_Stalker::update_combat_restrictions()
+{
+    constexpr u32 RESTORE_DELAY = 5000;
+    CRestrictedObject& restrictions = movement().restrictions();
+    extern int g_dbg_npc_tactics;
+
+    if (!g_Alive())
+        return;
+
+    if (memory().enemy().selected())
+    {
+        m_no_enemy_since = 0;
+        if (restrictions.restrictions_lifted() && !restrictions.restrictions_regiven())
+            return;
+        const shared_str out = restrictions.base_out_restrictions(), in = restrictions.base_in_restrictions();
+        restrictions.lift_restrictions();
+        if (g_dbg_npc_tactics && (out.size() || in.size()))
+            Msg("[tac] %u '%s' fights: restrictors lifted, out [%s] in [%s]", ID(), Name(), out.c_str(), in.c_str());
+        return;
+    }
+
+    if (!restrictions.restrictions_lifted())
+        return;
+    if (!m_no_enemy_since)
+        m_no_enemy_since = Device.dwTimeGlobal;
+    else if (Device.dwTimeGlobal > m_no_enemy_since + RESTORE_DELAY)
+    {
+        restrictions.restore_restrictions();
+        m_no_enemy_since = 0;
+        if (g_dbg_npc_tactics)
+            Msg("[tac] %u '%s' fight over: restrictors back, out [%s] in [%s]", ID(), Name(), restrictions.base_out_restrictions().c_str(),
+                restrictions.base_in_restrictions().c_str());
+    }
+}
+
+void CAI_Stalker::update_lean()
+{
+    if (!g_Alive())
+    {
+        m_lean = m_lean_target = 0.f;
+        m_lean_reason = eLeanNone;
+        return;
+    }
+
+    // ⭐A high wall right where he faces. 📏06-10 15:43: crouched at the thin
+    // log wall of the player's room, a stalker's aim pose leaned his head and
+    // arms through it: the player saw his hands through the wall and shot him
+    // in them. Upright the arms stay over the feet. A low fence is no wall here
+    // -- the head-high ray clears it, and crouching behind it is the point.
+    if (Device.dwTimeGlobal >= m_wall_check_time)
+    {
+        m_wall_check_time = Device.dwTimeGlobal + LEAN_CHECK_INTERVAL;
+        constexpr float wall_ahead_range = .9f;
+        Fvector forward;
+        forward.setHP(-movement().head_orientation().current.yaw, 0.f);
+        m_wall_ahead = true;
+        for (const float height : {.9f, 1.6f})
+        {
+            collide::rq_result hit;
+            if (!Level().ObjectSpace.RayPick(Fvector(Position()).add(Fvector{0.f, height, 0.f}), forward, wall_ahead_range, collide::rqtStatic, hit, nullptr))
+            {
+                m_wall_ahead = false;
+                break;
+            }
+        }
+    }
+
+    if (g_ai_lean_force)
+    {
+        m_lean_target = deg2rad(float(g_ai_lean_force));
+        m_lean_reason = eLeanForced;
+    }
+    else if (Device.dwTimeGlobal >= m_lean_check_time)
+    {
+        m_lean_check_time = Device.dwTimeGlobal + LEAN_CHECK_INTERVAL;
+        const float previous = m_lean_target;
+        m_lean_target = 0.f;
+        m_lean_reason = eLeanNone;
+        m_lean_hit = 0.f;
+        m_lean_side_hit[0] = m_lean_side_hit[1] = 0.f;
+
+        const CEntityAlive* enemy = memory().enemy().selected();
+        if (g_ai_lean_deg > 0.f && enemy && smart_cast<CWeapon*>(inventory().ActiveItem()) && animation().script_animations().empty() &&
+            movement().mental_state() == eMentalStateDanger)
+        {
+            if (movement().speed(character_physics_support()->movement()) > .5f)
+                m_lean_reason = eLeanMoving;
+            else
+            {
+                Fvector forward, right;
+                forward.setHP(-movement().body_orientation().current.yaw, 0.f);
+                right.set(forward.z, 0.f, -forward.x);
+
+                // the eyes as they would be upright: the real head bone, with
+                // whatever lean is on it now taken back off
+                Fvector eye;
+                XFORM().transform_tiny(eye, smart_cast<IKinematics*>(Visual())->LL_GetTransform(u16(eye_bone)).c);
+                eye.mad(right, -(m_lean < 0.f ? -1.f : 1.f) * lean_head_shift(_abs(m_lean)));
+
+                const CMemoryInfo info = memory().memory(enemy);
+                Fvector target = info.m_object ? info.m_object_params.m_position : enemy->Position();
+                target.y += enemy->human_being() ? 1.2f : .5f;
+
+                m_lean_hit = eye.distance_to(target) <= LEAN_NEAR_BLOCK + LEAN_TARGET_SLACK ? 0.f : ray_hit(eye, target, LEAN_TARGET_SLACK);
+                if (!m_lean_hit)
+                    m_lean_reason = eLeanClear;
+                else if (m_lean_hit > LEAN_NEAR_BLOCK)
+                    m_lean_reason = eLeanFar;
+                else
+                {
+                    const float roll = deg2rad(g_ai_lean_deg);
+                    m_lean_shift = lean_head_shift(roll);
+
+                    // keep to the side we already lean to, so we do not sway
+                    const float first = previous < 0.f ? -1.f : 1.f;
+                    m_lean_reason = eLeanBoth;
+                    for (const float side : {first, -first})
+                    {
+                        float& result = m_lean_side_hit[side > 0.f ? 1 : 0];
+                        Fvector peek;
+                        peek.mad(eye, right, side * m_lean_shift);
+                        // room to lean into, then a clear line from there
+                        if (ray_hit(eye, Fvector().mad(peek, right, side * .15f), 0.f))
+                        {
+                            result = -1.f;
+                            continue;
+                        }
+                        result = ray_hit(peek, target, LEAN_TARGET_SLACK);
+                        if (result)
+                            continue;
+                        m_lean_target = side * roll;
+                        m_lean_reason = side > 0.f ? eLeanRight : eLeanLeft;
+                        break;
+                    }
+
+                    // a lean does not clear it: in the middle of a wide wall.
+                    // Step to its edge -- but only from the cover itself, so a
+                    // stalker at the edge already does not creep along the wall.
+                    if (m_lean_reason == eLeanBoth && m_best_cover && Position().distance_to_xz(m_best_cover->position()) < .5f &&
+                        find_peek_step(eye, right, target, first))
+                    {
+                        m_lean_reason = eLeanStep;
+                        m_lean_target = m_peek_side * roll; // and lean out at the edge
+                    }
+                }
+            }
+        }
+    }
+
+    const float step = LEAN_RATE * client_update_fdelta();
+    m_lean += std::clamp(m_lean_target - m_lean, -step, step);
+}
+
+// Half a metre, then a metre, to each side: room to step there (chest and eye
+// high), standing ground under it, and from the eyes moved there a clear line
+// to the enemy.
+bool CAI_Stalker::find_peek_step(const Fvector& eye, const Fvector& right, const Fvector& target, float first_side)
+{
+    const bool crouch = movement().body_state() == eBodyStateCrouch;
+    for (const float side : {first_side, -first_side})
+    {
+        for (const float step : {.6f, 1.f})
+        {
+            Fvector chest = Position();
+            chest.y += crouch ? .6f : 1.f;
+            const Fvector chest_to = Fvector().mad(chest, right, side * (step + .25f));
+            const Fvector eye_to = Fvector().mad(eye, right, side * (step + .25f));
+            if (ray_hit(chest, chest_to, 0.f) || ray_hit(eye, eye_to, 0.f))
+                break; // a wall on this side: further out is behind it too
+
+            Fvector foot;
+            foot.mad(Position(), right, side * step);
+            const u32 vertex = ai().level_graph().vertex_id(ai_location().level_vertex_id(), foot);
+            if (!ai().level_graph().valid_vertex_id(vertex) || !ai().level_graph().inside(vertex, foot) || !movement().accessible(vertex))
+                continue;
+            foot.y = ai().level_graph().vertex_plane_y(vertex, foot.x, foot.z);
+            if (_abs(foot.y - Position().y) > .5f)
+                continue;
+
+            if (ray_hit(Fvector().mad(eye, right, side * step), target, LEAN_TARGET_SLACK))
+                continue;
+
+            m_peek_pos = foot;
+            m_peek_vertex = vertex;
+            m_peek_side = side;
+            m_peek_time = Device.dwTimeGlobal;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool CAI_Stalker::peek_step(const Fvector*& position, u32& vertex) const
+{
+    // found by the last checks; it goes stale quickly, the enemy moves
+    if (!m_peek_time || Device.dwTimeGlobal > m_peek_time + 2000)
+        return false;
+    position = &m_peek_pos;
+    vertex = m_peek_vertex;
+    return true;
 }
 
 void CAI_Stalker::g_WeaponBones(int& L, int& R1, int& R2)
@@ -203,6 +516,38 @@ void CAI_Stalker::g_WeaponBones(int& L, int& R1, int& R2)
         L = R2;
     else
         L = l_finger1;
+}
+
+// A squad mate calls out that one of ours is hit. The victim's own scream says
+// nothing about the squad; this line tells the player the others noticed. The
+// nearest mate within earshot speaks, and only one line per squad at a time.
+static void cry_friend_hit(CAI_Stalker& victim)
+{
+    constexpr float max_distance = 30.f;
+
+    CAI_Stalker* speaker = nullptr;
+    float best = _sqr(max_distance);
+    for (CMemberOrder* member : victim.agent_manager().member().members())
+    {
+        CAI_Stalker& mate = member->object();
+        for (const CSoundPlayer::CSoundSingle& sound : mate.sound().playing_sounds())
+            if (sound.m_synchro_mask == u32(eStalkerSoundMaskFriendHit))
+                return;
+
+        if (&mate == &victim || !mate.g_Alive() || mate.wounded())
+            continue;
+
+        const float distance = mate.Position().distance_to_sqr(victim.Position());
+        if (distance < best)
+        {
+            best = distance;
+            speaker = &mate;
+        }
+    }
+
+    // after the victim's own scream, then keep the line from repeating for 8-12 s
+    if (speaker)
+        speaker->sound().play(eStalkerSoundFriendHit, 900, 400, 12000, 8000);
 }
 
 void CAI_Stalker::Hit(SHit* pHDS)
@@ -235,6 +580,17 @@ void CAI_Stalker::Hit(SHit* pHDS)
             HDS.power = 1000.f;
     }
 
+    // dbg_death: every factor this side applies, printed beside the number that
+    // arrived on the wire. The server's ledger sees only the wire number, so a
+    // difference here is a difference of OPINION about the same bullet -- and
+    // the opinion that reaches KillEntity first is the one the player sees.
+    {
+        extern int g_dbg_death;
+        if (g_dbg_death)
+            Msg("~ [hp] hit id=%u '%s' bone=%u wire=%.4f rank=%.3f -> pow=%.4f armour=%s wounded=%d crit=%d alive=%d local=%d", ID(), cName().c_str(), pHDS->boneID, pHDS->power,
+                m_fRankImmunity, HDS.power, m_boneHitProtection ? "yes" : "none", wounded() ? 1 : 0, critically_wounded() ? 1 : 0, g_Alive() ? 1 : 0, Local() ? 1 : 0);
+    }
+
     if (g_Alive())
     {
         bool already_critically_wounded = critically_wounded();
@@ -250,7 +606,10 @@ void CAI_Stalker::Hit(SHit* pHDS)
         if (entity_alive && !wounded() && !fis_zero(pHDS->damage()))
         {
             if (is_relation_enemy(entity_alive))
+            {
                 sound().play(eStalkerSoundInjuring);
+                cry_friend_hit(*this);
+            }
             else
                 sound().play(eStalkerSoundInjuringByFriend);
         }
@@ -272,15 +631,6 @@ void CAI_Stalker::Hit(SHit* pHDS)
                 float power_factor = m_power_fx_factor * pHDS->damage() / 100.f;
                 clamp(power_factor, 0.f, 1.f);
 
-#ifdef DEBUG
-                IKinematicsAnimated* tpKinematics = smart_cast<IKinematicsAnimated*>(Visual());
-                tpKinematics->LL_GetBoneInstance(pHDS->bone());
-                if (pHDS->bone() >= tpKinematics->LL_BoneCount())
-                {
-                    Msg("tpKinematics has no bone_id %d", pHDS->bone());
-                    pHDS->_dump();
-                }
-#endif
                 //				int						fx_index = iFloor(tpKinematics->LL_GetBoneInstance(pHDS->bone()).get_param(1) + (angle_difference(movement().m_body.current.yaw,-yaw) <=
                 //PI_DIV_2 ? 0 : 1)); 				if (fx_index != -1) 					animation().play_fx	(power_factor,fx_index);
             }
@@ -751,31 +1101,34 @@ bool CAI_Stalker::fire_make_sense()
     if (!enemy)
         return (false);
 
-    if ((pick_distance() + PRECISE_DISTANCE) < Position().distance_to(enemy->Position()))
-        return (false);
-
+    // 12-10-2026 (Switch): the same conjunction as before, the cheap tests first -- pick_distance() casts up to five
+    // rays (every 10 frames per stalker) and was asked even when the enemy had not been seen for long or stood on
+    // another floor. can_kill_member()/can_kill_enemy() refresh the pick on their own, nothing reads it stale.
     if (_abs(Position().y - enemy->Position().y) > FLOOR_DISTANCE)
         return (false);
 
+    if (!memory().visual().visible_right_now(enemy))
+    {
+        u32 last_time_seen = memory().visual().visible_object_time_last_seen(enemy);
+        if (last_time_seen == u32(-1))
+            return (false);
+
+        if (Device.dwTimeGlobal > last_time_seen + FIRE_MAKE_SENSE_INTERVAL)
+            return (false);
+
+        // if we do not have a weapon
+        if (!best_weapon())
+            return (false);
+
+        // if we do not have automatic weapon
+        if (best_weapon()->object().ef_weapon_type() != 6)
+            return (false);
+    }
+
+    if ((pick_distance() + PRECISE_DISTANCE) < Position().distance_to(enemy->Position()))
+        return (false);
+
     if (pick_distance() < NEAR_DISTANCE)
-        return (false);
-
-    if (memory().visual().visible_right_now(enemy))
-        return (true);
-
-    u32 last_time_seen = memory().visual().visible_object_time_last_seen(enemy);
-    if (last_time_seen == u32(-1))
-        return (false);
-
-    if (Device.dwTimeGlobal > last_time_seen + FIRE_MAKE_SENSE_INTERVAL)
-        return (false);
-
-    // if we do not have a weapon
-    if (!best_weapon())
-        return (false);
-
-    // if we do not have automatic weapon
-    if (best_weapon()->object().ef_weapon_type() != 6)
         return (false);
 
     return (true);
@@ -1016,11 +1369,6 @@ void CAI_Stalker::check_throw_trajectory(const float& throw_time)
 {
     m_throw_enabled = false;
 
-#ifdef DEBUG
-    m_throw_picks.resize(1);
-    m_throw_picks.front() = m_throw_position;
-#endif // DEBUG
-
     const Fvector gravity = Fvector().set(0.f, -ph_world->Gravity(), 0.f);
     const float epsilon = .1f;
 
@@ -1029,14 +1377,6 @@ void CAI_Stalker::check_throw_trajectory(const float& throw_time)
     for (;;)
     {
         float time = throw_select_pick_time(low, high, m_throw_position, m_throw_velocity, gravity, epsilon);
-
-#ifdef DEBUG
-        {
-            Fvector temp;
-            throw_position(temp, m_throw_position, m_throw_velocity, gravity, time);
-            m_throw_picks.push_back(temp);
-        }
-#endif // DEBUG
 
         if (!throw_check_error(low, time, m_throw_position, m_throw_velocity, gravity))
         {
@@ -1074,46 +1414,16 @@ void CAI_Stalker::update_throw_params()
     m_computed_object_position = Position();
     m_computed_object_direction = Direction();
 
-#if 0
-	m_throw_position		= eye_matrix.c;
-#else
     m_throw_position = Position();
     m_throw_position.y += 2.f;
-#endif
-
-    /*
-        static float const distances[] = {
-            30.f, 40.f, 50.f, 60.f
-        };
-        VERIFY					(g_SingleGameDifficulty < sizeof(distances)/sizeof(distances[0]));
-        float const max_distance= distances[g_SingleGameDifficulty];
-    */
 
     // computing velocity with minimum magnitude
     m_throw_velocity.sub(m_throw_target_position, m_throw_position);
-    /*
-        if (m_throw_velocity.magnitude() > max_distance) {
-            m_throw_enabled		= false;
-
-    #ifdef DEBUG
-            m_throw_picks.clear	();
-    #endif // DEBUG
-            return;
-        }
-    */
 
     float time = ThrowMinVelTime(m_throw_velocity, ph_world->Gravity());
     TransferenceToThrowVel(m_throw_velocity, time, ph_world->Gravity());
 
     check_throw_trajectory(time);
-
-    // m_throw_velocity.mul(::Random.randF(.99f,1.01f));
-}
-
-void CAI_Stalker::on_throw_completed()
-{
-    // agent_manager().member().on_throw_completed	();
-    m_last_throw_time = Device.dwTimeGlobal;
 }
 
 bool CAI_Stalker::critically_wounded()
@@ -1207,9 +1517,6 @@ bool CAI_Stalker::can_cry_enemy_is_wounded() const
     case StalkerDecisionSpace::eWorldOperatorCriticallyWounded: return (false);
     default: NODEFAULT;
     }
-#ifdef DEBUG
-    return (false);
-#endif // DEBUG
 }
 
 void CAI_Stalker::on_critical_wound_initiator(const CAI_Stalker* critically_wounded)

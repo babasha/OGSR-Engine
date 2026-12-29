@@ -6,13 +6,11 @@
 //	Description : Server objects for ALife simulator, script export, the third part
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "xrServer_Objects_ALife_Monsters.h"
 #include "xrServer_script_macroses.h"
 
-#ifdef XRGAME_EXPORTS
 #include "alife_smart_terrain_task.h"
-#endif
 
 using namespace luabind;
 

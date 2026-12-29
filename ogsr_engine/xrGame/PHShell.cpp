@@ -25,6 +25,11 @@
 IC bool PhOutOfBoundaries(const Fvector& v) { return v.y < phBoundaries.y1; }
 CPHShell::~CPHShell()
 {
+    // A shell that asked to be deactivated later must not be deactivated after
+    // it stops existing. See CPHWorld::DeferDeactivate.
+    if (ph_world)
+        ph_world->ForgetDeferred(this);
+
     m_pKinematics = 0;
     VERIFY(!isActive());
 
@@ -112,12 +117,6 @@ void CPHShell::vis_update_activate()
 void CPHShell::vis_update_deactivate()
 {
     --m_active_count;
-    // CPhysicsShellHolder* ref_object=(*elements.begin())->PhysicsRefObject();
-    // if(ref_object&&!m_flags.test(flProcessigDeactivated))
-    //{
-    //	//ref_object->processing_deactivate();
-    //	m_flags.set(flProcessigDeactivate,TRUE);
-    // }
 }
 void CPHShell::setDensity(float M)
 {
@@ -338,6 +337,18 @@ CPhysicsJoint* CPHShell::get_Joint(LPCSTR bone_name) { return get_Joint((const s
 CPhysicsJoint* CPHShell::get_JointByStoreOrder(u16 num) { return (CPhysicsJoint*)joints[num]; }
 
 u16 CPHShell::get_JointsNumber() { return u16(joints.size()); }
+// ⭐ПРИГОДЕН К ЧУЖОМУ ПОТОКУ (см. белый список в bone.h). Прочитано 19-09:
+// в установившемся пути `CPHElement::BonesCallBack` делает ровно
+// `parent.invert(m_shell->mXFORM); B->mTransform.mul_43(parent, mXFORM);` —
+// два ЧТЕНИЯ и запись в СВОЮ кость. Единственная мутация — ветка
+// `flActivating`, а она правит оболочку, все элементы которой принадлежат
+// одному скелету, то есть считаются одним потоком.
+// 📏Перепись: 72 срабатывания в кадр, самый частый одиночный колбэк в сцене.
+// ⚠Что этим НЕ утверждается: `mXFORM` элемента пишет шаг физики на воркере
+// `seqFrameMT`, и чтение его из рендера гоночное УЖЕ СЕЙЧАС, на главном
+// потоке. Вынос костей этого не создаёт и не чинит.
+static const bool s_phBonesCbMtSafe = (BoneCallbackMarkMtSafe(&CPHShell::BonesCallback), true);
+
 void CPHShell::BonesCallback(CBoneInstance* B)
 {
     /// CPHElement*	E			= smart_cast<CPHElement*>	(static_cast<CPhysicsBase*>(B->callback_param()));
@@ -905,10 +916,6 @@ void CPHShell::AddElementRecursive(CPhysicsElement* root_e, u16 id, Fmatrix glob
             added_geom->set_shape_flags(bone_data.shape.flags);
         }
     }
-#ifdef DEBUG
-    if (E->last_geom())
-        VERIFY(E->last_geom()->bone_id() != u16(-1));
-#endif
     if (m_spliter_holder && E->has_geoms())
     {
         m_spliter_holder->AddToGeomMap(mk_pair(id, E->last_geom()));
@@ -950,27 +957,6 @@ void CPHShell::AddElementRecursive(CPhysicsElement* root_e, u16 id, Fmatrix glob
 
     if (element_added && E->isBreakable())
         setElementSplitter(element_number, splitter_position);
-#ifdef DEBUG
-    bool bbb = lvis_check || (!breakable && root_e);
-    if (!bbb)
-    {
-        IKinematics* K = m_pKinematics;
-
-        Msg("all bones transform:--------");
-
-        for (u16 ii = 0; ii < K->LL_BoneCount(); ++ii)
-        {
-            Fmatrix tr;
-
-            tr = K->LL_GetTransform(ii);
-            Log("bone ", K->LL_BoneName(ii));
-            Log("bone_matrix", tr);
-        }
-        Log("end-------");
-    }
-
-    VERIFY3(bbb, *dbg_obj->cNameVisual(), "has breaking parts with no vertexes or size less than 1mm"); //
-#endif
 }
 
 void CPHShell::ResetCallbacks(u16 id, VisMask& mask) { ResetCallbacksRecursive(id, u16(-1), mask); }

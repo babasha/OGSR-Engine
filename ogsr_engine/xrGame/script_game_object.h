@@ -8,15 +8,27 @@
 
 #pragma once
 
+#include "pda_space.h"
+#include "ai_sounds.h"
+#include "game_task_state.h"
+#include "alife_space.h"
+#include "script_entity_space.h"
+#include "movement_manager_space.h"
+#include "detail_path_manager_space.h"
+#include "sight_manager_space.h"
+#include "patrol_path_manager_space.h"
+#include "ai_monster_space.h"
+#include "game_object_space.h"
+
 #include "script_bind_macroses.h"
 #include "script_export_space.h"
 #include "xr_time.h"
 #include "character_info_defs.h"
-#include "..\xr_3da\CameraBase.h"
+#include "../xr_3da/CameraBase.h"
 #include "ui/UIStatic.h"
 #include "../COMMON_AI/PATH/patrol_path.h"
 
-#include "gameobject.h"
+#include "GameObject.h"
 #include "ai_space.h"
 #include "script_engine.h"
 
@@ -24,39 +36,9 @@
 #include "PHCharacter.h"
 #include "PHCapture.h"
 
-enum EPdaMsg;
-enum ESoundTypes;
-enum ETaskState;
-
-namespace ALife
-{
-enum ERelationType;
-};
-namespace ScriptEntity
-{
-enum EActionType;
-};
-namespace MovementManager
-{
-enum EPathType;
-};
-namespace DetailPathManager
-{
-enum EDetailPathType;
-};
-namespace SightManager
-{
-enum ESightType;
-};
 
 class NET_Packet;
 class CGameTask;
-
-namespace PatrolPathManager
-{
-enum EPatrolStartType;
-enum EPatrolRouteType;
-}; // namespace PatrolPathManager
 
 namespace MemorySpace
 {
@@ -69,27 +51,8 @@ struct CNotYetVisibleObject;
 
 namespace MonsterSpace
 {
-enum EBodyState;
-enum EMovementType;
-enum EMovementDirection;
-enum EDirectionType;
-enum EPathState;
-enum EObjectAction;
-enum EMentalState;
-enum EScriptMonsterMoveAction;
-enum EScriptMonsterSpeedParam;
-enum EScriptMonsterAnimAction;
-enum EScriptMonsterGlobalAction;
-enum EScriptSoundAnim;
-enum EMonsterSounds;
-enum EMonsterHeadAnimType;
 struct SBoneRotation;
 }; // namespace MonsterSpace
-
-namespace GameObject
-{
-enum ECallbackType;
-};
 
 class CGameObject;
 class CScriptHit;
@@ -111,27 +74,7 @@ class CDangerObject;
 class CScriptGameObject;
 class CProjector;
 
-#ifdef DEBUG
-template <typename _object_type>
-class CActionBase;
-
-template <typename _object_type>
-class CPropertyEvaluator;
-
-template <typename _object_type, bool _reverse_search, typename _world_operator, typename _condition_evaluator, typename _world_operator_ptr, typename _condition_evaluator_ptr>
-class CActionPlanner;
-
-typedef CActionPlanner<CScriptGameObject, false, CActionBase<CScriptGameObject>, CPropertyEvaluator<CScriptGameObject>, CActionBase<CScriptGameObject>*,
-                       CPropertyEvaluator<CScriptGameObject>*>
-    script_planner;
-#endif
-
 class CScriptGameObject;
-
-namespace SightManager
-{
-enum ESightType;
-}
 
 struct CSightParams
 {
@@ -597,10 +540,6 @@ public:
 
     void SwitchTorch(bool enable);
 
-#ifdef DEBUG
-    void debug_planner(const script_planner* planner);
-#endif
-
     void sell_condition(CInifile* ini_file, LPCSTR section);
     void sell_condition(float friend_factor, float enemy_factor);
     void buy_condition(CInifile* ini_file, LPCSTR section);
@@ -786,7 +725,6 @@ public:
     // KD
 
     // Real Wolf 07.07.2014.
-    CUIStatic* GetCellItem() const;
     LPCSTR GetBoneName(u16) const;
 
     // alpet: visual functions for CWeapon descedants

@@ -3,13 +3,13 @@
 //						взрывается при столкновении
 //////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 
 #include "ExplosiveRocket.h"
-#include "xrserver_objects_alife_items.h"
-#include "level.h"
+#include "xrServer_Objects_ALife_Items.h"
+#include "Level.h"
 #include "ai_object_location.h"
-#include "actor.h"
+#include "Actor.h"
 
 CExplosiveRocket::CExplosiveRocket() {}
 
@@ -112,10 +112,6 @@ void CExplosiveRocket::OnEvent(NET_Packet& P, u16 type)
     CExplosive::OnEvent(P, type);
     inherited::OnEvent(P, type);
 }
-
-#ifdef DEBUG
-void CExplosiveRocket::OnRender() { inherited::OnRender(); }
-#endif
 
 void CExplosiveRocket::reinit()
 {

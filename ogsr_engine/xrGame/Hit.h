@@ -77,8 +77,4 @@ struct SHit
     // Начальное значение хита, до обработок всякими защитами
     // артефактов и броней.
     float full_power;
-
-#ifdef DEBUG
-    void _dump();
-#endif
 };

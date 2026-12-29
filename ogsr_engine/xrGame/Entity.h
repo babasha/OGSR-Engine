@@ -1,8 +1,8 @@
 #pragma once
 
-#include "physicsshellholder.h"
+#include "PhysicsShellHolder.h"
 #include "damage_manager.h"
-#include "entitycondition.h"
+#include "EntityCondition.h"
 // refs
 class ENGINE_API CCameraBase;
 class ENGINE_API C3DSound;
@@ -113,6 +113,15 @@ public:
     ALife::_TIME_ID m_game_death_time;
 
     void set_death_time();
+
+    // The exact inverse of what Die() does to group membership, for revival.
+    //
+    // ⭐Kept here rather than open-coded in CEntityAlive because the flag it
+    // guards is this class's, and because the two operations have to stay each
+    // other's mirror: the squad memories hold POINTERS handed out during
+    // registration, and a creature that thinks without them dereferences null.
+    // See CEntityAlive::OnServerRevive.
+    void re_register_member();
 
 private:
     ALife::_OBJECT_ID m_killer_id;

@@ -1,4 +1,4 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "cat.h"
 #include "cat_state_manager.h"
 #include "../../../../Include/xrRender/KinematicsAnimated.h"
@@ -70,10 +70,6 @@ void CCat::Load(LPCSTR section)
     anim().LinkAction(ACT_STEAL, eAnimSteal);
     anim().LinkAction(ACT_LOOK_AROUND, eAnimLookAround);
 
-#ifdef DEBUG
-    anim().accel_chain_test();
-#endif
-
     PostLoad(section);
     //*****************************************************************************
 }
@@ -95,13 +91,6 @@ void CCat::reinit()
     // CJumpingAbility::reinit(def1, def2, def3);
 }
 
-void CCat::try_to_jump()
-{
-    CObject* target = const_cast<CEntityAlive*>(EnemyMan.get_enemy());
-    if (!target || !EnemyMan.see_enemy_now())
-        return;
-}
-
 void CCat::CheckSpecParams(u32 spec_params)
 {
     if ((spec_params & ASP_CHECK_CORPSE) == ASP_CHECK_CORPSE)
@@ -116,23 +105,11 @@ void CCat::CheckSpecParams(u32 spec_params)
         // yaw *= -1;
         // yaw = angle_normalize(yaw);
 
-        // EMotionAnim anim = eAnimJumpLeft;
-        // if (from_right(yaw,movement().m_body.current.yaw)) {
-        //	anim = eAnimJumpRight;
-        //	yaw = angle_normalize(yaw + PI / 20);
-        // } else yaw = angle_normalize(yaw - PI / 20);
-
         // anim().Seq_Add(anim);
         // anim().Seq_Switch();
 
         // movement().stop_linear		();
         // movement().m_body.target.yaw = yaw;
-
-        //// calculate angular speed
-        // float new_angular_velocity;
-        // float delta_yaw = angle_difference(yaw,movement().m_body.current.yaw);
-        // float time = anim().GetCurAnimTime();
-        // new_angular_velocity = delta_yaw / time;
 
         // anim().ForceAngularSpeed(new_angular_velocity);
 

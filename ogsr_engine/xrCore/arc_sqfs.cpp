@@ -1,6 +1,6 @@
 #include "stdafx.h"
 
-#include "FS_internal.h"
+#include "fs_internal.h"
 #include "stream_reader.h"
 
 #include <../cpputils/cpputils/include/bitmap_object_pool.hpp>
@@ -103,10 +103,19 @@ public:
     [[nodiscard]] auto acquire_scoped(const archive& arc) { return pool.acquire_scoped(arc); }
 };
 
+// Engine paths are backslash paths (mods\x.xdb); POSIX open() needs '/'.
+static std::string sqfs_native_path(const char* p)
+{
+    std::string r(p);
+    for (auto& c : r)
+        if (c == '\\') c = '/';
+    return r;
+}
+
 CLocatorAPI::archive::xr_sqfs::xr_sqfs(const char* path)
 {
     sqfs::sqfs_file_t* f;
-    R_ASSERT(sqfs::sqfs_file_open(&f, path, sqfs::SQFS_FILE_OPEN_READ_ONLY | sqfs::SQFS_FILE_OPEN_NO_CHARSET_XFRM) == 0);
+    R_ASSERT(sqfs::sqfs_file_open(&f, sqfs_native_path(path).c_str(), sqfs::SQFS_FILE_OPEN_READ_ONLY | sqfs::SQFS_FILE_OPEN_NO_CHARSET_XFRM) == 0);
     const auto file = xr::wrap_unique(f);
 
     R_ASSERT(sqfs::sqfs_super_read(&super, file.get()) == 0);
@@ -116,7 +125,7 @@ CLocatorAPI::archive::xr_sqfs::xr_sqfs(const char* path)
 CLocatorAPI::archive::xr_sqfs::reader::reader(const archive& arc)
 {
     sqfs::sqfs_file_t* f;
-    R_ASSERT(sqfs::sqfs_file_open(&f, arc.path.c_str(), sqfs::SQFS_FILE_OPEN_READ_ONLY | sqfs::SQFS_FILE_OPEN_NO_CHARSET_XFRM) == 0);
+    R_ASSERT(sqfs::sqfs_file_open(&f, sqfs_native_path(arc.path.c_str()).c_str(), sqfs::SQFS_FILE_OPEN_READ_ONLY | sqfs::SQFS_FILE_OPEN_NO_CHARSET_XFRM) == 0);
     file = xr::wrap_unique(f);
 
     sqfs::sqfs_compressor_t* c;
@@ -195,7 +204,10 @@ void CLocatorAPI::archive::xr_sqfs_stream::advance(std::ptrdiff_t offset)
     if (noff >= 0 && noff < bsize)
     {
         boff = noff;
-        bread = std::max(bread - offset, 0ll);
+        // 0ll is `long long`; ptrdiff_t is `long` on LP64 (gcc/clang) but
+        // already `long long` on MSVC (its `long` is 32-bit) -- the literal
+        // only happened to match bread's type by accident on one compiler.
+        bread = std::max(bread - offset, std::ptrdiff_t{0});
 
         if (offset < 0)
             R_ASSERT(sqfs::sqfs_data_reader_read(rd().data.get(), inode.get(), static_cast<sqfs::sqfs_u64>(fbase + foff + boff), &buf[static_cast<size_t>(boff)],

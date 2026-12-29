@@ -1,19 +1,16 @@
-#include "stdafx.h"
-#include "missile.h"
+#include "StdAfx.h"
+#include "Missile.h"
 #include "PhysicsShell.h"
-#include "actor.h"
-#include "torch.h"
-#include "xrserver_objects_alife.h"
-#include "level.h"
+#include "Actor.h"
+#include "Torch.h"
+#include "xrServer_Objects_ALife.h"
+#include "Level.h"
 #include "xr_level_controller.h"
 #include "../Include/xrRender/Kinematics.h"
 #include "ai_object_location.h"
 #include "ExtendedGeom.h"
-#include "characterphysicssupport.h"
-#include "inventory.h"
-#ifdef DEBUG
-#include "phdebug.h"
-#endif
+#include "CharacterPhysicsSupport.h"
+#include "Inventory.h"
 #include "../xr_3da/x_ray.h"
 
 #include "ui/UIProgressShape.h"
@@ -24,7 +21,7 @@
 #include "../COMMON_AI/ai_sounds.h"
 
 #include "player_hud.h"
-#include "../xr_3da/gamemtllib.h"
+#include "../xr_3da/GameMtlLib.h"
 #include "debug_renderer.h"
 #include "ActorEffector.h"
 
@@ -152,6 +149,15 @@ void CMissile::spawn_fake_missile()
 {
     if (!getDestroy())
     {
+        // ⭐The whole throw rests on this request being carried out. CMissile
+        // never creates the object it throws -- it asks the server for one,
+        // parented to the item in hand, and later detaches it. If the request
+        // is refused (or, as it was until 01-08, silently discarded by the
+        // server's M_SPAWN gate) then m_fake_missile stays null, CBolt::Throw
+        // returns at its first line, and a thrown bolt produces nothing at all
+        // with not one line logged anywhere. Hence a line here.
+        Msg("~ [missile] '%s' id=%u asking the server for a fake missile (parent=%u)", cNameSect().c_str(), ID(), ID());
+
         CSE_Abstract* object = Level().spawn_item(*cNameSect(), Position(), ai_location().level_vertex_id(), ID(), true);
 
         CSE_ALifeObject* alife_object = smart_cast<CSE_ALifeObject*>(object);
@@ -531,17 +537,6 @@ void CMissile::setup_throw_params()
     Fvector FirePos, FireDir;
     if (this == inventory_owner->inventory().ActiveItem())
     {
-#ifdef DEBUG
-        CInventoryOwner* io = smart_cast<CInventoryOwner*>(H_Parent());
-        if (NULL == io->inventory().ActiveItem())
-        {
-            Log("current_state", GetState());
-            Log("next_state", GetNextState());
-            Log("state_time", m_dwStateTime);
-            Log("item_sect", cNameSect().c_str());
-            Log("H_Parent", H_Parent()->cNameSect().c_str());
-        }
-#endif
         if (!g_ThrowPointParams(FirePos, FireDir))
             entity->g_fireParams(this, FirePos, FireDir); 
     }
@@ -591,15 +586,50 @@ void CMissile::Throw()
 void CMissile::OnEvent(NET_Packet& P, u16 type)
 {
     inherited::OnEvent(P, type);
+
+    // Ш0's question: does an item in the player's hands receive ONE ownership
+    // event, or a stream of them? Every event here restarts the HUD animation
+    // (CHudItemObject::OnEvent -> PlayAnimIdle -> PlayHUDMotion), and a stream
+    // is what fills the blend list. Counted, not printed per event -- a
+    // throttled line reports its own throttle rate, not the event rate.
+    {
+        static u32 s_events = 0;
+        static u32 s_window_start_frame = 0;
+        static u32 s_window_events = 0;
+        ++s_events;
+        ++s_window_events;
+        if (!s_window_start_frame)
+            s_window_start_frame = Device.dwFrame;
+        const u32 frames = Device.dwFrame - s_window_start_frame;
+        if (s_events <= 8 || frames >= 300)
+        {
+            Msg("~ [missile] event type=%u on '%s' id=%u -- %u events over %u frames (%u total)", type, cNameSect().c_str(), ID(), s_window_events, frames ? frames : 1, s_events);
+            if (frames >= 300)
+            {
+                s_window_start_frame = Device.dwFrame;
+                s_window_events = 0;
+            }
+        }
+    }
+
     u16 id;
     switch (type)
     {
     case GE_OWNERSHIP_TAKE: {
         P.r_u16(id);
         CMissile* missile = smart_cast<CMissile*>(Level().Objects.net_Find(id));
+        // ⚠Stock dereferenced this unconditionally. net_Find returns null for an
+        // id this client has not been told about, and that is a packet's word,
+        // not an invariant -- see the CVisualZone lesson from 01-08.
+        if (!missile)
+        {
+            Msg("! [missile] GE_OWNERSHIP_TAKE names id=%u, which this client does not know", id);
+            break;
+        }
         m_fake_missile = missile;
         missile->H_SetParent(this);
         missile->Position().set(Position());
+        Msg("~ [missile] fake missile id=%u attached to '%s' id=%u -- the throw can now happen", id, cNameSect().c_str(), ID());
         break;
     }
     case GE_OWNERSHIP_REJECT: {
@@ -1032,13 +1062,6 @@ bool CMissile::g_ThrowPointParams(Fvector& FirePos, Fvector& FireDir)
     //-- check for obstacles
     //----------------------------------------------------------------------------------
     Fvector rq_pos = cam_pos, rq_dir;
-    /*
-    //-- moving throw_pos.z to cam_pos.z by cam_dir
-    Fvector CP;
-    CP.sub(FirePos, cam_pos);
-    float depth = CP.dotproduct(cam_dir);
-    rq_pos.mad(cam_dir, -depth);
-    */
     rq_dir.sub(FirePos, rq_pos);
     float rq_dist = rq_dir.magnitude();
     rq_dir.normalize();
@@ -1046,12 +1069,12 @@ bool CMissile::g_ThrowPointParams(Fvector& FirePos, Fvector& FireDir)
     //-- debug camera and calculated FirePos
     if (psActorFlags.test(AF_THROW_DEBUG))
     {
-        dbg->add_static_line(rq_pos, FirePos, D3DCOLOR_XRGB(0, 255, 0));
+        dbg->add_static_line(rq_pos, FirePos, color_xrgb(0, 255, 0));
         temp.identity();
         temp.c.set(rq_pos);
-        dbg->add_static_box(temp, Fvector{0.05f, 0.05f, 0.05f}, D3DCOLOR_XRGB(0, 255, 255), "CAM_POS");
+        dbg->add_static_box(temp, Fvector{0.05f, 0.05f, 0.05f}, color_xrgb(0, 255, 255), "CAM_POS");
         temp.c.set(FirePos);
-        dbg->add_static_box(temp, Fvector{0.05f, 0.05f, 0.05f}, D3DCOLOR_XRGB(0, 0, 255), "THROW_POS_ORIG");
+        dbg->add_static_box(temp, Fvector{0.05f, 0.05f, 0.05f}, color_xrgb(0, 0, 255), "THROW_POS_ORIG");
     }
 
     collide::rq_result RQ{};
@@ -1091,9 +1114,9 @@ bool CMissile::g_ThrowPointParams(Fvector& FirePos, Fvector& FireDir)
                 const Fvector& vpos1 = verts[T->verts[1]];
                 const Fvector& vpos2 = verts[T->verts[2]];
 
-                dbg->add_static_line(vpos0, vpos1, D3DCOLOR_XRGB(255, 0, 0));
-                dbg->add_static_line(vpos0, vpos2, D3DCOLOR_XRGB(255, 0, 0));
-                dbg->add_static_line(vpos1, vpos2, D3DCOLOR_XRGB(255, 0, 0));
+                dbg->add_static_line(vpos0, vpos1, color_xrgb(255, 0, 0));
+                dbg->add_static_line(vpos0, vpos2, color_xrgb(255, 0, 0));
+                dbg->add_static_line(vpos1, vpos2, color_xrgb(255, 0, 0));
             }
         }
         obstacle = true;
@@ -1109,24 +1132,19 @@ bool CMissile::g_ThrowPointParams(Fvector& FirePos, Fvector& FireDir)
             delta = 0.15f;
 
         FirePos.set(Fvector{}.mad(cam_pos, rq_dir, RQ.range - delta));
-        //-- Moving point back by z coord
-        // Fvector det_pos{};
-        // det_pos.z = -(rq_dist - RQ.range) - 0.1f;
-        // hi_trans.transform_dir(det_pos);
-        // FirePos.add(det_pos);
     }
     //----------------------------------------------------------------------------------
 
     //-- debug adjusted throw pos if obstacle detected
     if (psActorFlags.test(AF_THROW_DEBUG) && obstacle)
     {
-        dbg->add_static_line(cam_pos, FirePos, D3DCOLOR_XRGB(255, 0, 0));
+        dbg->add_static_line(cam_pos, FirePos, color_xrgb(255, 0, 0));
         temp.c.set(FirePos);
         shared_str dbg_text = "THROW_POS_ADJUSTED";
         if (RQ.O)
             dbg_text.sprintf("%s (hit entity id=%s)", dbg_text.c_str(), RQ.O->cName().c_str());
 
-        dbg->add_static_box(temp, Fvector{0.05f, 0.05f, 0.05f}, D3DCOLOR_XRGB(255, 0, 0), dbg_text.c_str());
+        dbg->add_static_box(temp, Fvector{0.05f, 0.05f, 0.05f}, color_xrgb(255, 0, 0), dbg_text.c_str());
     }
 
     dbg->SetStaticDrawFlagDefault();

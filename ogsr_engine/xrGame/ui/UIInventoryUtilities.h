@@ -20,8 +20,6 @@ class CUIStatic;
 #define CHAR_ICON_FULL_WIDTH 2
 #define CHAR_ICON_FULL_HEIGHT 5
 
-#define TRADE_ICONS_SCALE (4.f / 5.f)
-
 namespace InventoryUtilities
 {
 
@@ -62,8 +60,6 @@ const shared_str GetGameTimeAsString(ETimePrecision timePrec, char timeSeparator
 const shared_str GetDateAsString(ALife::_TIME_ID time, EDatePrecision datePrec, char dateSeparator = '/');
 const shared_str GetTimeAsString(ALife::_TIME_ID time, ETimePrecision timePrec, char timeSeparator = ':');
 LPCSTR GetTimePeriodAsString(LPSTR _buff, u32 buff_sz, ALife::_TIME_ID _from, ALife::_TIME_ID _to);
-// Отобразить вес, который несет актер
-void UpdateWeight(CUIStatic& wnd, bool withPrefix = false);
 
 // Функции получения строки-идентификатора ранга и отношения по их числовому идентификатору
 LPCSTR GetRankAsText(CHARACTER_RANK_VALUE rankID);

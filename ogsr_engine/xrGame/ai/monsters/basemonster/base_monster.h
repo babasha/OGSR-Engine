@@ -24,7 +24,7 @@
 #include "../ai_monster_shared_data.h"
 #include "../monster_sound_defs.h"
 #include "../monster_aura.h"
-#include "../../../inventoryowner.h"
+#include "../../../InventoryOwner.h"
 #include "../ai_monster_squad.h"
 
 class CCharacterPhysicsSupport;
@@ -129,8 +129,6 @@ public:
 
     virtual void on_restrictions_change();
 
-    virtual void SetAttackEffector();
-
     virtual void update_fsm();
 
     virtual void post_fsm_update();
@@ -192,15 +190,9 @@ public:
     // ---------------------------------------------------------------------------------
     // Abilities
     // ---------------------------------------------------------------------------------
-    virtual bool ability_invisibility() { return false; }
     virtual bool ability_can_drag() { return false; }
-    virtual bool ability_psi_attack() { return false; }
-    virtual bool ability_earthquake() { return false; }
-    virtual bool ability_can_jump() { return false; }
     virtual bool ability_distant_feel() { return false; }
     virtual bool ability_run_attack() { return false; }
-    virtual bool ability_rotation_jump() { return false; }
-    virtual bool ability_jump_over_physics() { return false; }
     virtual bool ability_pitch_correction() { return true; }
     // ---------------------------------------------------------------------------------
 
@@ -211,9 +203,6 @@ public:
     void UpdateMemory();
 
     // Cover
-    bool GetCorpseCover(Fvector& position, u32& vertex_id);
-    bool GetCoverFromEnemy(const Fvector& enemy_pos, Fvector& position, u32& vertex_id);
-    bool GetCoverFromPoint(const Fvector& pos, Fvector& position, u32& vertex_id, float min_dist, float max_dist, float radius);
     bool GetCoverCloseToPoint(const Fvector& dest_pos, float min_dist, float max_dist, float deviation, float radius, Fvector& position, u32& vertex_id);
 
     // Movement Manager
@@ -325,7 +314,6 @@ public:
 
     void on_kill_enemy(const CEntity* obj);
     void Hit_Psy(CObject* object, float value);
-    void Hit_Wound(CObject* object, float value, const Fvector& dir, float impulse);
     CParticlesObject* PlayParticles(const shared_str& name, const Fvector& position, const Fvector& dir, BOOL auto_remove = TRUE, BOOL xformed = TRUE);
     void load_effector(LPCSTR section, LPCSTR line, SAttackEffector& effector);
 
@@ -340,8 +328,6 @@ public:
     bool m_bSleep;
     bool m_bRunTurnLeft;
     bool m_bRunTurnRight;
-
-    void set_aggressive(bool val = true) { m_bAggressive = val; }
 
     //---------------------------------------------------------------------------------------
 
@@ -421,33 +407,6 @@ protected:
 public:
     virtual void on_attack_on_run_hit() {}
 
-//////////////////////////////////////////////////////////////////////////
-// DEBUG stuff
-#ifdef DEBUG
-public:
-    struct SDebugInfo
-    {
-        bool active;
-        float x;
-        float y;
-        float delta_y;
-        u32 color;
-        u32 delimiter_color;
-
-        SDebugInfo() : active(false) {}
-        SDebugInfo(float px, float py, float dy, u32 c, u32 dc) : active(true), x(px), y(py), delta_y(dy), color(c), delimiter_color(dc) {}
-    };
-
-    u8 m_show_debug_info; // 0 - none, 1 - first column, 2 - second column
-    void set_show_debug_info(u8 show = 1) { m_show_debug_info = show; }
-    virtual SDebugInfo show_debug_info();
-
-    void debug_fsm();
-#endif
-
-#ifdef DEBUG
-    virtual void debug_on_key(int key) {}
-#endif
     //////////////////////////////////////////////////////////////////////////
 
 public:
@@ -500,7 +459,6 @@ public:
     float get_attack_on_move_attack_radius();
     float get_attack_on_move_update_side_period();
     float get_attack_on_move_prediction_factor();
-    float get_attack_on_move_prepare_radius();
     float get_attack_on_move_prepare_time();
 
     bool enemy_accessible();
@@ -532,16 +490,12 @@ protected:
 
 private:
     pcstr m_head_bone_name;
-    pcstr m_left_eye_bone_name;
-    pcstr m_right_eye_bone_name;
 
 public:
     pcstr get_head_bone_name() const { return m_head_bone_name; }
     anti_aim_ability* get_anti_aim() { return m_anti_aim; }
 
 private:
-    void update_eyes_visibility();
-    float get_screen_space_coverage_diagonal();
 
     void GenerateNewOffsetFromLeader();
     u32 m_offset_from_leader_chosen_tick;

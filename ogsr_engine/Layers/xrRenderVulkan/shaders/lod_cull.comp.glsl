@@ -32,7 +32,7 @@ layout(push_constant) uniform PC {
     mat4 viewProj;          // X-Ray viewProj: viewProj * vec4(p,1) = clip
     vec4 frustumPlanes[6];  // CPU-extracted, normalized (VK::ExtractFrustumPlanes)
     vec4 cameraPos;         // xyz eye, w = imposter min distance (closer = skip)
-    vec4 hzbParams;         // x = focal scale 1/tan(fovY/2)
+    vec4 hzbParams;         // x = focal scale 1/tan(fovY/2); nfs21: y = mean FLOD radius (0 = no size LOD), zw = k clamp
     uint total;             // number of LodEntry records
     uint hzbOn;             // 1 = HZB pyramid valid this frame
     uint _p0; uint _p1;
@@ -50,7 +50,13 @@ void main()
     // ---- Distance gate: near FLODs are drawn as full meshes by the tree pass ----
     vec3  d    = c - pc.cameraPos.xyz;
     float dist = length(d);
-    if (dist < pc.cameraPos.w) return;
+    // nfs21: R1-style size-scaled handover -- the same quantised k the trees of this group are cut with (tree_cull).
+    float minD = pc.cameraPos.w;
+    if (pc.hzbParams.y > 0.0) {
+        float k = clamp(sqrt(max(r, 0.0) / pc.hzbParams.y), pc.hzbParams.z, pc.hzbParams.w);
+        minD *= floor(k * 64.0 + 0.5) / 64.0;
+    }
+    if (dist < minD) return;
 
     // ---- Frustum cull (6 planes vs sphere) ----
     for (int i = 0; i < 6; ++i)

@@ -43,31 +43,6 @@ typedef u16 _TERRAIN_ID; // Terrain ID
 typedef u32 _STORY_ID; // Story ID
 typedef u32 _SPAWN_STORY_ID; // Spawn Story ID
 
-struct SSumStackCell
-{
-    int i1;
-    int i2;
-    int iCurrentSum;
-};
-
-enum ECombatResult
-{
-    eCombatResultRetreat1 = u32(0),
-    eCombatResultRetreat2,
-    eCombatResultRetreat12,
-    eCombatResult1Kill2,
-    eCombatResult2Kill1,
-    eCombatResultBothKilled,
-    eCombatDummy = u32(-1),
-};
-
-enum ECombatAction
-{
-    eCombatActionAttack = u32(0),
-    eCombatActionRetreat,
-    eCombatActionDummy = u32(-1),
-};
-
 enum EMeetActionType
 {
     eMeetActionTypeAttack = u32(0),
@@ -119,15 +94,6 @@ enum EWeaponPriorityType
     eWeaponPriorityTypeDummy = u32(-1),
 };
 
-enum ECombatType
-{
-    eCombatTypeMonsterMonster = u32(0),
-    eCombatTypeMonsterAnomaly,
-    eCombatTypeAnomalyMonster,
-    eCombatTypeSmartTerrain,
-    eCombatTypeDummy = u32(-1),
-};
-
 //возможность подключения аддонов
 enum EWeaponAddonStatus
 {
@@ -161,19 +127,13 @@ IC EHitType g_tfString2HitType(LPCSTR caHitType)
     else
         FATAL("Unsupported hit type!");
     NODEFAULT;
-#ifdef DEBUG
-    return (eHitTypeMax);
-#endif
 }
-xr_token hit_types_token[];
+extern xr_token hit_types_token[];
 
 IC LPCSTR g_cafHitType2String(EHitType tHitType) { return get_token_name(hit_types_token, tHitType); }
 
-DEFINE_VECTOR(int, INT_VECTOR, INT_IT);
 DEFINE_VECTOR(_OBJECT_ID, OBJECT_VECTOR, OBJECT_IT);
 DEFINE_VECTOR(CSE_ALifeInventoryItem*, ITEM_P_VECTOR, ITEM_P_IT);
-DEFINE_VECTOR(CSE_ALifeItemWeapon*, WEAPON_P_VECTOR, WEAPON_P_IT);
-DEFINE_VECTOR(CSE_ALifeSchedulable*, SCHEDULE_P_VECTOR, SCHEDULE_P_IT);
 
 DEFINE_MAP(_OBJECT_ID, CSE_ALifeDynamicObject*, D_OBJECT_P_MAP, D_OBJECT_P_PAIR_IT);
 DEFINE_MAP(_STORY_ID, CSE_ALifeDynamicObject*, STORY_P_MAP, STORY_P_PAIR_IT);

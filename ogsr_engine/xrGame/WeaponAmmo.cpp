@@ -1,14 +1,14 @@
-#include "stdafx.h"
-#include "weaponammo.h"
+#include "StdAfx.h"
+#include "WeaponAmmo.h"
 #include "PhysicsShell.h"
-#include "xrserver_objects_alife_items.h"
+#include "xrServer_Objects_ALife_Items.h"
 #include "Actor_Flags.h"
-#include "inventory.h"
-#include "weapon.h"
-#include "level_bullet_manager.h"
+#include "Inventory.h"
+#include "Weapon.h"
+#include "Level_Bullet_Manager.h"
 #include "ai_space.h"
-#include "../xr_3da/gamemtllib.h"
-#include "level.h"
+#include "../xr_3da/GameMtlLib.h"
+#include "Level.h"
 #include "string_table.h"
 
 #define BULLET_MANAGER_SECTION "bullet_manager"
@@ -27,6 +27,53 @@ CCartridge::CCartridge()
     bullet_material_idx = u16(-1);
 }
 
+// ---------------------------------------------------------------------
+// Optional balance overlay: $game_config$\ammo_overrides.ltx
+//
+// Ammunition parameters live inside the packed content, and an .ltx can only
+// be overridden as a whole file -- so retuning one number would mean shipping
+// a copy of somebody else's config and keeping it in step with theirs. This
+// reads a small side file instead: a section per round, carrying only the keys
+// that differ. A rebalance is then a one-line diff that travels with the
+// server, which matters because these numbers are meant to be tuned from
+// telemetry rather than guessed once.
+//
+// Absent file means stock behaviour, so nothing here changes an install that
+// does not opt in.
+// ---------------------------------------------------------------------
+namespace
+{
+CInifile* ammo_overlay_ini()
+{
+    static CInifile* s_ini = nullptr;
+    static bool s_looked = false;
+    if (s_looked)
+        return s_ini;
+
+    s_looked = true;
+    string_path fname;
+    FS.update_path(fname, "$game_config$", "ammo_overrides.ltx");
+    if (FS.exist(fname))
+    {
+        s_ini = xr_new<CInifile>(fname, TRUE);
+        Msg("* [ammo] balance overlay loaded from '%s'", fname);
+    }
+    return s_ini;
+}
+
+} // namespace
+
+// Shared with anything that needs to report what a round is really worth --
+// reading pSettings alone would miss the overlay and quietly describe the
+// stock content instead of what the game is running.
+float ammo_tuned(LPCSTR section, LPCSTR key, float from_content)
+{
+    CInifile* ini = ammo_overlay_ini();
+    if (!ini || !ini->section_exist(section))
+        return from_content;
+    return READ_IF_EXISTS(ini, r_float, section, key, from_content);
+}
+
 void CCartridge::Load(LPCSTR section, u8 LocalAmmoType)
 {
     m_ammoSect = section;
@@ -39,6 +86,13 @@ void CCartridge::Load(LPCSTR section, u8 LocalAmmoType)
     m_kPierce = pSettings->r_float(section, "k_pierce");
     m_kAP = READ_IF_EXISTS(pSettings, r_float, section, "k_ap", 0.0f);
     m_kSpeed = READ_IF_EXISTS(pSettings, r_float, section, "k_bullet_speed", 1.0f);
+
+    // Overlay last, so it wins over content for the numbers it names.
+    m_kHit = ammo_tuned(section, "k_hit", m_kHit);
+    m_kAP = ammo_tuned(section, "k_ap", m_kAP);
+    m_kPierce = ammo_tuned(section, "k_pierce", m_kPierce);
+    m_kDist = ammo_tuned(section, "k_dist", m_kDist);
+
     m_u8ColorID = READ_IF_EXISTS(pSettings, r_u8, section, "tracer_color_ID", 0);
 
     if (pSettings->line_exist(section, "k_air_resistance"))
@@ -113,6 +167,13 @@ void CWeaponAmmo::Load(LPCSTR section)
     m_kPierce = pSettings->r_float(section, "k_pierce");
     m_kAP = READ_IF_EXISTS(pSettings, r_float, section, "k_ap", 0.0f);
     m_kSpeed = READ_IF_EXISTS(pSettings, r_float, section, "k_bullet_speed", 1.0f);
+
+    // Overlay last, so it wins over content for the numbers it names.
+    m_kHit = ammo_tuned(section, "k_hit", m_kHit);
+    m_kAP = ammo_tuned(section, "k_ap", m_kAP);
+    m_kPierce = ammo_tuned(section, "k_pierce", m_kPierce);
+    m_kDist = ammo_tuned(section, "k_dist", m_kDist);
+
     m_u8ColorID = READ_IF_EXISTS(pSettings, r_u8, section, "tracer_color_ID", 0);
 
     if (pSettings->line_exist(section, "k_air_resistance"))
@@ -166,18 +227,6 @@ bool CWeaponAmmo::Useful() const
     // Если IItem еще не полностью использованый, вернуть true
     return !!m_boxCurr;
 }
-/*
-s32 CWeaponAmmo::Sort(PIItem pIItem)
-{
-    // Если нужно разместить IItem после this - вернуть 1, если
-    // перед - -1. Если пофиг то 0.
-    CWeaponAmmo *l_pA = smart_cast<CWeaponAmmo*>(pIItem);
-    if(!l_pA) return 0;
-    if(xr_strcmp(cNameSect(), l_pA->cNameSect())) return 0;
-    if(m_boxCurr <= l_pA->m_boxCurr) return 1;
-    else return -1;
-}
-*/
 bool CWeaponAmmo::Get(CCartridge& cartridge)
 {
     if (!m_boxCurr)

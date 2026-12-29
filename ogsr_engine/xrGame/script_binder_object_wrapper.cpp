@@ -6,11 +6,11 @@
 //	Description : Script object binder wrapper
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "script_binder_object_wrapper.h"
 #include "script_game_object.h"
 #include "xrServer_Objects_ALife.h"
-#include "../xr_3da/NET_Server_Trash/net_utils.h"
+#include "../xr_3da/NET_Server_Trash/NET_utils.h"
 
 CScriptBinderObjectWrapper::CScriptBinderObjectWrapper(CScriptGameObject* object) : CScriptBinderObject(object) {}
 
@@ -88,7 +88,20 @@ bool CScriptBinderObjectWrapper::net_SaveRelevant() { OGSR_GUARD_BINDER(return (
 
 bool CScriptBinderObjectWrapper::net_SaveRelevant_static(CScriptBinderObject* script_binder_object) { return (script_binder_object->CScriptBinderObject::net_SaveRelevant()); }
 
-void CScriptBinderObjectWrapper::net_Relcase(CScriptGameObject* object) { OGSR_GUARD_BINDER(luabind::call_member<void>(this, "net_Relcase", object), ); }
+// ⭐Asked once per binder, not per call. net_Relcase runs for EVERY bound object
+// (stalkers, smart terrains, physics objects...) times EVERY object destroyed in a
+// frame (CObjectList::ProcessDestroyQueue). 📏07-10 Switch, a kill in the Cordon
+// village: the corpse's dropped/released items made that ~8000 trips through
+// luabind in one frame -- most of them to land in the empty C++ default, because
+// no script but bind_smart_terrain defines the method -- 40 ms frames per kill.
+void CScriptBinderObjectWrapper::net_Relcase(CScriptGameObject* object)
+{
+    if (m_relcase_override < 0)
+        m_relcase_override = has_lua_override("net_Relcase") ? 1 : 0;
+    if (!m_relcase_override)
+        return; // the default is CScriptBinderObject::net_Relcase, which does nothing
+    OGSR_GUARD_BINDER(luabind::call_member<void>(this, "net_Relcase", object), );
+}
 
 void CScriptBinderObjectWrapper::net_Relcase_static(CScriptBinderObject* script_binder_object, CScriptGameObject* object)
 {

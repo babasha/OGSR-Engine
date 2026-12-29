@@ -1,7 +1,7 @@
 #include "stdafx.h"
 
-#include "soundrender_coreA.h"
-#include "soundrender_targetA.h"
+#include "SoundRender_CoreA.h"
+#include "SoundRender_TargetA.h"
 
 #include <efx.h>
 
@@ -92,7 +92,8 @@ void CSoundRender_CoreA::_restart()
         R_ASSERT(snd_device_id >= 0 && snd_device_id < pDeviceList->GetNumDevices());
         const ALDeviceDesc& deviceDesc = pDeviceList->GetDeviceDesc(snd_device_id);
 
-        if (reopen_device(deviceDesc.name))
+        // Same rule as init_context: following the system means a null name.
+        if (reopen_device(psSoundFlags.test(ss_UseDefaultDevice) ? nullptr : deviceDesc.name))
         {
             const bool is_al_soft = deviceDesc.is_al_soft;
 
@@ -132,10 +133,25 @@ void CSoundRender_CoreA::_restart()
 
 bool CSoundRender_CoreA::init_context(const ALDeviceDesc& deviceDesc)
 {
+    // ⭐⭐"Use the system default" has to mean handing OpenAL a NULL name, not a
+    // name we resolved to ourselves and then opened.
+    //
+    // A device opened BY NAME is pinned to that hardware for the life of the
+    // process. Windows' output moves to the headphones, every other program
+    // follows, and the game keeps talking to the speakers -- with nothing on
+    // screen to explain it and nothing in the log to find. That is the bug this
+    // line fixes; snd_device_default was already the switch for it, it simply
+    // did not reach as far as the open call.
+    //
+    // Passing null gives the question to OpenAL Soft, which is the layer that
+    // actually knows what the system default is and when it changed.
+    const bool follow_system = !!psSoundFlags.test(ss_UseDefaultDevice);
+    const char* open_name = follow_system ? nullptr : deviceDesc.name;
+
     // alcOpenDevice can fail without any visible reason. Just try several times
     for (u32 i{}; i < 100; ++i)
     {
-        pDevice = alcOpenDevice(deviceDesc.name);
+        pDevice = alcOpenDevice(open_name);
         if (pDevice != nullptr)
             break;
         else
@@ -150,11 +166,35 @@ bool CSoundRender_CoreA::init_context(const ALDeviceDesc& deviceDesc)
         return false;
     }
 
-    // Get the device specifier.
-    //alcGetString(pDevice, ALC_DEVICE_SPECIFIER);
+    // ⭐What was ACTUALLY opened, which is not always what was asked for -- and
+    // is exactly the fact missing when somebody reports "the sound is coming out
+    // of the wrong thing". Asking the opened device beats trusting our own list:
+    // with a null name above, only OpenAL knows which one it chose.
+    {
+        const char* actual = alcGetString(pDevice, ALC_ALL_DEVICES_SPECIFIER);
+        Msg("~~SOUND: OpenAL: playing on [%s]%s", actual ? actual : "unknown", follow_system ? " (system default, follows Windows)" : " (pinned by snd_device)");
+    }
+
+    // ⭐HRTF: the one modern audio feature this engine never asked for.
+    //
+    // The context was created with NO attributes at all, so OpenAL Soft was left
+    // on its own defaults -- and its default is "enable HRTF only if Windows has
+    // the endpoint flagged as headphones", which most headsets are not. The
+    // result is that a game about listening for footsteps in the dark plays flat
+    // stereo into headphones while the library shipped with the binaural
+    // renderer sat there unused.
+    //
+    // snd_hrtf: 0 off, 1 on, 2 (default) let OpenAL decide as before.
+    extern int snd_hrtf;
+    ALCint attrs[3] = {0, 0, 0};
+    if (snd_hrtf != 2)
+    {
+        attrs[0] = ALC_HRTF_SOFT;
+        attrs[1] = (snd_hrtf == 1) ? ALC_TRUE : ALC_FALSE;
+    }
 
     // Create context
-    pContext = alcCreateContext(pDevice, nullptr);
+    pContext = alcCreateContext(pDevice, attrs[0] ? attrs : nullptr);
     if (!pContext)
     {
         FATAL("SOUND: OpenAL: Failed to create context. Error: [%s]", (LPCSTR)alGetString(alGetError()));
@@ -176,6 +216,19 @@ bool CSoundRender_CoreA::init_context(const ALDeviceDesc& deviceDesc)
     alGetError();
 
     Msg("~[%s] OpenAL version: %s", __FUNCTION__, alGetString(AL_VERSION));
+
+    // ⭐Asked for is not the same as got: OpenAL refuses HRTF on multichannel
+    // outputs and when no dataset matches the sample rate. Report what actually
+    // happened, or "I turned it on and hear no difference" has no answer.
+    if (alcIsExtensionPresent(pDevice, "ALC_SOFT_HRTF"))
+    {
+        ALCint status = 0;
+        alcGetIntegerv(pDevice, ALC_HRTF_STATUS_SOFT, 1, &status);
+        const char* spec = alcGetString(pDevice, ALC_HRTF_SPECIFIER_SOFT);
+        Msg("~~SOUND: HRTF %s (status %d, %s)", status == ALC_HRTF_ENABLED_SOFT ? "ENABLED" : "off", status, spec && spec[0] ? spec : "no dataset");
+    }
+    else
+        Msg("~~SOUND: HRTF unavailable -- this OpenAL has no ALC_SOFT_HRTF");
 
     return true;
 }

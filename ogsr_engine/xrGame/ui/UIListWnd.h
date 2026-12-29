@@ -1,7 +1,7 @@
 #pragma once
-#include "uiwindow.h"
-#include "uilistitem.h"
-#include "uiscrollbar.h"
+#include "UIWindow.h"
+#include "UIListItem.h"
+#include "UIScrollBar.h"
 
 #include "../script_export_space.h"
 
@@ -15,7 +15,6 @@ class CUIListWnd : public CUIWindow
 {
 private:
     typedef CUIWindow inherited;
-    friend class CUIGameLog;
 
     shared_str m_scrollbar_profile;
     void DrawActiveBackFrame(const Frect& rect, CUIListItem* itm);
@@ -50,13 +49,11 @@ public:
     void RemoveAll();
     //находит первый элемент с заданной pData, иначе -1
     int FindItem(void* pData);
-    int FindItemWithValue(int iValue);
     CUIListItem* GetItem(int index);
     // Получить индекс элемента по адресу. Либо -1 если нет такого
     int GetItemPos(CUIListItem* pItem);
 
     void SetItemWidth(float iItemWidth);
-    float GetItemWidth() { return m_iItemWidth; }
 
     void SetItemHeight(float iItemHeight);
     float GetItemHeight() { return m_iItemHeight; }
@@ -101,8 +98,6 @@ public:
     void ShowSelectedItem(bool show = true);
 
     void ResetFocusCapture() { m_bForceFocusedItem = false; }
-
-    int GetListPosition() const { return m_iFirstShownIndex; }
 
 protected:
     void create_active_back();

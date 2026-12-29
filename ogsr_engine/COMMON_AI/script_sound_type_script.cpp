@@ -6,13 +6,14 @@
 //	Description : Script sound type script export
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "script_sound_type.h"
 #include "ai_sounds.h"
 
 using namespace luabind;
 
 
+template <>
 void CScriptSoundType::script_register(lua_State* L)
 {
     module(L)[class_<enum_exporter<ESoundTypes>>("snd_type")

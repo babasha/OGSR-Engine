@@ -6,46 +6,89 @@
 //	Description : Item manager
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
+#include "npc_perf.h"
 #include "item_manager.h"
 #include "inventory_item.h"
-#include "custommonster.h"
+#include "CustomMonster.h"
 #include "ai_object_location.h"
 #include "level_graph.h"
 #include "restricted_object.h"
 #include "movement_manager.h"
 #include "ai_space.h"
+#include "space_restriction_manager.h"
+#include "Level.h"
 
 
 bool CItemManager::is_useful(const CGameObject* object) const { return (m_object->useful(this, object)); }
 
+// Квар из console_commands.cpp. Дефолт 0 -- обоснование в item_manager.h.
+int g_mem_item_access_cache = 0;
+
+bool CItemManager::accessible_cached(const CGameObject* object) const
+{
+    const u32 vertex_id = object->ai_location().level_vertex_id();
+    const Fvector& position = object->Position();
+
+    if (!g_mem_item_access_cache)
+        return (m_object->movement().restrictions().accessible(position) && m_object->movement().restrictions().accessible(vertex_id));
+
+    const u32 epoch = Level().space_restriction_manager().epoch();
+    const u16 id = object->ID();
+
+    auto I = m_access_cache.find(id);
+    if ((I != m_access_cache.end()) && ((*I).second.epoch == epoch) && ((*I).second.vertex_id == vertex_id) && (*I).second.position.similar(position, EPS_L))
+        return ((*I).second.ok);
+
+    const bool ok = m_object->movement().restrictions().accessible(position) && m_object->movement().restrictions().accessible(vertex_id);
+
+    SAccess& entry = m_access_cache[id];
+    entry.vertex_id = vertex_id;
+    entry.position = position;
+    entry.epoch = epoch;
+    entry.ok = ok;
+    return (ok);
+}
+
 bool CItemManager::useful(const CGameObject* object) const
 {
-    if (!inherited::is_useful(object))
-        return (false);
+    {
+        NPC_ZONE(U_BASE);
+        if (!inherited::is_useful(object))
+            return (false);
 
-    if (m_object->getDestroy())
-        return (false);
+        if (m_object->getDestroy())
+            return (false);
 
-    // we do not want to keep in memory attached objects
-    if (m_object->H_Parent())
-        return (false);
+        // we do not want to keep in memory attached objects
+        if (m_object->H_Parent())
+            return (false);
+    }
 
-    if (!const_cast<CGameObject*>(object)->UsedAI_Locations())
-        return (false);
+    {
+        NPC_ZONE(U_AILOC);
+        if (!const_cast<CGameObject*>(object)->UsedAI_Locations())
+            return (false);
+    }
 
-    if (!m_object->movement().restrictions().accessible(object->Position()))
-        return (false);
+    {
+        NPC_ZONE(U_ACCESS_POS);
+        if (!accessible_cached(object))
+            return (false);
+    }
 
-    if (!m_object->movement().restrictions().accessible(object->ai_location().level_vertex_id()))
-        return (false);
+    {
+        NPC_ZONE(U_INVITEM);
+        const CInventoryItem* inventory_item = smart_cast<const CInventoryItem*>(object);
+        if (!inventory_item || !inventory_item->useful_for_NPC())
+            return (false);
+    }
 
-    const CInventoryItem* inventory_item = smart_cast<const CInventoryItem*>(object);
-    if (!inventory_item || !inventory_item->useful_for_NPC())
-        return (false);
-
-    if (!ai().get_level_graph() || !ai().level_graph().valid_vertex_id(object->ai_location().level_vertex_id()))
-        return (false);
+    {
+        NPC_ZONE(U_GRAPH);
+        if (!ai().get_level_graph() || !ai().level_graph().valid_vertex_id(object->ai_location().level_vertex_id()))
+            return (false);
+    }
 
     return (true);
 }
@@ -68,13 +111,6 @@ void CItemManager::update()
 {
     START_PROFILE("Memory Manager/items::update")
 
-#ifdef DEBUG
-    OBJECTS::const_iterator I = m_objects.begin();
-    OBJECTS::const_iterator E = m_objects.end();
-    for (; I != E; ++I)
-        VERIFY3(m_object->movement().restrictions().accessible((*I)->ai_location().level_vertex_id()), *m_object->cName(), *(*I)->cName());
-#endif // DEBUG
-
     inherited::update();
 
     VERIFY3(!selected() || m_object->movement().restrictions().accessible(selected()->ai_location().level_vertex_id()), *m_object->cName(),
@@ -85,6 +121,7 @@ void CItemManager::update()
 
 void CItemManager::remove_links(CObject* object)
 {
+    m_access_cache.erase(u16(object->ID()));
     // since we use no members in CGameObject during search,
     // we just use the pinter itself, we can just statically cast object
     OBJECTS::iterator I = std::find(m_objects.begin(), m_objects.end(), (CGameObject*)object);
@@ -97,6 +134,7 @@ void CItemManager::remove_links(CObject* object)
 
 void CItemManager::on_restrictions_change()
 {
+    m_access_cache.clear();
     if (!m_selected)
         return;
 

@@ -1,14 +1,6 @@
 #pragma once
 
-enum ETaskState
-{
-    eTaskStateFail = 0,
-    eTaskStateInProgress,
-    eTaskStateCompleted,
-    eTaskStateSkiped,
-    //.	eTaskUserDefined,
-    eTaskStateDummy = u32(-1)
-};
+#include "game_task_state.h"
 
 typedef shared_str TASK_ID;
 DEFINE_VECTOR(TASK_ID, TASK_ID_VECTOR, TASK_ID_IT);

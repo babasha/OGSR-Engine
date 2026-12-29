@@ -1,7 +1,7 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "UIPropertiesBox.h"
-#include "../hudmanager.h"
-#include "../level.h"
+#include "../HUDManager.h"
+#include "../Level.h"
 #include "UIListBoxItem.h"
 #include "UIXmlInit.h"
 
@@ -9,8 +9,6 @@
 #define OFFSET_Y (5)
 #define FRAME_BORDER_WIDTH 20
 #define FRAME_BORDER_HEIGHT 22
-
-#define ITEM_HEIGHT (GetFont()->CurrentHeight() + 2.0f)
 
 CUIPropertiesBox::CUIPropertiesBox()
 {
@@ -133,7 +131,6 @@ void CUIPropertiesBox::AutoUpdateSize()
     m_UIListWnd.UpdateChildrenLenght();
 }
 
-CUIListBoxItem* CUIPropertiesBox::GetClickedItem() { return m_UIListWnd.GetSelectedItem(); }
 void CUIPropertiesBox::Update() { inherited::Update(); }
 void CUIPropertiesBox::Draw() { inherited::Draw(); }
 

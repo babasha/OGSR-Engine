@@ -18,7 +18,8 @@ bool SuperResAvailable();  // DLSS Super Resolution usable on this GPU/driver
 bool FrameGenAvailable();  // DLSS-G / Multi-Frame Generation usable on this GPU/driver
 
 // ----- Super Resolution (increment 2) ---------------------------------------
-bool        Enabled();     // r_dlss != 0 && SuperResAvailable() (gate for the eval pass)
+bool        Selected();    // the settings ask for DLSS, or it runs on until FSR is built
+bool        Enabled();     // SR or RR, including native RR with SR off
 
 // Render<display upscale (increment 2c). Fills the recommended RENDER resolution
 // for the current r_dlss_quality preset at this display size — NGX optimal
@@ -89,7 +90,13 @@ bool        TakeHistoryReset();
 // routing them through SHADER_READ on the way just doubled the transition count
 // on a 1440p depth surface). Evaluate transitions only its OWN output and leaves
 // it in GENERAL for the caller to flip to SHADER_READ.
-void        Evaluate(VkCommandBuffer cmd, const Img& color, const Img& depth, const Img& mv,
+//
+// ⚠RETURNS whether the output was actually written, and the caller MUST forward it
+// to SetResolvedThisFrame. A failed evaluate leaves OutputView undefined and the
+// tonemap composites it as the base colour — a black or frozen screen. This used to
+// be `void`: the SL route propagated its failure and the raw NGX route silently
+// reported success, which is precisely the case VRAM pressure makes reachable.
+bool        Evaluate(VkCommandBuffer cmd, const Img& color, const Img& depth, const Img& mv,
                      u32 renderW, u32 renderH, bool reset);
 
 // Real scene exposure for DLSS (r_dlss_exp 1, default): the tonemap publishes its
@@ -98,5 +105,96 @@ void        Evaluate(VkCommandBuffer cmd, const Img& color, const Img& depth, co
 // the fix for black undershoot blotches on high-contrast sub-pixel foliage
 // (R4's DLSS never sees them because it upscales the TONEMAPPED LDR image).
 void        SetExposureHint(float exposure);
+
+// ============================================================================
+//  RAY RECONSTRUCTION (DLSS-D / NGX Feature_RayReconstruction) — r_dlss_rr
+// ============================================================================
+//  RR is not a second pass bolted next to Super Resolution: NVIDIA's own guide
+//  says "when DLSS-RR is enabled, it effectively overrides DLSS-SR execution".
+//  So it lives in the SAME slot, consumes the SAME jitter / jitter-free motion
+//  vectors / display-res output image / tonemap gate, and the two features are
+//  mutually exclusive — turning one on RELEASES the other (they each hold a full
+//  tensor set; keeping both resident is how the SL path once hit an NGX OOM).
+//
+//  What it adds over SR is the guide G-buffer (vk_rr_guides): with albedo,
+//  normal and roughness in hand the network reconstructs the LIGHTING rather
+//  than the pixel, which is what lets it remove ray-traced noise instead of
+//  smearing it. Without honest guides RR is strictly worse than SR — hence
+//  RayReconEnabled() also requires RRGuide::Ready().
+// ============================================================================
+// VRAM (MB) the LIVE NGX feature needs kept free for it, 0 when none is running. The
+// texture streamer adds this to its protected headroom — NGX allocates outside VMA, so
+// nothing else in the renderer can see the feature is there. See vk_dlss.cpp's room gate.
+u32 VramReserveMB();
+
+// True while that gate is holding the feature off — no NGX feature will be built this
+// frame, so the caller must NOT jitter the camera (nothing would resolve the jitter).
+bool FeatureBlocked();
+
+bool RayReconAvailable();   // NGX reports the RR feature usable on this GPU/driver
+bool RayReconEnabled();     // requested, supported and guides ready
+bool RayReconRunning();     // ...and its feature exists (false while plain SR stands in)
+void ReleaseIdleRR();       // render thread, after waiting for guide users
+void ReleaseIdle();         // render thread, DLSS off: give the features' VRAM back
+
+// Same contract as EnsureFeature (dims + input generation → rebuild), plus the
+// guide generation: NGX caches internal state against the input images, and the
+// guide targets are created/destroyed by their own toggle.
+bool EnsureFeatureRR(VkCommandBuffer cmd, u32 renderW, u32 renderH,
+                     u32 displayW, u32 displayH, u32 inputsGen);
+
+// Run Ray Reconstruction: color+depth+mv+guides (render res) → OutputView (display).
+// ⚠SAME LAYOUT CONTRACT as Evaluate: every input must ALREADY be in GENERAL; only
+// the output is transitioned here, and it is left in GENERAL for the caller.
+// ⚠pInMotionVectorsReflections is NOT optional. The SDK guide marks sections
+// 3.4.10 onward "Optional only" and 3.4.8 (specular motion vectors) / 3.4.9
+// (specular hit distance) NOT — one of the two belongs to the required set, and we
+// were passing neither. We hand it the ORDINARY motion vector field, and that is
+// the honest value rather than a stand-in: this renderer traces no specular rays.
+// Its specular is sky IBL plus a sun lobe — a reflection with no parallax of its
+// own — so the screen motion of the specular IS the screen motion of the surface.
+// A renderer with traced reflections would have to compute a real one.
+// ⚠RETURNS "the output was written", same contract (and same reason) as Evaluate.
+bool EvaluateRR(VkCommandBuffer cmd, const Img& color, const Img& depth, const Img& mv,
+                const Img& normalRough, const Img& diffAlbedo, const Img& specAlbedo,
+                u32 renderW, u32 renderH, bool reset);
+
+// ============================================================================
+//  NEURAL RENDERING (DLSS-NR / nvngx_dlssnr.dll) — r_dlss_nr
+// ============================================================================
+//  The 310.8 "neural rendering" network, and the third occupant of the ONE slot
+//  SR and RR already share — one live NGX feature per frame, because each holds a
+//  full tensor set and two resident sets is how this renderer reached an NGX OOM
+//  once already. Enabling it RELEASES whichever of the other two was running.
+//
+//  Its input set is SR's, not RR's: colour + depth + motion vectors, no guides.
+//  RR reconstructs the LIGHTING and therefore has to be told albedo/normal/
+//  roughness; NR reworks the IMAGE, so it does not — which is also why it does not
+//  depend on the ray-traced passes being on.
+//
+//  ⚠UNRELEASED FEATURE, NO PUBLIC HEADER. There is no NVSDK_NGX_Feature_* constant
+//  for it and no *_Create_Params struct, so everything below drives the GENERIC
+//  NVSDK_NGX_VULKAN_CreateFeature/EvaluateFeature entry points with the "DLSSNR.*"
+//  parameter keys the snippet exports. The feature ID is a console variable
+//  (r_dlss_nr_featid) rather than a constant for the same reason: it lives in the
+//  reserved range past RayReconstruction (13) and the only way to confirm which
+//  slot it occupies is to ask this driver. A refused create LATCHES so a wrong
+//  guess costs one attempt rather than one attempt (and one device idle) a frame.
+// ============================================================================
+bool NeuralRenderAvailable();   // NGX did not refuse the feature on this GPU/driver
+bool NeuralRenderEnabled();     // r_dlss && r_dlss_nr && available && the latch is clear
+
+// Same contract as EnsureFeatureRR (dims + input generation → rebuild), without the
+// guide generation. Also rebuilds on a preset change, and CLEARS the create-failure
+// latch when r_dlss_nr_featid changes so the next ID can be tried from the console.
+bool EnsureFeatureNR(VkCommandBuffer cmd, u32 renderW, u32 renderH,
+                     u32 displayW, u32 displayH, u32 inputsGen);
+
+// Run Neural Rendering: colour+depth+mv (render res) → OutputView (display res).
+// ⚠SAME LAYOUT CONTRACT as Evaluate/EvaluateRR: every input must ALREADY be in
+// GENERAL; only the output is transitioned here, and it is left in GENERAL.
+// ⚠RETURNS "the output was written" — same contract, same reason, as the other two.
+bool EvaluateNR(VkCommandBuffer cmd, const Img& color, const Img& depth, const Img& mv,
+                u32 renderW, u32 renderH, bool reset);
 
 }}  // namespace VK::Dlss

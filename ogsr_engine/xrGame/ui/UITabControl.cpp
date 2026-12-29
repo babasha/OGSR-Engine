@@ -172,22 +172,3 @@ CUIButton* CUITabControl::GetButtonByIndex(int i)
     return m_TabsArr[i];
 }
 
-const shared_str CUITabControl::GetCommandName(int i) { return (GetButtonByIndex(i))->WindowName(); };
-
-CUIButton* CUITabControl::GetButtonByCommand(const shared_str& n)
-{
-    for (u32 i = 0; i < m_TabsArr.size(); ++i)
-        if (m_TabsArr[i]->WindowName() == n)
-            return m_TabsArr[i];
-
-    return NULL;
-}
-
-void CUITabControl::ResetTab()
-{
-    for (u32 i = 0; i < m_TabsArr.size(); ++i)
-    {
-        m_TabsArr[i]->SetButtonMode(CUIButton::BUTTON_NORMAL);
-    }
-    m_iPushedIndex = m_iPrevPushedIndex = -1;
-}

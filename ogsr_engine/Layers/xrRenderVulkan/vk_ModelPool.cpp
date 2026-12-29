@@ -7,10 +7,18 @@
 
 #include "stdafx.h"
 #include "vk_ModelPool.h"
+#include "vk_pass_lightcones.h"
 #include "CRender_Vulkan.h"  // forward-decl for `friend class CRender`
 #include "../../xr_3da/fmesh.h"  // ogf_header
+#include "../../xr_3da/IGame_Persistent.h"  // RegisterModel
 #include "../../xr_3da/SkeletonMotions.h"  // g_pMotionsContainer
+#include "../../xrCore/load_prof.h"         // per-spawn breakdown (model.read/load/dup/pool)
 #include <unordered_set>  // DeleteQueue() dedup (avoid double-free on duplicate queue entries)
+
+#ifdef __SWITCH__
+extern "C" volatile int g_xr_nx_loading;          // nx/xr_nx_pad.c: 1 while the engine loads
+extern "C" void xr_nx_backtrace(const char* tag); // nx/xr_nx_throw.cpp
+#endif
 
 // ============================================================================
 // vkModelPool - Constructor/Destructor
@@ -35,6 +43,7 @@ vkModelPool::~vkModelPool()
 
 void vkModelPool::Destroy()
 {
+    std::lock_guard<std::recursive_mutex> poolLock(m_Mx);
     Msg("[VK] vkModelPool::Destroy: queue=%u pool=%u models=%u registry=%u",
         (u32)ModelsToDelete.size(), (u32)Pool.size(), (u32)Models.size(), (u32)Registry.size());
 
@@ -98,11 +107,13 @@ vkRender_Visual* vkModelPool::Instance_Duplicate(vkRender_Visual* V)
 
 vkRender_Visual* vkModelPool::Instance_Load(LPCSTR N, BOOL allow_register, bool assert_on_fail)
 {
+    std::lock_guard<std::recursive_mutex> poolLock(m_Mx);
     return Instance_Load(N, nullptr, allow_register);
 }
 
 vkRender_Visual* vkModelPool::Instance_Load(LPCSTR N, IReader* data, BOOL allow_register)
 {
+    std::lock_guard<std::recursive_mutex> poolLock(m_Mx);
     // Build filename
     string_path name;
     string_path fn;
@@ -134,6 +145,7 @@ vkRender_Visual* vkModelPool::Instance_Load(LPCSTR N, IReader* data, BOOL allow_
     if (!file_data)
     {
         // Try $level$ first, then $game_meshes$
+        LoadProf::Scope _lp("model.read");
         if (FS.exist(fn, "$level$", name))
         {
             file_data = FS.r_open(fn);
@@ -172,7 +184,13 @@ vkRender_Visual* vkModelPool::Instance_Load(LPCSTR N, IReader* data, BOOL allow_
     }
 
     // Load visual data
-    V->Load(name, file_data, 0);
+    {
+        LoadProf::Scope _lp("model.load");
+        V->Load(name, file_data, 0);
+    }
+
+    // Bones get their game material here. Without it every body is material 0 and a bullet in it raises brick dust.
+    g_pGamePersistent->RegisterModel(V);
 
     // Register if requested
     if (allow_register)
@@ -190,10 +208,12 @@ vkRender_Visual* vkModelPool::Instance_Load(LPCSTR N, IReader* data, BOOL allow_
 
 void vkModelPool::Instance_Register(LPCSTR N, vkRender_Visual* V)
 {
+    std::lock_guard<std::recursive_mutex> poolLock(m_Mx);
     // Check if already registered
+    const shared_str key(N);
     for (auto& def : Models)
     {
-        if (def.name == N)
+        if (def.name == key)
         {
             // Already exists
             return;
@@ -202,7 +222,7 @@ void vkModelPool::Instance_Register(LPCSTR N, vkRender_Visual* V)
 
     // Add to models
     ModelDef def;
-    def.name = N;
+    def.name = key;
     def.model = V;
     def.refs = 1;
     Models.push_back(def);
@@ -210,6 +230,7 @@ void vkModelPool::Instance_Register(LPCSTR N, vkRender_Visual* V)
 
 vkRender_Visual* vkModelPool::Instance_Find(LPCSTR N)
 {
+    std::lock_guard<std::recursive_mutex> poolLock(m_Mx);
     string_path name;
     xr_strcpy(name, N);
 
@@ -219,9 +240,10 @@ vkRender_Visual* vkModelPool::Instance_Find(LPCSTR N)
 
     _strlwr(name);
 
+    const shared_str key(name);
     for (auto& def : Models)
     {
-        if (def.name == name)
+        if (def.name == key)
         {
             return def.model;
         }
@@ -235,6 +257,8 @@ vkRender_Visual* vkModelPool::Instance_Find(LPCSTR N)
 // ============================================================================
 vkRender_Visual* vkModelPool::Create(LPCSTR name, IReader* data, bool assert_on_fail)
 {
+    LoadProf::Scope _lp("model.pool");
+    std::lock_guard<std::recursive_mutex> poolLock(m_Mx);
     if (!name || !name[0])
     {
         return nullptr;
@@ -245,14 +269,16 @@ vkRender_Visual* vkModelPool::Create(LPCSTR name, IReader* data, bool assert_on_
     _strlwr(low_name);
 
     // 1. Check pool for cached instance
-    POOL_IT it = Pool.find(low_name);
+    const shared_str poolKey(low_name);
+    POOL_IT it = Pool.find(poolKey);
     if (it != Pool.end())
     {
         // Reuse from pool
         vkRender_Visual* V = it->second;
         Pool.erase(it);
+        V->lightsRetired.store(false);
         V->Spawn();
-        Registry.insert(std::make_pair(V, low_name));
+        Registry.insert(std::make_pair(V, poolKey));
         return V;
     }
 
@@ -262,7 +288,28 @@ vkRender_Visual* vkModelPool::Create(LPCSTR name, IReader* data, bool assert_on_
     // 3. Load if not found
     if (!Base)
     {
+        const u64 t0 = CPU::QPC();
         Base = Instance_Load(low_name, data, TRUE);
+        // [model late]: a file read + mesh build on the MAIN thread in gameplay.
+        // 📏07-10-2026 Switch v211: the fight-start stall (249 ms frame_move) was
+        // model.read 72 + geom.buffers 57 under level.events, and no
+        // cNameVisual_set logged it -- so the caller is some other path. Names
+        // it, and on Switch prints who asked.
+        const double ms = 1000.0 * double(CPU::QPC() - t0) / double(CPU::QPCFreq());
+#ifdef __SWITCH__
+        const bool loading = g_xr_nx_loading != 0;
+#else
+        const bool loading = Device.dwPrecacheFrame != 0;
+#endif
+        static u32 s_late = 0;
+        if (ms >= 3.0 && !loading && Device.OnMainThread() && s_late < 64)
+        {
+            ++s_late;
+            Msg("~ [model late] '%s' %.1f ms on the main thread (frame %u)", low_name, ms, Device.dwFrame);
+#ifdef __SWITCH__
+            xr_nx_backtrace("model late");
+#endif
+        }
         if (!Base)
         {
             if (assert_on_fail)
@@ -272,15 +319,19 @@ vkRender_Visual* vkModelPool::Create(LPCSTR name, IReader* data, bool assert_on_
     }
 
     // 4. Duplicate base
-    vkRender_Visual* V = Instance_Duplicate(Base);
+    vkRender_Visual* V;
+    {
+        LoadProf::Scope _lp("model.dup");
+        V = Instance_Duplicate(Base);
+    }
 
     // 5. Register instance
-    Registry.insert(std::make_pair(V, low_name));
+    Registry.insert(std::make_pair(V, poolKey));
 
     // 6. Increment reference count
     for (auto& def : Models)
     {
-        if (def.name == low_name)
+        if (def.name == poolKey)
         {
             def.refs++;
             break;
@@ -292,6 +343,8 @@ vkRender_Visual* vkModelPool::Create(LPCSTR name, IReader* data, bool assert_on_
 
 vkRender_Visual* vkModelPool::CreateChild(LPCSTR name, IReader* data)
 {
+    LoadProf::Scope _lp("model.child");
+    std::lock_guard<std::recursive_mutex> poolLock(m_Mx);
     if (!data)
     {
         return nullptr;
@@ -328,7 +381,12 @@ vkRender_Visual* vkModelPool::CreateChild(LPCSTR name, IReader* data)
 
 void vkModelPool::Delete(vkRender_Visual*& V, BOOL bDiscard)
 {
+    std::lock_guard<std::recursive_mutex> poolLock(m_Mx);
     if (!V) return;
+
+    // Draw packets can outlive the object. End illumination without freeing the model.
+    V->lightsRetired.store(true);
+    VK::SynthCones::Retire(V);
 
     // Add to deletion queue
     ModelsToDelete.push_back(V);
@@ -349,6 +407,7 @@ void vkModelPool::Discard(vkRender_Visual*& V, BOOL b_complete)
 
 void vkModelPool::DeleteInternal(vkRender_Visual*& V, BOOL bDiscard)
 {
+    std::lock_guard<std::recursive_mutex> poolLock(m_Mx);
     if (!V) return;
 
     // Find in registry
@@ -412,6 +471,7 @@ void vkModelPool::DeleteInternal(vkRender_Visual*& V, BOOL bDiscard)
 
 void vkModelPool::DeleteQueue()
 {
+    std::lock_guard<std::recursive_mutex> poolLock(m_Mx);
     // Index loop, not range-for: DeleteInternal can re-enter Delete() and
     // push_back into ModelsToDelete (e.g. a hierarchy's owned children), growing
     // the vector mid-drain.
@@ -447,24 +507,9 @@ vkRender_Visual* vkModelPool::CreateParticleEffect(LPCSTR /*name*/) { return nul
 // ============================================================================
 // Utility
 // ============================================================================
-void vkModelPool::Prefetch()
-{
-    // TODO: Implement model prefetching
-    Msg("[Vulkan] vkModelPool::Prefetch() - not implemented");
-}
-
-void vkModelPool::Prefetch_One(LPCSTR N, bool assert_on_fail)
-{
-    // Load into pool without creating instance
-    vkRender_Visual* V = Instance_Find(N);
-    if (!V)
-    {
-        V = Instance_Load(N, TRUE, assert_on_fail);
-    }
-}
-
 bool vkModelPool::Exists(LPCSTR N)
 {
+    std::lock_guard<std::recursive_mutex> poolLock(m_Mx);
     string_path fn;
     string_path name;
 
@@ -483,6 +528,7 @@ bool vkModelPool::Exists(LPCSTR N)
 
 void vkModelPool::ClearPool(BOOL /*b_complete*/)
 {
+    std::lock_guard<std::recursive_mutex> poolLock(m_Mx);
     // Drain the reuse pool only. Pooled entries are duplicated instances that
     // SHARE their base model's bones / GPU buffers, so they must be destroyed
     // via xr_delete WITHOUT Release() (Release would free the shared data the
@@ -512,13 +558,4 @@ void vkModelPool::dump()
     Msg("[Vulkan] Active instances: %u", Registry.size());
     Msg("[Vulkan] Pooled instances: %u", Pool.size());
     Msg("[Vulkan] Pending deletion: %u", ModelsToDelete.size());
-}
-
-void vkModelPool::memory_stats(u32& vb_mem_video, u32& vb_mem_system, u32& ib_mem_video, u32& ib_mem_system)
-{
-    // TODO: Implement memory statistics
-    vb_mem_video = 0;
-    vb_mem_system = 0;
-    ib_mem_video = 0;
-    ib_mem_system = 0;
 }

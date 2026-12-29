@@ -1,5 +1,5 @@
-#include "stdafx.h"
-#include "weaponsvu.h"
+#include "StdAfx.h"
+#include "WeaponSVU.h"
 
 CWeaponSVU::CWeaponSVU(void) : CWeaponCustomPistol("SVU") {}
 

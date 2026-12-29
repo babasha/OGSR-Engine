@@ -8,22 +8,36 @@
 
 #pragma once
 
+#include <type_traits>
+
 template <typename P>
 struct CComparer
 {
     template <typename T>
     struct CHelper
     {
-        template <bool a>
-        IC static bool compare(const T& _1, const T& _2, const P& p)
+        // template<bool a> static compare(...) + an explicit specialization
+        // compare<true>(...) nested inside CHelper<T> (itself nested inside
+        // CComparer<P>) is a full specialization of a member function
+        // template -- only legal at namespace scope, never inside another
+        // class body (MSVC accepts it as a leniency; GCC/Clang refuse it,
+        // "explicit specialization in non-namespace scope"). Rewritten as
+        // std::bool_constant tag dispatch instead: two ordinary overloads
+        // (no specialization, so no scope restriction) selected by the
+        // dispatching template, whose own call syntax at every use site
+        // (CHelper<T>::template compare<flag>(...)) is unchanged.
+        IC static bool compare(const T& _1, const T& _2, const P& p, std::false_type)
         {
             return (p(_1, _2));
         }
-
-        template <>
-        IC static bool compare<true>(const T& _1, const T& _2, const P& p)
+        IC static bool compare(const T& _1, const T& _2, const P& p, std::true_type)
         {
             return (CComparer::compare(*_1, *_2, p));
+        }
+        template <bool a>
+        IC static bool compare(const T& _1, const T& _2, const P& p)
+        {
+            return (compare(_1, _2, p, std::bool_constant<a>{}));
         }
     };
 
@@ -53,7 +67,7 @@ struct CComparer
         return (true);
     }
 
-    template <template <typename _1, typename _2> class T1, typename T2, typename T3>
+    template <template <typename, typename> class T1, typename T2, typename T3>
     IC static bool compare(const T1<T2, T3>& __1, const T1<T2, T3>& __2, const P& p, bool)
     {
         T1<T2, T3> _1 = __1;
@@ -68,7 +82,7 @@ struct CComparer
         return (true);
     }
 
-    template <template <typename _1, typename _2, typename _3> class T1, typename T2, typename T3, typename T4>
+    template <template <typename, typename, typename> class T1, typename T2, typename T3, typename T4>
     IC static bool compare(const T1<T2, T3, T4>& __1, const T1<T2, T3, T4>& __2, const P& p, bool)
     {
         T1<T2, T3, T4> _1 = __1;
@@ -110,23 +124,25 @@ struct CComparer
     template <typename T>
     struct CHelper4
     {
+        IC static bool compare(const T& _1, const T& _2, const P& p, std::false_type)
+        {
+            return (CHelper<T>::template compare<object_type_traits::is_pointer<T>::value>(_1, _2, p));
+        }
+        IC static bool compare(const T& _1, const T& _2, const P& p, std::true_type)
+        {
+            return (CHelper3::compare(_1, _2, p));
+        }
         template <bool a>
         IC static bool compare(const T& _1, const T& _2, const P& p)
         {
-            return (CHelper<T>::compare<object_type_traits::is_pointer<T>::value>(_1, _2, p));
-        }
-
-        template <>
-        IC static bool compare<true>(const T& _1, const T& _2, const P& p)
-        {
-            return (CHelper3::compare(_1, _2, p));
+            return (compare(_1, _2, p, std::bool_constant<a>{}));
         }
     };
 
     template <typename T>
     IC static bool compare(const T& _1, const T& _2, const P& p)
     {
-        return (CHelper4<T>::compare<object_type_traits::is_stl_container<T>::value>(_1, _2, p));
+        return (CHelper4<T>::template compare<object_type_traits::is_stl_container<T>::value>(_1, _2, p));
     }
 };
 
@@ -152,7 +168,7 @@ namespace object_comparer
 {
 namespace detail
 {
-template <template <typename _1> class P>
+template <template <typename> class P>
 struct comparer
 {
     template <typename T>

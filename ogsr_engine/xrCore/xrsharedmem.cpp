@@ -21,32 +21,15 @@ smem_value* smem_container::dock(u32 dwSize, void* ptr)
     smem_value* result = 0;
 
     u32 dwCRC = crc32(ptr, dwSize);
+    const u64 key = (u64(dwCRC) << 32) | dwSize;
 
-    // search a place to insert
-    u8 storage[sizeof(smem_value)];
-    smem_value* value = (smem_value*)storage;
-    value->dwReference = 0;
-    value->dwCRC = dwCRC;
-    value->dwSize = dwSize;
-    cdb::iterator it = std::lower_bound(container.begin(), container.end(), value, smem_search);
-    cdb::iterator saved_place = it;
-    if (container.end() != it)
+    const auto [first, last] = container.equal_range(key);
+    for (auto it = first; it != last; ++it)
     {
-        // supposedly found
-        for (;; it++)
+        if (0 == memcmp(it->second->value, ptr, dwSize))
         {
-            if (it == container.end())
-                break;
-            if ((*it)->dwCRC != dwCRC)
-                break;
-            if ((*it)->dwSize != dwSize)
-                break;
-            if (0 == memcmp((*it)->value, ptr, dwSize))
-            {
-                // really found
-                result = *it;
-                break;
-            }
+            result = it->second;
+            break;
         }
     }
 
@@ -58,7 +41,7 @@ smem_value* smem_container::dock(u32 dwSize, void* ptr)
         result->dwCRC = dwCRC;
         result->dwSize = dwSize;
         CopyMemory(result->value, ptr, dwSize);
-        container.insert(saved_place, result);
+        container.emplace(key, result);
     }
 
     // exit
@@ -69,14 +52,12 @@ smem_value* smem_container::dock(u32 dwSize, void* ptr)
 void smem_container::clean()
 {
     cs.Enter();
-    cdb::iterator it = container.begin();
-    cdb::iterator end = container.end();
-    for (; it != end; it++)
-        if (0 == (*it)->dwReference)
-            xr_free(*it);
-    container.erase(remove(container.begin(), container.end(), (smem_value*)0), container.end());
-    if (container.empty())
-        container.clear();
+    std::erase_if(container, [](auto& kv) {
+        if (0 != kv.second->dwReference)
+            return false;
+        xr_free(kv.second);
+        return true;
+    });
     cs.Leave();
 }
 
@@ -86,11 +67,9 @@ void smem_container::dump()
     FS.update_path(fname, fsgame::app_data_root, "$smem_container_dump$.txt");
 
     cs.Enter();
-    cdb::iterator it = container.begin();
-    cdb::iterator end = container.end();
-    FILE* F = fopen(fname, "w");
-    for (; it != end; ++it)
-        fprintf(F, "%4u : crc[%6x], %u bytes\n", (*it)->dwReference.load(), (*it)->dwCRC, (*it)->dwSize);
+    FILE* F = fopen(XR_OSPATH(fname), "w");
+    for (const auto& [key, v] : container)
+        fprintf(F, "%4u : crc[%6x], %u bytes\n", v->dwReference.load(), v->dwCRC, v->dwSize);
     fclose(F);
     cs.Leave();
 }
@@ -98,17 +77,15 @@ void smem_container::dump()
 u32 smem_container::stat_economy()
 {
     cs.Enter();
-    cdb::iterator it = container.begin();
-    cdb::iterator end = container.end();
     s64 counter = 0;
     counter -= sizeof(*this);
     counter -= sizeof(cdb::allocator_type);
     const int node_size = 20;
-    for (; it != end; it++)
+    for (const auto& [key, v] : container)
     {
         counter -= 16;
         counter -= node_size;
-        counter += s64((s64((*it)->dwReference) - 1) * s64((*it)->dwSize));
+        counter += s64((s64(v->dwReference) - 1) * s64(v->dwSize));
     }
     cs.Leave();
 

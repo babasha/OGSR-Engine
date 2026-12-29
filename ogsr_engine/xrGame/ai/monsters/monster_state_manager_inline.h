@@ -7,6 +7,10 @@
 TEMPLATE_SPECIALIZATION
 void CMonsterStateManagerAbstract::reinit() { inherited::reinit(); }
 
+// Definition of a pure virtual: was written in-class as "= 0 { ... }", an MSVC extension.
+TEMPLATE_SPECIALIZATION
+void CMonsterStateManagerAbstract::remove_links(CObject* object) { inherited::remove_links(object); }
+
 namespace detail
 { // helper function implemented in file alife_simulator.cpp
 bool object_exists_in_alife_registry(u32 id);

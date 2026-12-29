@@ -1,9 +1,9 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "script_game_object.h"
 #include "GameObject.h"
-#include "..\xrcdb\xr_collide_defs.h"
-#include "..\xr_3da\GameMtlLib.h"
-#include "..\Include/xrRender/Kinematics.h"
+#include "../xrCDB/xr_collide_defs.h"
+#include "../xr_3da/GameMtlLib.h"
+#include "../Include/xrRender/Kinematics.h"
 #include "Level.h"
 #include "script_rq_result.h"
 

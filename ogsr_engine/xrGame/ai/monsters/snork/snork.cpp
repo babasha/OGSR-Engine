@@ -1,25 +1,14 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "snork.h"
 #include "snork_state_manager.h"
 #include "../../../detail_path_manager_space.h"
 #include "../../../detail_path_manager.h"
-#include "../../../level.h"
+#include "../../../Level.h"
 #include "../monster_velocity_space.h"
 #include "../../../sound_player.h"
 #include "../control_animation_base.h"
 #include "../control_movement_base.h"
 #include "../../../PHMovementControl.h"
-
-/*
-#ifdef DEBUG
-#	include <dinput.h>
-#	include "../../../actor.h"
-#	include "../../../ai_object_location.h"
-#	include "../../../level_debug.h"
-#	include "cover_point.h"
-#	include "../monster_cover_manager.h"
-#endif
-*/
 
 CSnork::CSnork()
 {
@@ -107,10 +96,6 @@ void CSnork::Load(LPCSTR section)
     anim().LinkAction(ACT_STEAL, eAnimSteal);
     anim().LinkAction(ACT_LOOK_AROUND, eAnimLookAround);
 
-#ifdef DEBUG
-    anim().accel_chain_test();
-#endif
-
     PostLoad(section);
 }
 
@@ -140,26 +125,6 @@ void CSnork::UpdateCL()
 
     // find_geometry	();
     //////////////////////////////////////////////////////////////////////////
-
-    /*
-    #ifdef DEBUG
-        // test
-        CObject *obj = Level().CurrentEntity();
-        if (!obj) return;
-        const CCoverPoint *point = CoverMan->find_cover(obj->Position(), 10.f, 30.f);
-
-        DBG().level_info(this).clear();
-        if (point) {
-            DBG().level_info(this).add_item	(point->position(),COLOR_RED);
-
-            Fvector pos;
-            pos.set(Position());
-            pos.y+=5.f;
-
-            DBG().level_info(this).add_item	(Position(),pos,COLOR_GREEN);
-        }
-    #endif
-    */
 }
 
 #define TRACE_RANGE 30.f
@@ -185,84 +150,6 @@ float CSnork::trace(const Fvector& dir)
 }
 
 #define JUMP_DISTANCE 10.f
-bool CSnork::find_geometry(Fvector& dir)
-{
-    // 1. trace direction
-    dir = Direction();
-    float range;
-
-    if (trace_geometry(dir, range))
-    {
-        if (range < JUMP_DISTANCE)
-        {
-            return true;
-        }
-    }
-
-    return false;
-}
-
-bool CSnork::trace_geometry(const Fvector& d, float& range)
-{
-    Fvector dir;
-    float h, p;
-
-    Fvector Pl, Pc, Pr;
-    Fvector center;
-    Center(center);
-
-    range = trace(d);
-    if (range > TRACE_RANGE)
-        return false;
-
-    float angle = asin(1.f / range);
-
-    // trace center ray
-    dir = d;
-
-    dir.getHP(h, p);
-    p += angle;
-    dir.setHP(h, p);
-    dir.normalize_safe();
-
-    range = trace(dir);
-    if (range > TRACE_RANGE)
-        return false;
-
-    Pc.mad(center, dir, range);
-
-    // trace left ray
-    Fvector temp_p;
-    temp_p.mad(Pc, XFORM().i, Radius() / 2);
-    dir.sub(temp_p, center);
-    dir.normalize_safe();
-
-    range = trace(dir);
-    if (range > TRACE_RANGE)
-        return false;
-
-    Pl.mad(center, dir, range);
-
-    // trace right ray
-    Fvector inv = XFORM().i;
-    inv.invert();
-    temp_p.mad(Pc, inv, Radius() / 2);
-    dir.sub(temp_p, center);
-    dir.normalize_safe();
-
-    range = trace(dir);
-    if (range > TRACE_RANGE)
-        return false;
-
-    Pr.mad(center, dir, range);
-
-    float h1, p1, h2, p2;
-
-    Fvector().sub(Pl, Pc).getHP(h1, p1);
-    Fvector().sub(Pc, Pr).getHP(h2, p2);
-
-    return (fsimilar(h1, h2, 0.1f) && fsimilar(p1, p2, 0.1f));
-}
 
 void CSnork::CheckSpecParams(u32 spec_params)
 {
@@ -317,19 +204,3 @@ void CSnork::on_activate_control(ControlCom::EControlType type)
 }
 //////////////////////////////////////////////////////////////////////////
 
-/*
-#ifdef DEBUG
-#include "Actor.h"
-#include "ai_object_location.h"
-void CSnork::debug_on_key(int key)
-{
-    CActor *actor = Actor();
-    if (!actor) return;
-
-    switch (key){
-    case DIK_1:
-        m_target_node = actor->ai_location().level_vertex_id();
-    }
-}
-#endif
-*/

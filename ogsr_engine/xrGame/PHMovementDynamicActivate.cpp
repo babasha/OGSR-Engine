@@ -1,7 +1,7 @@
 
-#include "stdafx.h"
+#include "StdAfx.h"
 
-#include "phmovementcontrol.h"
+#include "PHMovementControl.h"
 
 #include "ExtendedGeom.h"
 #include "MathUtils.h"
@@ -314,7 +314,7 @@ bool CPHMovementControl::ActivateBoxDynamic(DWORD id, int num_it /*=8*/, int num
 
     // m_PhysicMovementControl->ActivateBox(id);
     m_character->CPHObject::activate();
-    ph_world->Freeze();
+    ph_world_freeze_scope freeze; // unfreezes on any path out of this function
     UnFreeze();
 
     saved_callback = ObjectContactCallback();
@@ -400,7 +400,7 @@ bool CPHMovementControl::ActivateBoxDynamic(DWORD id, int num_it /*=8*/, int num
     m_character->SwitchInInitContact();
     vl.Deactivate();
 
-    ph_world->UnFreeze();
+    freeze.unfreeze();
     if (!ret)
     {
         if (!character_exist)

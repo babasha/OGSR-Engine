@@ -1,7 +1,7 @@
 // Weapon.cpp: implementation of the CWeapon class.
 //
 //////////////////////////////////////////////////////////////////////
-#include "stdafx.h"
+#include "StdAfx.h"
 
 #include "Weapon.h"
 #include "ParticlesObject.h"
@@ -9,12 +9,13 @@
 #include "player_hud.h"
 #include "inventory_item_impl.h"
 
-#include "inventory.h"
-#include "xrserver_objects_alife_items.h"
+#include "Inventory.h"
+#include "xrServer_Objects_ALife_Items.h"
 
-#include "actor.h"
-#include "actoreffector.h"
-#include "level.h"
+#include "Actor.h"
+#include "ActorEffector.h"
+#include "Level.h"
+#include "xrServer.h" // net_client_controls: who is the authority for this item
 
 #include "xr_level_controller.h"
 #include "game_cl_base.h"
@@ -89,6 +90,53 @@ CWeapon::~CWeapon()
 
 void CWeapon::Hit(SHit* pHDS) { inherited::Hit(pHDS); }
 
+// ⭐WHICH DOOR UpdateXForm LEAVES BY, COUNTED -- not sampled.
+//
+// This function is what makes a weapon's transform a function of its holder's
+// hand bones, and it has four early exits. If a creature's weapon takes one of
+// them, XFORM() keeps whatever it last held: the barrel stops following the
+// animation, and so do the muzzle flash, the smoke and the tracer, which are
+// all placed from it (get_LastFP / get_LastFD).
+//
+// That is not a hypothesis -- an aim servo measured a 70-degree swing of its
+// input moving the barrel by four degrees, which can only happen if this
+// function is not running to the end. See npc-weapon-transform-not-from-hand-
+// bones. What was missing was WHICH exit, and per-call logging cannot say: a
+// firefight is thousands of calls and any throttle turns the answer into a
+// coin toss. So: totals, split by whether the holder is the player, printed on
+// a clock. One line names the door.
+// ⚠Declared out here on purpose: inside the anonymous namespace `extern` still
+// means internal linkage, so it compiles as "declared and never defined".
+extern int g_dbg_aim;
+
+namespace
+{
+struct SXFormCensus
+{
+    u32 no_parent{0}, no_owner{0}, attached{0}, no_bones{0}, ok{0};
+};
+SXFormCensus s_xform[2]; // [0] = a creature, [1] = the player
+u32 s_xform_report_at = 0;
+
+void note_xform(u32 SXFormCensus::*door, bool actor)
+{
+    if (!g_dbg_aim)
+        return;
+    ++(s_xform[actor ? 1 : 0].*door);
+    if (Device.dwTimeGlobal < s_xform_report_at)
+        return;
+    s_xform_report_at = Device.dwTimeGlobal + 5000;
+    for (int i = 0; i < 2; ++i)
+    {
+        const SXFormCensus& c = s_xform[i];
+        if (!(c.no_parent + c.no_owner + c.attached + c.no_bones + c.ok))
+            continue;
+        Msg("~ [xform] %s: reached the end %u | early: no_parent=%u no_owner=%u ATTACHED=%u no_bones=%u", i ? "player" : "creature", c.ok, c.no_parent, c.no_owner,
+            c.attached, c.no_bones);
+    }
+}
+} // namespace
+
 void CWeapon::UpdateXForm()
 {
     if (Device.dwFrame != dwXF_Frame)
@@ -99,14 +147,29 @@ void CWeapon::UpdateXForm()
         CEntityAlive* E = smart_cast<CEntityAlive*>(H_Parent());
 
         if (!E)
+        {
+            note_xform(&SXFormCensus::no_parent, false);
             return;
+        }
+
+        const bool held_by_actor = (nullptr != smart_cast<CActor*>(E));
 
         const CInventoryOwner* parent = smart_cast<const CInventoryOwner*>(E);
         if (!parent || parent && parent->use_simplified_visual())
+        {
+            note_xform(&SXFormCensus::no_owner, held_by_actor);
             return;
+        }
 
+        // ⚠The suspect. An item that failed to seat in a slot is drawn as an
+        // attachment instead, and an attachment's transform comes off its
+        // attach bone directly -- so this returns, and the weapon's own XFORM
+        // is never rebuilt from the hands.
         if (parent->attached(this))
+        {
+            note_xform(&SXFormCensus::attached, held_by_actor);
             return;
+        }
 
         IKinematics* V = smart_cast<IKinematics*>(E->Visual());
         VERIFY(V);
@@ -121,7 +184,10 @@ void CWeapon::UpdateXForm()
 
         // KRodin: видимо такое случается иногда у некоторых визуалов нпс. Например если создать нпс с визуалом монстра наверно.
         if (boneL == BI_NONE || boneR == BI_NONE)
+        {
+            note_xform(&SXFormCensus::no_bones, held_by_actor);
             return;
+        }
 
         if (auto pActor = smart_cast<CActor*>(H_Parent()); pActor && pActor->cam_Active() != pActor->cam_FirstEye())
         {
@@ -158,6 +224,7 @@ void CWeapon::UpdateXForm()
             mRes.mulA_43(E->XFORM());
         }
 
+        note_xform(&SXFormCensus::ok, held_by_actor);
         UpdatePosition(mRes);
     }
 }
@@ -233,30 +300,6 @@ void CWeapon::Load(LPCSTR section)
 
     if (!m_bForcedParticlesHudMode)
         m_bParticlesHudMode = !!pSettings->line_exist(hud_sect, "item_visual");
-
-#ifdef DEBUG
-    {
-        Fvector pos, ypr;
-        pos = pSettings->r_fvector3(section, "position");
-        ypr = pSettings->r_fvector3(section, "orientation");
-        ypr.mul(PI / 180.f);
-
-        m_Offset.setHPB(ypr.x, ypr.y, ypr.z);
-        m_Offset.translate_over(pos);
-    }
-
-    m_StrapOffset = m_Offset;
-    if (pSettings->line_exist(section, "strap_position") && pSettings->line_exist(section, "strap_orientation"))
-    {
-        Fvector pos, ypr;
-        pos = pSettings->r_fvector3(section, "strap_position");
-        ypr = pSettings->r_fvector3(section, "strap_orientation");
-        ypr.mul(PI / 180.f);
-
-        m_StrapOffset.setHPB(ypr.x, ypr.y, ypr.z);
-        m_StrapOffset.translate_over(pos);
-    }
-#endif
 
     // load ammo classes
     m_ammoTypes.clear();
@@ -794,6 +837,11 @@ void CWeapon::OnEvent(NET_Packet& P, u16 type)
             m_set_next_ammoType_on_reload = u32(-1);
         else
             m_set_next_ammoType_on_reload = u8(NextAmmo);
+
+        extern int g_dbg_wpn_trace;
+        if (g_dbg_wpn_trace)
+            Msg("~ [wpn_trace] RECEIVED id=%u '%s': state=%u sub=%u (was state=%u) | Local=%d", CHudItem::object().ID(), CHudItem::object().cNameSect().c_str(), (u32)state,
+                (u32)m_sub_state, GetState(), (int)CHudItem::object().Local());
 
         OnStateSwitch(u32(state), GetState());
     }
@@ -1735,8 +1783,60 @@ bool CWeapon::UseScopeTexture()
 void CWeapon::SwitchState(u32 S)
 {
     SetNextState(S); // Very-very important line of code!!! :)
-    if (CHudItem::object().Local() && !CHudItem::object().getDestroy() /* && (S!=NEXT_STATE)*/
-        && m_pCurrentInventory)
+
+    // ⭐⭐dbg_wpn_trace. THIS is the switch a weapon uses -- CWeapon overrides
+    // CHudItem::SwitchState, so instrumenting the base class prints nothing for
+    // any weapon at all (learned the hard way, 28-07-2026).
+    //
+    // ⭐Note what this function does NOT do: apply the state. It records the
+    // NEXT state and sends an event; OnStateSwitch runs when the server sends
+    // that event BACK. The state machine of a weapon therefore turns at the
+    // speed of a network round trip, and this trace is here to show what that
+    // costs -- how long the reply takes, and how many switches are in flight at
+    // once.
+    // ⭐⭐⭐Two processes must not both be the authority for one weapon.
+    //
+    // The host keeps its own game object for every entity, including the body a
+    // network client has adopted -- and that copy's weapon is Local() there too.
+    // So both sides ran this state machine, and both sides broadcast: the player
+    // pressed sprint, the host's copy (standing still at the spawn point)
+    // answered "idle" ~6 ms later, which knocked the player's weapon out of
+    // sprint, which their input re-entered. A feedback loop at frame rate.
+    //
+    // ⚠Measured 28-07-2026, and the numbers are the whole argument: half a
+    // minute of play produced 85,708 state events on the client and 311,465 on
+    // the host, for ONE rifle. Every one of them runs OnStateSwitch -> a fresh
+    // HUD animation -> one more entry in svector<CBlend*,64>, so the client dies
+    // on the 64th; and a reload never finishes because eReload is overwritten
+    // before its animation-end callback (which is what calls ReloadMagazine) can
+    // land. Single player never saw either, because there is only one copy.
+    //
+    // ⛔What does NOT work, tried first: dropping the sender from the server's
+    // broadcast. Look at what this function does -- it records the next state
+    // and sends; the state is applied by CWeapon::OnEvent when the event comes
+    // BACK. Cutting the return path leaves the weapon unable to change state at
+    // all, and the player could not even fire.
+    //
+    // So the host stays silent instead: for an item carried by a body a network
+    // client drives, that client is the authority and the host only follows the
+    // events it receives. Level().Server is null on a client, so a player's own
+    // weapon is unaffected -- and other players still learn the state, because
+    // the owning client's own broadcast still reaches them.
+    // ⭐The test itself now lives in CHudItem, because a bolt needed it too and
+    // did not get it: this rule is about carried items, not about weapons. Two
+    // copies of it would be two chances to fix only one of them again.
+    const bool host_shadow_of_a_players_weapon = host_shadow_of_a_driven_body();
+
+    const bool will_send = CHudItem::object().Local() && !CHudItem::object().getDestroy() && m_pCurrentInventory && !host_shadow_of_a_players_weapon;
+
+    extern int g_dbg_wpn_trace;
+    if (g_dbg_wpn_trace)
+        Msg("~ [wpn_trace] SWITCH id=%u '%s' -> state=%u sub=%u | Local=%d inv=%d %s", CHudItem::object().ID(), CHudItem::object().cNameSect().c_str(), S, (u32)m_sub_state,
+            (int)CHudItem::object().Local(), m_pCurrentInventory ? 1 : 0,
+            will_send ? "=> SENT (state applies only when it returns)"
+                      : (host_shadow_of_a_players_weapon ? "=> not sent: host shadow of a player-driven body" : "=> NOT SENT -- state will never be applied"));
+
+    if (will_send)
     {
         // !!! Just single entry for given state !!!
         NET_Packet P;

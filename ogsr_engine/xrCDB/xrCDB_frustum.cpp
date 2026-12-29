@@ -1,8 +1,8 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 
 #include "xrCDB.h"
 #include "xrCDB_tiled.h"
-#include "frustum.h"
+#include "Frustum.h"
 
 using namespace CDB;
 using namespace Opcode;

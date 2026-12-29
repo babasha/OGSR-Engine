@@ -1,5 +1,8 @@
 #pragma once
 
+#include <cmath>  // fpclassify (portable _valid())
+#include <cctype> // tolower (portable xr_strlwr())
+
 #ifdef abs
 #undef abs
 #endif
@@ -68,9 +71,20 @@ IC float _cos(float x) { return cosf(x); }
 IC BOOL _valid(const float x)
 {
     // check for: Signaling NaN, Quiet NaN, Negative infinity ( –INF), Positive infinity (+INF), Negative denormalized, Positive denormalized
+#ifdef _MSC_VER
     int cls = _fpclass(double(x));
     if (cls & (_FPCLASS_SNAN + _FPCLASS_QNAN + _FPCLASS_NINF + _FPCLASS_PINF + _FPCLASS_ND + _FPCLASS_PD))
         return false;
+#else
+    // std::fpclassify -- тот же набор категорий под другими именами
+    // (MSVC различает SNAN/QNAN и знак denorm/inf, fpclassify -- нет; здесь
+    // это не важно, все они одинаково отбраковываются).
+    switch (std::fpclassify(x))
+    {
+    case FP_NAN: case FP_INFINITE: case FP_SUBNORMAL: return false;
+    default: break;
+    }
+#endif
 
     /*	*****other cases are*****
     _FPCLASS_NN Negative normalized non-zero
@@ -89,9 +103,17 @@ IC double _cos(double x) { return cos(x); }
 IC BOOL _valid(const double x)
 {
     // check for: Signaling NaN, Quiet NaN, Negative infinity ( –INF), Positive infinity (+INF), Negative denormalized, Positive denormalized
+#ifdef _MSC_VER
     int cls = _fpclass(x);
     if (cls & (_FPCLASS_SNAN + _FPCLASS_QNAN + _FPCLASS_NINF + _FPCLASS_PINF + _FPCLASS_ND + _FPCLASS_PD))
         return false;
+#else
+    switch (std::fpclassify(x))
+    {
+    case FP_NAN: case FP_INFINITE: case FP_SUBNORMAL: return false;
+    default: break;
+    }
+#endif
 
     /*	*****other cases are*****
     _FPCLASS_NN Negative normalized non-zero
@@ -137,7 +159,14 @@ IC char* strext(const char* S) { return (char*)strrchr(S, '.'); }
 
 IC u32 xr_strlen(const char* S) { return (u32)strlen(S); }
 
+#ifdef _MSC_VER
 IC char* xr_strlwr(char* S) { return _strlwr(S); }
+#else
+// POSIX не несёт прямого эквивалента _strlwr (in-place, тот же указатель
+// назад) -- цикл с tolower даёт то же самое побайтово для ASCII (движок не
+// правит UTF-8-строки этой функцией, только ASCII-идентификаторы/пути).
+IC char* xr_strlwr(char* S) { for (char* p = S; *p; ++p) *p = (char)tolower((unsigned char)*p); return S; }
+#endif
 
 IC int xr_strcmp(const char* S1, const char* S2) { return strcmp(S1, S2); }
 

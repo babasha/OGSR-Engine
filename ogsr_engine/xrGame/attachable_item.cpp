@@ -6,11 +6,11 @@
 //	Description : Attachable item
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
-#include "physicsshellholder.h"
+#include "StdAfx.h"
+#include "PhysicsShellHolder.h"
 #include "attachable_item.h"
-#include "inventoryowner.h"
-#include "inventory.h"
+#include "InventoryOwner.h"
+#include "Inventory.h"
 #include "../xr_3da/xr_input.h"
 #include "HUDManager.h"
 
@@ -44,9 +44,6 @@ void CAttachableItem::reload(LPCSTR section)
     m_bone_name = pSettings->r_string(section, "attach_bone_name");
     //	enable							(m_auto_attach = !!(READ_IF_EXISTS(pSettings,r_bool,section,"auto_attach",TRUE)));
     enable(false);
-#ifdef DEBUG
-    m_valid = true;
-#endif
 }
 
 void CAttachableItem::OnH_A_Chield()
@@ -204,7 +201,7 @@ void attach_draw_adjust_mode()
     CGameFont* F = UI()->Font()->pFontDI;
     F->SetAligment(CGameFont::alCenter);
     F->OutSetI(0.f, -0.8f);
-    F->SetColor(D3DCOLOR_XRGB(125, 0, 0));
+    F->SetColor(color_xrgb(125, 0, 0));
     sprintf_s(_text, "Adjusting attachable item [%s]", CAttachableItem::m_dbgItem->object().cNameSect().c_str());
     F->OutNext(_text);
 

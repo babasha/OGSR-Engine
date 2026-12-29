@@ -202,7 +202,11 @@ void Submit()
     si.signalSemaphoreCount = 1;
     si.pSignalSemaphores    = &s_timeline;
 
-    const VkResult r = vkQueueSubmit(VulkanHW.m_ComputeQueue, 1, &si, VK_NULL_HANDLE);
+    VkResult r;
+    {
+        std::lock_guard<std::mutex> queueLock(g_VkQueueMx);   // RENDER_THREAD_PLAN step 10: one lock for every queue submit/present/wait
+        r = vkQueueSubmit(VulkanHW.m_ComputeQueue, 1, &si, VK_NULL_HANDLE);
+    }
     if (r != VK_SUCCESS) { Msg("![VK Async] compute submit failed: %d", r); return; }
 
     s_lastSignaled     = signalVal;

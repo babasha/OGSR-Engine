@@ -6,7 +6,7 @@
 //	Description : ALife Simulator base class
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "alife_simulator_base.h"
 #include "alife_simulator_header.h"
 #include "alife_time_manager.h"
@@ -18,7 +18,7 @@
 #include "alife_smart_terrain_registry.h"
 #include "alife_group_registry.h"
 #include "alife_registry_container.h"
-#include "xrserver.h"
+#include "xrServer.h"
 #include "level_graph.h"
 
 using namespace ALife;
@@ -228,11 +228,6 @@ void CALifeSimulatorBase::create(CSE_ALifeObject* object)
     }
     VERIFY(dynamic_object->m_bOnline);
 
-#ifdef DEBUG
-//	Msg							("Creating object from client spawn
-//[%d][%d][%s][%s]",dynamic_object->ID,dynamic_object->ID_Parent,dynamic_object->name(),dynamic_object->name_replace());
-#endif
-
     if (0xffff != dynamic_object->ID_Parent)
     {
         u16 id = dynamic_object->ID_Parent;
@@ -251,12 +246,6 @@ void CALifeSimulatorBase::create(CSE_ALifeObject* object)
 
 void CALifeSimulatorBase::release(CSE_Abstract* abstract, bool alife_query)
 {
-#ifdef DEBUG
-    if (psAI_Flags.test(aiALife))
-    {
-        Msg("[LSS] Releasing object [%s][%s][%d][%x]", abstract->name_replace(), *abstract->s_name, abstract->ID, smart_cast<void*>(abstract));
-    }
-#endif
     CSE_ALifeDynamicObject* object = objects().object(abstract->ID);
     VERIFY(object);
 

@@ -5,18 +5,17 @@
 #pragma once
 
 #include "UIProgressBar.h"
-#include "UIGameLog.h"
 
 #include "../alife_space.h"
 
 #include "UICarPanel.h"
 #include "UIMotionIcon.h"
-#include "../hudsound.h"
+#include "../HudSound.h"
 #include "../script_export_space.h"
+#include "../ui_rml.h"
 
 struct GAME_NEWS_DATA;
 
-class CUIPdaMsgListItem;
 class CLAItem;
 class CUIZoneMap;
 class CUIArtefactPanel;
@@ -59,7 +58,6 @@ protected:
     Frect UIWeaponIcon_rect;
 
 public:
-    CUIStatic* GetPDAOnline() { return &UIPdaOnline; };
     CUIZoneMap* GetUIZoneMap() { return UIZoneMap; }
 
 protected:
@@ -127,10 +125,27 @@ protected:
     void SetWarningIconColor(CUIStatic* s, const u32 cl);
     void InitFlashingIcons(CUIXml* node);
     void DestroyFlashingIcons();
-    void UpdateFlashingIcons();
     void UpdateActiveItemInfo();
 
     void SetAmmoIcon(const shared_str& seсt_name);
+
+    // ⭐The RmlUi HUD (ui_rml_hud.cpp) draws what this window computes. These hold
+    // the parts of that snapshot that are produced in one place and consumed in
+    // another (UpdateActiveItemInfo / RenderQuickInfos -> PushHud).
+    void PushHud();
+    bool m_hud_wpn_on{};
+    xr_string m_hud_wpn_name;
+    xr_string m_hud_ammo_text;
+    xr_string m_hud_ammo_sect;
+    xr_string m_hud_ammo_file;
+    float m_hud_ammo_gw{1.f};
+    bool m_hud_hint_on{};
+    xr_string m_hud_hint;
+    float m_hud_heading{};
+    // The pick-up picture as UpdatePickUpItem composed it (UIRml::HudState::pickup*).
+    u32 m_hud_pickup_serial{};
+    int m_hud_pickup_parts{};
+    UIRml::HudState::IconPart m_hud_pickup[UIRml::HudState::PICKUP_PARTS];
 
     // first - иконка, second - анимация
     DEF_MAP(FlashingIcons, EFlashingIcons, CUIStatic*);

@@ -1,16 +1,16 @@
 #pragma once
-#include "entity.h"
+#include "Entity.h"
 #include "PHDynamicData.h"
 #include "PhysicsShell.h"
 #include "script_entity.h"
 #include "CarLights.h"
-#include "phobject.h"
+#include "PHObject.h"
 #include "holder_custom.h"
 #include "PHSkeleton.h"
 #include "DamagableItem.h"
-#include "phcollisiondamagereceiver.h"
+#include "PHCollisionDamageReceiver.h"
 #include "CarDamageParticles.h"
-#include "xrserver_objects_alife.h"
+#include "xrServer_Objects_ALife.h"
 #include "CarDamageParticles.h"
 #include "hit_immunity.h"
 #include "Explosive.h"
@@ -25,11 +25,6 @@ class CCarWeapon;
 struct dxGeomUserData;
 struct dSurfaceParameters;
 // defs
-
-#ifdef DEBUG
-#include "../xr_3da/StatGraph.h"
-#include "PHDebug.h"
-#endif
 
 class CScriptEntityAction;
 class car_memory;
@@ -49,18 +44,6 @@ class CCar : public CEntity,
 private:
     collide::rq_results RQR;
 
-#ifdef DEBUG
-    CFunctionGraph m_dbg_power_rpm;
-    CFunctionGraph m_dbg_torque_rpm;
-    CStatGraph* m_dbg_dynamic_plot;
-    bool b_plots;
-    float _stdcall TorqueRpmFun(float rpm) { return Parabola(rpm) / rpm; }
-    void InitDebug();
-    void DbgSheduleUpdate();
-    void DbgUbdateCl();
-    void DbgCreatePlots();
-    void DBgClearPlots();
-#endif
     ////////////////////////////////////////////////////////////////////
     Flags16 async_calls;
     static const u16 cAsCallsnum = 3;
@@ -142,6 +125,19 @@ public:
     float m_breaks_to_back_rate;
     float m_power_neutral_factor; // multiplier for power when accelerator is not pressed (0-1,0.25)
     bool b_exploded;
+
+    // ⭐⭐⭐A car whose ParseDefinitions/Init could not run. Everything the car
+    // does per frame -- wheels, engine, doors, steering -- reads containers those
+    // two fill, and they are simply EMPTY when the visual carries no UserData, as
+    // a headless host's does. The code does not check: CCar::PhDataUpdate ends in
+    // `m_steering_wheels.begin()->GetSteerAngle()`, which on an empty vector is an
+    // access violation on every physics update.
+    //
+    // ⚠This used to be guessed from `LL_BoneCount() == 0` -- and that stopped
+    // being true the moment the server started loading real bones out of the .ogf
+    // (27-07). Bones and UserData are two different things; the guard now asks
+    // the question it actually means, set where the bail actually happens.
+    bool m_inert{true};
 
     struct SWheel : public CDamagableHealthItem
     {

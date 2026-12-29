@@ -152,7 +152,7 @@ public:
 class XRCDB_API ISpatial_DB
 {
 private:
-    std::shared_mutex spatial_db_mtx;
+    xrSharedMutex spatial_db_mtx; // xrSyncronize.h: priority-inheriting on the Switch
 
     poolSS<ISpatial_NODE, 128> allocator;
 

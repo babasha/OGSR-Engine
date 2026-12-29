@@ -2,19 +2,19 @@
 // script_game_object_inventory_owner.сpp :	функции для inventory owner
 //////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "script_game_object.h"
 #include "InventoryOwner.h"
 #include "InventoryBox.h"
-#include "Pda.h"
+#include "PDA.h"
 #include "xrMessages.h"
 #include "character_info.h"
-#include "gametask.h"
-#include "actor.h"
-#include "level.h"
+#include "GameTask.h"
+#include "Actor.h"
+#include "Level.h"
 #include "date_time.h"
-#include "uigamesp.h"
-#include "hudmanager.h"
+#include "UIGameSP.h"
+#include "HUDManager.h"
 #include "restricted_object.h"
 #include "script_engine.h"
 #include "attachable_item.h"
@@ -22,20 +22,19 @@
 #include "string_table.h"
 #include "alife_registry_wrappers.h"
 #include "relation_registry.h"
-#include "custommonster.h"
+#include "CustomMonster.h"
 #include "movement_manager.h"
-#include "actorcondition.h"
+#include "ActorCondition.h"
 #include "level_graph.h"
-#include "huditem.h"
-#include "ui/UItalkWnd.h"
-#include "ui/UITradeWnd.h"
-#include "inventory.h"
-#include "infoportion.h"
-#include "AI/Monsters/BaseMonster/base_monster.h"
-#include "weaponmagazined.h"
+#include "HudItem.h"
+#include "ui_rml.h"
+#include "Inventory.h"
+#include "InfoPortion.h"
+#include "ai/monsters/basemonster/base_monster.h"
+#include "WeaponMagazined.h"
 #include "ai/stalker/ai_stalker.h"
 #include "Torch.h"
-#include "customoutfit.h"
+#include "CustomOutfit.h"
 #include "WeaponMagazinedWGrenade.h"
 #include "encyclopedia_article.h"
 
@@ -59,24 +58,11 @@ bool CScriptGameObject::DisableInfoPortion(LPCSTR info_id)
     return true;
 }
 
-void AddTalkMessage(CScriptGameObject*, LPCSTR text, bool is_actor) 
-{
-    CUIGameSP* pGameSP = smart_cast<CUIGameSP*>(HUD().GetUI()->UIGame());
-    if (!pGameSP)
-        return;
-
-    if (pGameSP->TalkMenu->IsShown())
-        pGameSP->TalkMenu->AddAnswerScript(text, is_actor);
-}
+void AddTalkMessage(CScriptGameObject*, LPCSTR text, bool is_actor) { UIRml::TalkScriptAnswer(text, is_actor); }
 
 void AddIconedTalkMessage(CScriptGameObject*, LPCSTR text, LPCSTR texture_name, const Frect& tex_rect, LPCSTR templ_name)
 {
-    CUIGameSP* pGameSP = smart_cast<CUIGameSP*>(HUD().GetUI()->UIGame());
-    if (!pGameSP)
-        return;
-
-    if (pGameSP->TalkMenu->IsShown())
-        pGameSP->TalkMenu->AddIconedMessage(text, texture_name, tex_rect, templ_name ? templ_name : "iconed_answer_item");
+    UIRml::TalkIconedMessage(text, texture_name, tex_rect, templ_name ? templ_name : "iconed_answer_item");
 }
 
 bool GiveGameNews(CScriptGameObject*, LPCSTR text, LPCSTR texture_name, const Frect& tex_rect, int delay, int show_time)
@@ -614,15 +600,9 @@ LPCSTR CScriptGameObject::sound_voice_prefix() const
     return pInventoryOwner->SpecificCharacter().sound_voice_prefix();
 }
 
-#include "GameTaskManager.h"
+#include "GametaskManager.h"
 ETaskState CScriptGameObject::GetGameTaskState(LPCSTR task_id, int objective_num)
 {
-    /*	CActor* pActor = smart_cast<CActor*>(&object());
-        if (!pActor) {
-            ai().script_engine().script_log		(ScriptStorage::eLuaMessageTypeError,"GetGameTaskState available only for actor");
-            return eTaskStateDummy;
-        }
-    */
     shared_str shared_name = task_id;
     CGameTask* t = Actor()->GameTaskManager().HasGameTask(shared_name);
     if (NULL == t)
@@ -655,10 +635,7 @@ void CScriptGameObject::SwitchToTrade()
     if (!pGameSP)
         return;
 
-    if (pGameSP->TalkMenu->IsShown())
-    {
-        pGameSP->TalkMenu->SwitchToTrade();
-    }
+    UIRml::TalkSwitchToTrade();
 }
 void CScriptGameObject::SwitchToTalk() { R_ASSERT("switch_to_talk called ;)"); }
 
@@ -677,25 +654,6 @@ void CScriptGameObject::RunTalkDialog(CScriptGameObject* pToWho)
     VERIFY(pPartner);
     pActor->RunTalkDialog(pPartner);
 }
-/*
-void  CScriptGameObject::ActorSleep			(int hours, int minutes)
-{
-    CActor* pActor = smart_cast<CActor*>(&object());	if(!pActor) return;
-    pActor->conditions().GoSleep(generate_time(1,1,1,hours, minutes, 0, 0), true);
-}
-
-void  CScriptGameObject::ActorFakeSleep			(int hours, int minutes)
-{
-//.	CActor* pActor = smart_cast<CActor*>(&object());	if(!pActor) return;
-//.	pActor->conditions().ProcessSleep(generate_time(1,1,1,hours, minutes, 0, 0));
-}
-
-bool CScriptGameObject::IsActorSleepeng()
-{
-    CActor* pActor = smart_cast<CActor*>(&object());	if(!pActor) return false;
-    return pActor->conditions().IsSleeping();
-}
-*/
 //////////////////////////////////////////////////////////////////////////
 
 void construct_restriction_vector(shared_str restrictions, xr_vector<ALife::_OBJECT_ID>& result)
@@ -727,12 +685,6 @@ void CScriptGameObject::add_restrictions(LPCSTR out, LPCSTR in)
     //	construct_restriction_vector			(out,temp0);
     //	construct_restriction_vector			(in,temp1);
 
-    //	if (!xr_strcmp(monster->cName(),"mil_freedom_stalker0004")) {
-    //		int i = 0;
-    //		if (!xr_strcmp(in,"mil_freedom_wall_restrictor")) {
-    //			int j = 0;
-    //		}
-    //	}
 
     monster->movement().restrictions().add_restrictions(out, in);
 }

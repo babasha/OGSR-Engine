@@ -3,7 +3,7 @@
 // структура, хранящая и загружающая статьи в энциклопедию
 ///////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "encyclopedia_article.h"
 #include "ui/xrUIXmlParser.h"
 #include "ui/UIXmlInit.h"
@@ -36,12 +36,6 @@ CEncyclopediaArticle::~CEncyclopediaArticle()
         data()->image.GetParent()->DetachChild(&(data()->image));
 }
 
-/*
-void CEncyclopediaArticle::Load	(ARTICLE_STR_ID str_id)
-{
-    Load	(id_to_index::IdToIndex(str_id));
-}
-*/
 void CEncyclopediaArticle::Load(shared_str id)
 {
     m_ArticleId = id;
@@ -74,11 +68,15 @@ void CEncyclopediaArticle::load_shared(LPCSTR)
         params.set_shader(&(data()->image));
         data()->image.ClipperOn();
         data()->image.TextureAvailable(true);
+        data()->image_ltx = ltx;
     }
     else
     {
-        if (pXML->NavigateToNode(pNode, "texture", 0))
+        if (XML_NODE* tex = pXML->NavigateToNode(pNode, "texture", 0))
         {
+            data()->image_texture = pXML->Read(pNode, "texture", 0, "");
+            data()->image_rect.set(pXML->ReadAttribFlt(tex, "x", 0.f), pXML->ReadAttribFlt(tex, "y", 0.f), pXML->ReadAttribFlt(tex, "width", 0.f),
+                                   pXML->ReadAttribFlt(tex, "height", 0.f));
             pXML->SetLocalRoot(pNode);
             CUIXmlInit::InitTexture(*pXML, "", 0, &data()->image);
             pXML->SetLocalRoot(pXML->GetRoot());

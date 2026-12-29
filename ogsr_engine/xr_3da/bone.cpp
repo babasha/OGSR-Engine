@@ -2,13 +2,44 @@
 
 
 #include "bone.h"
-#include "gamemtllib.h"
+#include "GameMtlLib.h"
 
-//u16 CBone::get_game_mtl_idx() const { return GMLib.GetMaterialIdx(game_mtl.c_str()); }
+// ---------------------------------------------------------------------------
+// Белый список костных колбэков, пригодных к чужому потоку (см. bone.h).
 //
-//static const Fobb dummy = Fobb().identity();
-//
-//const Fobb& CBone::get_obb() const { return dummy; }
+// ⚠POD-массив, а не контейнер, И ЭТО ВАЖНО: регистрация идёт из статических
+// инициализаторов xrGame, то есть ДО main и в неопределённом порядке между
+// единицами трансляции. POD обнуляется на этапе статической инициализации,
+// которая ВСЕГДА предшествует динамической, поэтому массив гарантированно
+// готов к первому `MarkMtSafe`. У контейнера такой гарантии нет.
+// Записей единицы (перепись нашла 14 живых колбэков всего), чтение -- линейный
+// проход по указателям и только при сборе параллельного набора.
+// ---------------------------------------------------------------------------
+namespace
+{
+constexpr u32 kMtSafeMax = 32;
+BoneCallback s_mtSafe[kMtSafeMax];
+u32 s_mtSafeN = 0;
+}
+
+void BoneCallbackMarkMtSafe(BoneCallback fn)
+{
+    if (!fn) return;
+    for (u32 i = 0; i < s_mtSafeN; ++i)
+        if (s_mtSafe[i] == fn) return;
+    if (s_mtSafeN >= kMtSafeMax)
+        return;   // молча НЕ расширяем: переполнение = все лишние считаются небезопасными
+    s_mtSafe[s_mtSafeN++] = fn;
+}
+
+bool BoneCallbackIsMtSafe(BoneCallback fn)
+{
+    if (!fn) return true;   // нет колбэка -- нечему быть небезопасным
+    for (u32 i = 0; i < s_mtSafeN; ++i)
+        if (s_mtSafe[i] == fn) return true;
+    return false;
+}
+
 //////////////////////////////////////////////////////////////////////////
 // BoneInstance methods
 
@@ -22,18 +53,6 @@ float ENGINE_API CBoneInstance::get_param(u32 idx)
     VERIFY(idx < MAX_BONE_PARAMS);
     return param[idx];
 }
-
-#ifdef DEBUG
-void ENGINE_API CBoneData::DebugQuery(BoneDebug& L)
-{
-    for (u32 i = 0; i < children.size(); i++)
-    {
-        L.push_back(SelfID);
-        L.push_back(children[i]->SelfID);
-        children[i]->DebugQuery(L);
-    }
-}
-#endif
 
 void ENGINE_API CBoneData::CalculateM2B(const Fmatrix& parent)
 {

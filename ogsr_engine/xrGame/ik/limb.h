@@ -114,7 +114,6 @@ public:
     int SolveAim(float x[3], float psi_angle);
 
     float PosToAngle(const float p[3]);
-    float KneeAngle(const float goal_pos[3], const float knee_pos[3]);
 
     int Solve(float x[7], float* new_psi = 0, float* new_pos = 0);
 
@@ -122,26 +121,5 @@ public:
 
     int SolveByPos(const float pos[3], float x[7], float* new_psi = 0, float* new_pos = 0);
 
-    int InLimits(const float x[7]) const;
     void Debug(char* file1, char* file2);
-
-    // Must call SetGoal first with joint limits turned on
-    void GetPsiIntervals(AngleIntList& f11, AngleIntList& f12, AngleIntList& f21, AngleIntList& f22)
-    {
-        PSI[0].Copy(f11);
-        PSI[1].Copy(f12);
-        PSI[2].Copy(f21);
-        PSI[3].Copy(f22);
-    }
-
-    // Must call SetGoalPos first with joint limits turned on
-    void GetPsiPosIntervals(AngleIntList& f1, AngleIntList& f2)
-    {
-        PSI[0].Copy(f1);
-        PSI[1].Copy(f2);
-    }
-
-    void ForwardKinematics(float x[7], Matrix R);
-
-    int GetJointIntervals(Matrix G, AngleIntList f1[6], AngleIntList f2[6]);
 };

@@ -8,14 +8,11 @@
 
 #pragma once
 
+#include "restriction_space.h"
+
 #include "alife_switch_manager.h"
 #include "alife_surge_manager.h"
 #include "alife_storage_manager.h"
-
-namespace RestrictionSpace
-{
-enum ERestrictorTypes;
-}
 
 class CALifeUpdateManager : public CALifeSwitchManager, public CALifeSurgeManager, public CALifeStorageManager, public ISheduled
 {

@@ -28,6 +28,7 @@ protected:
     LPCSTR m_type;
     Flags32 m_flags;
     shared_str m_hint;
+    shared_str m_level_spot_name; // <type><level_map spot="..."> of map_spots.xml
     CMapSpot* m_level_spot;
     CMapSpotPointer* m_level_spot_pointer;
     CMiniMapSpot* m_minimap_spot;
@@ -87,6 +88,13 @@ public:
     virtual void UpdateMiniMap(CUICustomMap* map);
     virtual void UpdateLevelMap(CUICustomMap* map);
 
+    // ⭐The PDA's map is RmlUi (ui_rml_pda.cpp) and draws the spots itself: it asks
+    // here whether this location shows on the map of `level_name` and where (world
+    // x/z) -- the tests UpdateSpot makes before it attaches the legacy spot, nothing
+    // else. The look is the map_spots.xml node named by LevelSpotName().
+    virtual bool PdaSpot(const shared_str& level_name, Fvector2& pos);
+    const shared_str& LevelSpotName() const { return m_level_spot_name; }
+
     virtual Fvector2 Position();
     virtual Fvector2 Direction();
     virtual shared_str LevelName();
@@ -106,10 +114,6 @@ public:
 
     virtual void save(IWriter& stream);
     virtual void load(IReader& stream);
-
-#ifdef DEBUG
-    virtual void Dump(){};
-#endif
 };
 
 class CRelationMapLocation : public CMapLocation
@@ -120,6 +124,7 @@ class CRelationMapLocation : public CMapLocation
     u16 m_pInvOwnerActorID;
     ALife::ERelationType m_last_relation{};
     bool m_b_was_visible_last_frame;
+    u32 m_relation_next = 0; // Device.dwTimeGlobal of the next relation / alive refresh (Update)
 
 protected:
     bool IsVisible();
@@ -131,8 +136,5 @@ public:
 
     virtual void UpdateMiniMap(CUICustomMap* map);
     virtual void UpdateLevelMap(CUICustomMap* map);
-
-#ifdef DEBUG
-    virtual void Dump();
-#endif
+    virtual bool PdaSpot(const shared_str& level_name, Fvector2& pos);
 };

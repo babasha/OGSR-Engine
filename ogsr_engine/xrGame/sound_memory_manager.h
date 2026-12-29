@@ -8,21 +8,19 @@
 
 #pragma once
 
-#include "memory_space.h"
+#include "ai_sounds.h"
 
-#ifdef DEBUG
-#define USE_SELECTED_SOUND
-#endif
+#include "memory_space.h"
 
 namespace MemorySpace
 {
 struct CSoundObject;
 };
 
-enum ESoundTypes;
 
 class CCustomMonster;
 class CAI_Stalker;
+class CActor;
 
 class CSoundMemoryManager
 {
@@ -69,9 +67,6 @@ private:
     float m_world_factor;
 
 private:
-#ifdef USE_SELECTED_SOUND
-    CSoundObject* m_selected_sound;
-#endif
 
 private:
     IC void update_sound_threshold();
@@ -89,6 +84,9 @@ public:
     virtual void reinit();
     virtual void reload(LPCSTR section);
     virtual void feel_sound_new(CObject* who, int eType, CSound_UserDataPtr user_data, const Fvector& Position, float power);
+    void dbg_heard_actor(CActor& actor, int sound_type, const Fvector& position, float sound_power);
+    float hear_range(const CObject* who, int sound_type) const;
+    bool aware_of_actor(const CObject* actor) const;
     virtual void update();
     void remove_links(CObject* object);
 
@@ -96,10 +94,7 @@ public:
     void enable(const CObject* object, bool enable);
 
 public:
-    IC const SOUNDS& objects() const;
-#ifdef USE_SELECTED_SOUND
-    IC const CSoundObject* sound() const;
-#endif
+    const SOUNDS& objects() const;
     IC void set_squad_objects(SOUNDS* squad_objects);
 
 public:

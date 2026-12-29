@@ -59,9 +59,6 @@ IC CAgentMemberManager::iterator CAgentMemberManager::member(MemorySpace::squad_
         if (mask == 1)
             return (I);
     NODEFAULT;
-#ifdef DEBUG
-    return (E);
-#endif
 }
 
 IC bool CAgentMemberManager::group_behaviour() const { return (members().size() > 1); }

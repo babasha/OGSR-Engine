@@ -1,17 +1,17 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "alife_space.h"
-#include "hit.h"
+#include "Hit.h"
 #include "PHDestroyable.h"
 #include "CharacterPhysicsSupport.h"
 #include "PHMovementControl.h"
 #include "CustomMonster.h"
 #include "PhysicsShell.h"
-#include "..\Include/xrRender/KinematicsAnimated.h"
+#include "../Include/xrRender/KinematicsAnimated.h"
 #include "Actor.h"
 #include "CustomZone.h"
-#include "Extendedgeom.h"
+#include "ExtendedGeom.h"
 #include "Physics.h"
-#include "level.h"
+#include "Level.h"
 #include "PHActivationShape.h"
 #include "IKLimbsController.h"
 #include "PHCapture.h"
@@ -21,16 +21,18 @@
 #include "animation_movement_controller.h"
 
 // const float default_hinge_friction = 5.f;//gray_wolf comment
-#ifdef DEBUG
-#include "PHDebug.h"
-#endif // DEBUG
 
 #include "../xr_3da/device.h"
+#include "../xrCore/load_prof.h" // [frame prof] parts
 
-//#define USE_SMART_HITS
-#define USE_IK
-constexpr float IK_CALC_DIST = 100.f;
-constexpr float IK_ALWAYS_CALC_DIST = 20.f;
+// Foot IK (ray picks under every foot, every frame): in view up to ph_ik_dist,
+// and up to ph_ik_near_dist out of view too. 📏07-10 Switch, a firefight in the
+// Cordon village: CIKLimbsController::Update was 11.6% of the main thread
+// (CIKFoot::Collide 64% of it) -- bandits 15-50 m off, their feet a few pixels
+// at 540p inside. The Switch preset brings it in; 100/20 is the shipped game.
+float g_ik_calc_dist = 100.f;
+float g_ik_always_calc_dist = 20.f;
+float g_ik_lod_dist = 0.f; // ph_ik_lod_dist: legs every other frame beyond this (0 = off)
 
 void NodynamicsCollide(bool& do_colide, bool bo1, dContact& c, SGameMtl* /*material_1*/, SGameMtl* /*material_2*/)
 {
@@ -208,10 +210,6 @@ void CCharacterPhysicsSupport::in_NetSpawn(CSE_Abstract* e)
         m_flags.set(fl_specific_bonce_demager, TRUE);
         m_BonceDamageFactor = 1.f;
     }
-    if (Type() == etStalker)
-    {
-        m_hit_animations.SetupHitMotions(*smart_cast<IKinematicsAnimated*>(m_EntityAlife.Visual()));
-    }
     anim_mov_state.init();
 
     anim_mov_state.active = m_EntityAlife.animation_movement_controlled();
@@ -240,27 +238,11 @@ void CCharacterPhysicsSupport::SpawnInitPhysics(CSE_Abstract* e)
 
     if (m_EntityAlife.g_Alive())
     {
-#ifdef DEBUG
-        if (ph_dbg_draw_mask1.test(ph_m1_DbgTrackObject) && _stricmp(PH_DBG_ObjectTrack(), *m_EntityAlife.cName()) == 0)
-        {
-            Msg("CCharacterPhysicsSupport::SpawnInitPhysics obj %s before collision correction %f,%f,%f", PH_DBG_ObjectTrack(), m_EntityAlife.Position().x,
-                m_EntityAlife.Position().y, m_EntityAlife.Position().z);
-        }
-#endif
-#ifdef USE_IK
         if (etStalker == m_eType || etActor == m_eType ||
             (m_EntityAlife.Visual()->dcast_PKinematics()->LL_UserData() && m_EntityAlife.Visual()->dcast_PKinematics()->LL_UserData()->section_exist("ik")))
             CreateIKController();
-#endif
         if (!m_EntityAlife.animation_movement_controlled())
             CreateCharacter();
-#ifdef DEBUG
-        if (ph_dbg_draw_mask1.test(ph_m1_DbgTrackObject) && _stricmp(PH_DBG_ObjectTrack(), *m_EntityAlife.cName()) == 0)
-        {
-            Msg("CCharacterPhysicsSupport::SpawnInitPhysics obj %s after collision correction %f,%f,%f", PH_DBG_ObjectTrack(), m_EntityAlife.Position().x,
-                m_EntityAlife.Position().y, m_EntityAlife.Position().z);
-        }
-#endif
         // m_PhysicMovementControl.SetMaterial( )
     }
     else
@@ -311,22 +293,7 @@ void CCharacterPhysicsSupport::in_shedule_Update(u32 DT)
         m_EntityAlife.deactivate_physics_shell();
     }
     movement()->in_shedule_Update(DT);
-
-#if 0
-	if( anim_mov_state.active )
-	{
-		DBG_OpenCashedDraw( );
-		DBG_DrawMatrix( mXFORM, 0.5f );
-		DBG_ClosedCashedDraw( 5000 );
-	}
-#endif
 }
-
-#ifdef DEBUG
-string64 sdbg_stalker_death_anim = "none";
-LPSTR dbg_stalker_death_anim = sdbg_stalker_death_anim;
-BOOL b_death_anim_velocity = TRUE;
-#endif
 
 BOOL g_bCopDeathAnim = TRUE;
 
@@ -389,21 +356,6 @@ void CCharacterPhysicsSupport::KillHit(SHit& H)
     Fmatrix prev_pose;
     prev_pose.set(mXFORM);
     ActivateShell(H.who);
-
-#ifdef DEBUG
-    if (Type() == etStalker && xr_strcmp(dbg_stalker_death_anim, "none") != 0)
-    {
-        if (cmp(prev_pose, mXFORM))
-        {
-            xr_delete(m_interactive_motion);
-            if (b_death_anim_velocity)
-                m_interactive_motion = xr_new<imotion_velocity>();
-            else
-                m_interactive_motion = xr_new<imotion_position>();
-            m_interactive_motion->setup(dbg_stalker_death_anim, m_pPhysicsShell);
-        }
-    }
-#endif
 
     if (g_bCopDeathAnim)
     {
@@ -468,13 +420,6 @@ void CCharacterPhysicsSupport::in_Hit(SHit& H, bool is_killing)
     {
         if (!is_killing && m_EntityAlife.g_Alive())
             m_PhysicMovementControl->ApplyHit(H.dir, H.impulse, H.type());
-
-#ifdef USE_SMART_HITS
-        if (Type() == etStalker)
-        {
-            m_hit_animations.PlayHitMotion(dir, p_in_object_space, element, m_EntityAlife);
-        }
-#endif // USE_SMART_HITS
     }
     else
         m_pPhysicsShell->applyHit(H.p_in_bone_space, H.dir, H.impulse, H.boneID, H.type());
@@ -497,6 +442,12 @@ void CCharacterPhysicsSupport::in_UpdateCL()
     {
         return;
     }
+
+    // A capsule teardown that arrived mid-step still owes its work. This is the
+    // retry -- see CPHMovementControl::DestroyCharacter.
+    if (m_PhysicMovementControl->destroy_pending() && !physics_busy())
+        m_PhysicMovementControl->DestroyCharacter();
+
     update_animation_collision();
     CalculateTimeDelta();
     if (m_pPhysicsShell)
@@ -514,8 +465,14 @@ void CCharacterPhysicsSupport::in_UpdateCL()
     }
     else if (!m_EntityAlife.g_Alive() && !m_EntityAlife.use_simplified_visual())
     {
-        ActivateShell(NULL);
-        m_PhysicMovementControl->DestroyCharacter();
+        // Same rule as ActivateShell's own guard, and for the same reason: the
+        // capsule cannot be destroyed while physics is stepping. This branch is
+        // the retry, so it simply waits for the next frame.
+        if (!physics_busy())
+        {
+            ActivateShell(NULL);
+            m_PhysicMovementControl->DestroyCharacter();
+        }
     }
     else if (ik_controller())
     {
@@ -527,42 +484,17 @@ void CCharacterPhysicsSupport::in_UpdateCL()
 
         float dist = Device.vCameraPosition.distance_to(p);
 
-        if (dist < IK_CALC_DIST)
+        // ph_ik_lod_dist (12-10-2026, Switch; "as GTA does"): farther than this the legs are solved every other frame
+        // (staggered by id) -- the IK callback still applies a result one frame old (IKLimbsController m_updated_frame)
+        const bool ik_lod_skip = g_ik_lod_dist > 0.f && dist > g_ik_lod_dist && ((Device.dwFrame + m_EntityAlife.ID()) & 1);
+        if (dist < g_ik_calc_dist && !ik_lod_skip)
         {
-            if (view_frust.testSphere_dirty(p, vis.sphere.R) || dist < IK_ALWAYS_CALC_DIST)
+            if (view_frust.testSphere_dirty(p, vis.sphere.R) || dist < g_ik_always_calc_dist)
             {
                 ik_controller()->Update();
             }
         }
     }
-
-#ifdef DEBUG
-    if (Type() == etStalker && ph_dbg_draw_mask1.test(phDbgHitAnims))
-    {
-        Fmatrix m;
-        m_hit_animations.GetBaseMatrix(m, m_EntityAlife);
-        DBG_DrawMatrix(m, 1.5f);
-        /*
-                IKinematicsAnimated	*K = smart_cast<IKinematicsAnimated*>(m_EntityAlife.Visual());
-                u16 hb = K->LL_BoneID("bip01_head");
-                u16 pb = K->LL_GetBoneRoot();
-                u16 nb = K->LL_BoneID("bip01_neck");
-                u16 eb = K->LL_BoneID("eye_right");
-                Fmatrix &mh  = K->LL_GetTransform(hb);
-                Fmatrix &mp  = K->LL_GetTransform(pb);
-                Fmatrix &me	 = K->LL_GetTransform(eb);
-                Fmatrix &mn	 = K->LL_GetTransform(nb);
-                float d = DET(mh);
-                if(Fvector().sub(mh.c,mp.c).magnitude() < 0.3f||d<0.7 )//|| Fvector().sub(me.c,mn.c) < 0.5
-                {
-
-                    K->CalculateBones_Invalidate();
-                    K->CalculateBones();
-                    ;
-                }
-        */
-    }
-#endif
 }
 
 void CCharacterPhysicsSupport::CreateSkeleton(CPhysicsShell*& pShell)
@@ -574,12 +506,8 @@ void CCharacterPhysicsSupport::CreateSkeleton(CPhysicsShell*& pShell)
     // Skip skeleton physics build; NPC will exist visually-only.
     auto* k = smart_cast<IKinematics*>(m_EntityAlife.Visual());
     if (!k || k->LL_BoneCount() == 0) return;
-#ifdef DEBUG
-    CTimer t;
-    t.Start();
-#endif
     pShell = P_create_Shell();
-    pShell->preBuild_FromKinematics(k);
+    { LoadProf::Scope _lpPre("rag.prebuild"); pShell->preBuild_FromKinematics(k); }   // [frame prof] (08-10)
     pShell->mXFORM.set(mXFORM);
     pShell->SetAirResistance(skel_airr_lin_factor, skel_airr_ang_factor);
     pShell->SmoothElementsInertia(0.3f);
@@ -588,10 +516,7 @@ void CCharacterPhysicsSupport::CreateSkeleton(CPhysicsShell*& pShell)
     disable_params.Load(smart_cast<IKinematics*>(m_EntityAlife.Visual())->LL_UserData());
     pShell->set_DisableParams(disable_params);
 
-    pShell->Build();
-#ifdef DEBUG
-    Msg("shell for %s[%d] created in %f ms", *m_EntityAlife.cName(), m_EntityAlife.ID(), t.GetElapsed_sec() * 1000.f);
-#endif
+    { LoadProf::Scope _lpB("rag.build"); pShell->Build(); }
 }
 void CCharacterPhysicsSupport::CreateSkeleton()
 {
@@ -666,17 +591,50 @@ void CCharacterPhysicsSupport::set_movement_position(const Fvector& pos)
     movement()->SetPosition(m_EntityAlife.Position());
 }
 
+// ⚠Turning a walking character into a ragdoll DESTROYS its physics capsule, and
+// CPHSimpleCharacter::Destroy refuses -- with a fatal -- to do that while the
+// physics world is mid-step or frozen. Death can arrive at either moment: a hit
+// is applied from ProcessGameEvents, and the physics world runs on the frame's
+// second thread (seqFrameMT).
+//
+// ⚠Measured 27-07 on the headless host, on the very first NPC killed once the
+// server had real bones to build a ragdoll out of. It cannot happen while a
+// creature has no skeleton, because then ActivateShell returns early -- which is
+// why this has been dormant here until now, not why it is impossible.
+//
+// ⭐Deferring costs nothing: in_UpdateCL already re-activates the shell of any
+// dead entity that has not got one, so the ragdoll simply starts a frame later.
+bool CCharacterPhysicsSupport::physics_busy() const
+{
+    if (!ph_world)
+        return false;
+    if (!ph_world->Processing() && !ph_world->IsFreezed())
+        return false;
+
+    static bool s_said = false;
+    if (!s_said)
+    {
+        s_said = true;
+        Msg("~ [physics] ragdoll activation deferred: world busy (processing=%d frozen=%d, step frame %u vs now %u) -- retried next frame", ph_world->Processing() ? 1 : 0,
+            ph_world->IsFreezed() ? 1 : 0, ph_world->ProcessingFrame(), Device.dwFrame);
+    }
+    return true;
+}
+
 void CCharacterPhysicsSupport::ActivateShell(CObject* who)
 {
+    if (physics_busy())
+        return;
+    LoadProf::Scope _lp("ph.ragdoll"); // [frame prof]: the corpse's physics shell
 
     DestroyIKController();
 
     destroy_animation_collision();
 
     IKinematics* K = smart_cast<IKinematics*>(m_EntityAlife.Visual());
-    // Bone-less stub visual → CreateSkeleton above bailed and m_physics_skeleton
-    // stays null; the entire ActivateShell expects a populated skeleton (root
-    // bone, bone callbacks, physics shell). Skip silently.
+    // A visual with no bones has no skeleton to build a shell out of:
+    // CreateSkeleton bails and m_physics_skeleton stays null, while the rest of
+    // this function expects a root bone, bone callbacks and a physics shell.
     if (!K || K->LL_BoneCount() == 0) return;
 
     // animation movement controller issues
@@ -690,16 +648,6 @@ void CCharacterPhysicsSupport::ActivateShell(CObject* who)
     {
         m_EntityAlife.animation_movement()->ObjStartXform(start_xform);
         anim_mov_blend = m_EntityAlife.animation_movement()->ControlBlend();
-        /*
-        VERIFY( anim_mov_blend->blend_state() != CBlend::eFREE_SLOT );
-        anim_mov_blend->timeCurrent -= 2 * Device.fTimeDelta * anim_mov_blend->speed;
-        blend_time = anim_mov_blend->timeCurrent;
-        anim_mov_blend->playing = true;
-
-        K->CalculateBones_Invalidate( );
-        K->CalculateBones	();
-        anim_mov_blend->playing = false;
-        */
         m_EntityAlife.destroy_anim_mov_ctrl();
         BR.set_callback_overwrite(TRUE);
     }
@@ -725,6 +673,7 @@ void CCharacterPhysicsSupport::ActivateShell(CObject* who)
     if (anim_mov_ctrl) // we do not whant to move by long animation in root
         BR.set_callback_overwrite(TRUE);
 
+    LoadProf::Scope _lpBones("rag.bones");   // (until the next scope: CalculateBones + the per-bone resets)
     K->CalculateBones_Invalidate();
     K->CalculateBones();
     ////////////////////////////////////////////////////////////////////////////
@@ -741,14 +690,14 @@ void CCharacterPhysicsSupport::ActivateShell(CObject* who)
         m_PhysicMovementControl->GetDeathPosition(dp);
     m_PhysicMovementControl->DestroyCharacter();
 
-    CollisionCorrectObjPos(dp);
+    { LoadProf::Scope _lpC("rag.correct"); CollisionCorrectObjPos(dp); }
 
     // shell create
     R_ASSERT2(m_physics_skeleton, "No skeleton created!!");
     m_pPhysicsShell = m_physics_skeleton;
     m_physics_skeleton = NULL;
     m_pPhysicsShell->set_Kinematics(K);
-    m_pPhysicsShell->RunSimulation();
+    { LoadProf::Scope _lpR("rag.run"); m_pPhysicsShell->RunSimulation(); }
     m_pPhysicsShell->mXFORM.set(mXFORM);
     m_pPhysicsShell->SetCallbacks(m_pPhysicsShell->GetBonesCallback());
     //
@@ -766,6 +715,7 @@ void CCharacterPhysicsSupport::ActivateShell(CObject* who)
         m_pPhysicsShell->DisableCharacterCollision();
     }
     m_pPhysicsShell->set_LinearVel(velocity);
+    LoadProf::Scope _lpBones2("rag.after");   // the shell set up + CalculateBones again, to the end
     K->CalculateBones_Invalidate();
     K->CalculateBones();
     m_flags.set(fl_death_anim_on, FALSE);
@@ -930,7 +880,7 @@ void CCharacterPhysicsSupport::FlyTo(const Fvector& disp)
     float ammount = disp.magnitude();
     if (fis_zero(ammount, EPS_L))
         return;
-    ph_world->Freeze();
+    ph_world_freeze_scope freeze; // unfreezes on any path out of this function
     bool g = m_pPhysicsShell->get_ApplyByGravity();
     m_pPhysicsShell->set_ApplyByGravity(false);
     m_pPhysicsShell->add_ObjectContactCallback(StaticEnvironmentCB);
@@ -952,7 +902,7 @@ void CCharacterPhysicsSupport::FlyTo(const Fvector& disp)
     m_pPhysicsShell->set_ApplyByGravity(g);
     m_pPhysicsShell->set_CallbackData(cd);
     m_pPhysicsShell->remove_ObjectContactCallback(StaticEnvironmentCB);
-    ph_world->UnFreeze();
+    freeze.unfreeze();
 }
 
 void CCharacterPhysicsSupport::TestForWounded()

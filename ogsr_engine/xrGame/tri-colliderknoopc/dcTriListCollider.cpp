@@ -2,12 +2,9 @@
 
 #include "dTriCollideK.h"
 #include "dSortTriPrimitive.h"
-#include "../dCylinder/dCylinder.h"
+#include "../dcylinder/dCylinder.h"
 #include "../MathUtils.h"
-#include "../level.h"
-#ifdef DEBUG
-#include "../phdebug.h"
-#endif
+#include "../Level.h"
 
 dcTriListCollider::dcTriListCollider(dxGeom* Geometry)
 {

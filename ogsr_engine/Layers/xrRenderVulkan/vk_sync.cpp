@@ -6,6 +6,7 @@
 // form must keep this notice and credit the author in-game (credits or splash).
 
 #include "stdafx.h"
+#include "../../xrCore/load_prof.h" // [rt prof]: named parts of a slow render-thread job
 #include "vk_sync.h"
 #include "HW_Vulkan.h"
 #include "vk_profiler.h"   // VK::Prof::DumpCheckpoints — GPU-hang post-mortem
@@ -59,8 +60,11 @@ bool CVulkanSync::WaitForFence(u32 frameIndex)
 {
     if (g_bDeviceLost) return false;
 
-    VkResult res = vkWaitForFences(VulkanHW.m_Device, 1, &m_FrameSync[frameIndex].inFlightFence,
-                                   VK_TRUE, 2000000000ULL);  // 2 second timeout
+    VkResult res;
+    {
+        LoadProf::Scope _lp("rt.fence"); // the GPU still on the frame that owns this slot
+        res = vkWaitForFences(VulkanHW.m_Device, 1, &m_FrameSync[frameIndex].inFlightFence, VK_TRUE, 2000000000ULL); // 2 second timeout
+    }
     if (res == VK_SUCCESS) return true;
 
     if (res == VK_ERROR_DEVICE_LOST) {

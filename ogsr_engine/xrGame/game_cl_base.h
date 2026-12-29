@@ -62,7 +62,6 @@ public:
     virtual bool OnKeyboardPress(int key) { return false; };
     virtual bool OnKeyboardRelease(int key) { return false; };
 
-    game_PlayerState* GetPlayerByGameID(u32 GameID);
     game_PlayerState* GetPlayerByOrderID(u32 id);
     ClientID GetClientIDByOrderID(u32 id);
     u32 GetPlayersCount() const { return players.size(); };

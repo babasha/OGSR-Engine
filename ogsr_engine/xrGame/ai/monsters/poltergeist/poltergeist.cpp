@@ -1,20 +1,19 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "poltergeist.h"
 #include "poltergeist_state_manager.h"
-#include "../../../characterphysicssupport.h"
+#include "../../../CharacterPhysicsSupport.h"
 #include "../../../PHMovementControl.h"
 #include "../../../PhysicsShellHolder.h"
 #include "../../../ai_debug.h"
 #include "poltergeist_movement.h"
 #include "../../../detail_path_manager.h"
 #include "../monster_velocity_space.h"
-#include "../../../level.h"
-#include "../../../level_debug.h"
+#include "../../../Level.h"
 #include "../control_animation_base.h"
 #include "../control_movement_base.h"
 #include "../control_path_builder_base.h"
 #include "../../../PhysicsShell.h"
-#include "../../../actor.h"
+#include "../../../Actor.h"
 #include "../../../actor_memory.h"
 #include "../../../visual_memory_manager.h"
 #include "ActorEffector.h"
@@ -90,10 +89,6 @@ void CPoltergeist::Load(LPCSTR section)
     anim().LinkAction(ACT_ATTACK, eAnimAttack);
     anim().LinkAction(ACT_STEAL, eAnimWalkFwd);
     anim().LinkAction(ACT_LOOK_AROUND, eAnimLookAround);
-
-#ifdef DEBUG
-    anim().accel_chain_test();
-#endif
 
     // READ_IF_EXISTS(pSettings,r_u32,section,"PsyAura_Fake_Delay", 8000);
     // READ_IF_EXISTS(pSettings,r_float,section,"PsyAura_Fake_MaxAddDist", 90.f);
@@ -469,18 +464,3 @@ float CPoltergeist::get_detection_far_range() { return m_detection_far_range; }
 
 float CPoltergeist::get_detection_success_level() { return m_detection_success_level; }
 
-#ifdef DEBUG
-CBaseMonster::SDebugInfo CPoltergeist::show_debug_info()
-{
-    CBaseMonster::SDebugInfo info = inherited::show_debug_info();
-    if (!info.active)
-        return CBaseMonster::SDebugInfo();
-
-    string128 text;
-    sprintf_s(text, "Invisibility Value = [%f]", Energy::get_value());
-    DBG().text(this).add_item(text, info.x, info.y += info.delta_y, info.color);
-    DBG().text(this).add_item("---------------------------------------", info.x, info.y += info.delta_y, info.delimiter_color);
-
-    return CBaseMonster::SDebugInfo();
-}
-#endif

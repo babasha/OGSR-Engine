@@ -5,11 +5,8 @@
 #include "dTriColliderMath.h"
 #include "__aabb_tri.h"
 #include "../MathUtils.h"
-#include "../phworld.h"
-#include "../../XR_3DA/gamemtllib.h"
-#ifdef DEBUG
-#include "../debug_output.h"
-#endif
+#include "../PHWorld.h"
+#include "../../xr_3da/GameMtlLib.h"
 
 IC bool negative_tri_set_ignored_by_positive_tri(const Triangle& neg_tri, const Triangle& pos_tri,
                                                  const Fvector* V_array)
@@ -99,12 +96,6 @@ IC int dcTriListCollider::dSortTriPrimitiveCollide(
 		//VERIFY( g_pGameLevel );
         XRC.box_query(0, Level().ObjectSpace.GetStaticModel(), cast_fv(p), aabb);
 
-#ifdef DEBUG
-
-		debug_output().dbg_total_saved_tries()-=data->cashed_tries.size();
-		debug_output().dbg_new_queries_per_step()++;
-#endif
-
 	    CDB::RESULT* R_begin = XRC.r_begin();
         CDB::RESULT* R_end = XRC.r_end();
 		data->cashed_tries.clear();
@@ -112,16 +103,9 @@ IC int dcTriListCollider::dSortTriPrimitiveCollide(
 		{
 			data->cashed_tries.push_back(Res->id);
 		}
-#ifdef DEBUG
-		debug_output().dbg_total_saved_tries()+=data->cashed_tries.size();
-#endif
 		data->last_aabb_pos.set(cast_fv(p));
 		data->last_aabb_size.set(aabb);
 	}
-#ifdef DEBUG
-	else
-		debug_output().dbg_reused_queries_per_step()++;
-#endif
 	///////////////////////////////////////////////////////////////////////////////////////////////
 	int ret = 0;
 
@@ -129,11 +113,6 @@ IC int dcTriListCollider::dSortTriPrimitiveCollide(
 	dReal neg_depth = dInfinity, b_neg_depth = dInfinity;
 	UINT b_count = 0;
 	bool intersect = false;
-
-#ifdef DEBUG
-	if(debug_output().ph_dbg_draw_mask().test(phDbgDrawTriTestAABB))
-		debug_output().DBG_DrawAABB(cast_fv(p),AABB,D3DCOLOR_XRGB(0,0,255));
-#endif
 
 
 	bool* pushing_neg = &data->pushing_neg;
@@ -166,11 +145,6 @@ IC int dcTriListCollider::dSortTriPrimitiveCollide(
 		{
 			*pushing_neg = false;
 		}
-
-#ifdef DEBUG
-		if(debug_output().ph_dbg_draw_mask().test(phDbgDrawSavedTries))
-			debug_output().DBG_DrawTri(neg_tri.T,V_array,D3DCOLOR_XRGB(255,0,0));
-#endif
 	}
 
 	if (*pushing_b_neg)
@@ -186,11 +160,6 @@ IC int dcTriListCollider::dSortTriPrimitiveCollide(
 		{
 			*pushing_b_neg = false;
 		}
-
-#ifdef DEBUG
-		if(debug_output().ph_dbg_draw_mask().test(phDbgDrawSavedTries))
-			debug_output().DBG_DrawTri(b_neg_tri.T,V_array,D3DCOLOR_XRGB(0,0,255));
-#endif
 	}
 
 	bool b_pushing = *pushing_neg; //||*pushing_b_neg;
@@ -199,9 +168,6 @@ IC int dcTriListCollider::dSortTriPrimitiveCollide(
 	bool gb_pased = false;
 	for (I = B; I != E; ++I)
 	{
-#ifdef DEBUG
-		debug_output().dbg_saved_tries_for_active_objects()++;
-#endif
 		//if(ignored_tries[I-B])continue;
 		CDB::TRI* T = T_array + *I;
 		const Point vertices[3] = {
@@ -211,27 +177,14 @@ IC int dcTriListCollider::dSortTriPrimitiveCollide(
 		};
 		if (!aabb_tri_aabb(Point(p), Point((float*)&AABB), vertices))
 			continue;
-#ifdef DEBUG
-		if(debug_output().ph_dbg_draw_mask().test(phDBgDrawIntersectedTries))
-										debug_output().DBG_DrawTri(T,V_array,D3DCOLOR_XRGB(0,255,0));
-		debug_output().dbg_tries_num()++;
-#endif
 		Triangle tri;
 		CalculateTri(T, p, tri, vertices);
 		if (tri.dist < 0.f)
 		{
-#ifdef DEBUG
-			if(debug_output().ph_dbg_draw_mask().test(phDBgDrawNegativeTries))
-				debug_output().DBG_DrawTri(T,V_array,D3DCOLOR_XRGB(0,0,255));
-#endif
 			float last_pos_dist = dDOT(last_pos, tri.norm) - tri.pos;
 			if ((!(last_pos_dist < 0.f)) || b_pushing || isnan(last_pos_dist))
 				if (__aabb_tri(Point(p), Point((float*)&AABB), vertices))
 				{
-#ifdef DEBUG
-					if(debug_output().ph_dbg_draw_mask().test(phDBgDrawTriesChangesSign))
-						debug_output().DBG_DrawTri(T,V_array,D3DCOLOR_XRGB(0,255,0));
-#endif
                     SGameMtl* material = GMLib.GetMaterialByIdx(T->material);
 					VERIFY(material);
 					bool b_passable = !!material->Flags.test(SGameMtl::flPassable);
@@ -246,16 +199,8 @@ IC int dcTriListCollider::dSortTriPrimitiveCollide(
 					{
 						if (!no_last_pos && !b_passable)
 						{
-#ifdef DEBUG
-							if(debug_output().ph_dbg_draw_mask().test(phDbgDrawTriTrace))
-								debug_output().DBG_DrawLine(cast_fv(last_pos),cast_fv(p),D3DCOLOR_XRGB(255,0,255));
-#endif
 							dVector3 tri_point;
 							PlanePoint(tri, last_pos, p, last_pos_dist, tri_point);
-#ifdef DEBUG
-							if(debug_output().ph_dbg_draw_mask().test(phDbgDrawTriPoint))
-								debug_output().DBG_DrawPoint(cast_fv(tri_point),0.01f,D3DCOLOR_XRGB(255,0,255));
-#endif
 							bool was_intersect = intersect;
 							intersect = intersect || TriContainPoint(
 								vertices[0],
@@ -265,15 +210,6 @@ IC int dcTriListCollider::dSortTriPrimitiveCollide(
 								tri.side1, tri_point);
 							b_pased = intersect && !was_intersect;
 							gb_pased = b_pased || gb_pased;
-#ifdef	DEBUG
-							if( b_pased && debug_output().ph_dbg_draw_mask().test(phDbgDrawTriPoint) )
-							{
-								dVectorSet( last_pos, tri_point );
-								debug_output().DBG_OpenCashedDraw( );
-								debug_output().DBG_DrawPoint( cast_fv(tri_point), 0.01f, D3DCOLOR_XRGB(255,0,255) );
-								debug_output().DBG_ClosedCashedDraw( 1000000 );
-							}
-#endif
 						}
 						else
 						{
@@ -328,10 +264,6 @@ IC int dcTriListCollider::dSortTriPrimitiveCollide(
 		}
 		else
 		{
-#ifdef DEBUG
-			if(debug_output().ph_dbg_draw_mask().test(phDBgDrawPositiveTries))
-				debug_output().DBG_DrawTri(T,V_array,D3DCOLOR_XRGB(255,0,0));
-#endif
 			if (ret > flags - 10)
 				continue;
 			if (!b_pushing && (!intersect || no_last_pos))
@@ -381,11 +313,6 @@ IC int dcTriListCollider::dSortTriPrimitiveCollide(
 			if (include)
 			{
 				VERIFY(neg_tri.T&&neg_tri.dist!=-dInfinity);
-                // const dReal*
-                // neg_vertices[3]={cast_fp(V_array[neg_tri.T->verts[0]]),cast_fp(V_array[neg_tri.T->verts[1]]),cast_fp(V_array[neg_tri.T->verts[2]])};
-                // neg_tri_contains_point = TriContainPoint(neg_vertices[0],neg_vertices[1],neg_vertices[2],
-                // neg_tri.norm,neg_tri.side0,
-                // neg_tri.side1,p);
 				if (neg_tri_contains_point)
 				{
 					int bret = primitive.CollidePlain(

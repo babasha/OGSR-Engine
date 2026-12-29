@@ -1,22 +1,18 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "control_animation_base.h"
 #include "control_direction_base.h"
 #include "control_movement_base.h"
-#include "BaseMonster/base_monster.h"
+#include "basemonster/base_monster.h"
 #include "../../PHMovementControl.h"
 #include "anim_triple.h"
-#include "../../../Include\xrRender\Kinematics.h"
+#include "../../../Include/xrRender/Kinematics.h"
 #include "../../detail_path_manager.h"
 #include "monster_velocity_space.h"
 #include "monster_event_manager.h"
 #include "control_jump.h"
 #include "../../sound_player.h"
-#include "../../../xr_3da/gamemtllib.h"
-#include "../../actor.h"
-
-// DEBUG purpose only
-constexpr const char* dbg_action_name_table[] = {"ACT_STAND_IDLE", "ACT_SIT_IDLE", "ACT_LIE_IDLE", "ACT_WALK_FWD", "ACT_WALK_BKWD", "ACT_RUN",         "ACT_EAT",
-                                                 "ACT_SLEEP",      "ACT_REST",     "ACT_DRAG",     "ACT_ATTACK",   "ACT_STEAL",     "ACT_LOOK_AROUND", "ACT_JUMP"};
+#include "../../../xr_3da/GameMtlLib.h"
+#include "../../Actor.h"
 
 void SCurrentAnimationInfo::set_motion(EMotionAnim new_motion) { motion = new_motion; }
 
@@ -120,7 +116,15 @@ float CControlAnimationBase::get_animation_length(EMotionAnim anim, u32 index) c
     MotionID motion;
     float length;
     bool res = get_animation_info(anim, index, motion, length);
-    R_ASSERT(res);
+    if (!res)
+    {
+        // Missing animation data is still a content error where playback is
+        // possible -- keep the hard gate there. On a host that has no motion
+        // data at all it is expected, and callers only use the length to time a
+        // wait: zero means "do not wait for something nobody will play".
+        R_ASSERT(!animation_playback_available());
+        return 0.f;
+    }
     return length;
 }
 
@@ -128,6 +132,13 @@ bool CControlAnimationBase::get_animation_info(EMotionAnim anim, u32 index, Moti
 {
     SAnimItem* anim_it = m_anim_storage[anim];
     if (!anim_it)
+    {
+        return false;
+    }
+
+    // ID_Cycle_Safe answers "invalid" for every name here, and the length lookup
+    // that follows would be asked about a motion that does not exist.
+    if (!animation_playback_available())
     {
         return false;
     }
@@ -176,15 +187,32 @@ u32 CControlAnimationBase::get_animation_variants_count(EMotionAnim anim) const
 {
     SAnimItem* anim_it = m_anim_storage[anim];
     VERIFY(anim_it);
-    return anim_it->count;
+    if (!anim_it)
+        return 1;
+
+    // ⚠⚠Callers pick a variant with `rand() % count`. UpdateAnimCount leaves
+    // count at 0 on a host with no motion data, and `rand() % 0` is a hardware
+    // divide fault (c0000094) -- which the frame registrar SWALLOWS. The caller
+    // is CStateMonsterAttackOnRun::initialize(), and this is its LAST line, so
+    // the state came up half built and the creature stood in a live attack
+    // state with no path, forever. Index 0 is always a valid decision.
+    return anim_it->count ? anim_it->count : 1;
+}
+
+bool CControlAnimationBase::animation_playback_available() const
+{
+    // ⚠Bones are not the test: a headless host reads real bones out of the
+    // .ogf and still has no animation data at all.
+    auto* skel = smart_cast<IKinematicsAnimated*>(m_object->Visual());
+    return skel && (skel->LL_MotionsSlotCount() != 0);
 }
 
 void CControlAnimationBase::select_animation(bool anim_end)
 {
-    // [VK stub] no skeleton → no animations loaded; ID_Cycle_Safe will return
-    // invalid for any name and the FATAL below would fire.
-    if (auto* skel = smart_cast<IKinematicsAnimated*>(m_object->Visual());
-        !skel || !skel->dcast_PKinematics() || skel->dcast_PKinematics()->LL_BoneCount() == 0)
+    // No motions ⇒ ID_Cycle_Safe returns invalid for any name and the FATAL
+    // below would fire. This is the playback half; the decision half runs
+    // regardless, see update_frame.
+    if (!animation_playback_available())
         return;
 
     // start new animation
@@ -251,6 +279,12 @@ void CControlAnimationBase::select_animation(bool anim_end)
 // проверить существует ли переход из анимации from в to
 bool CControlAnimationBase::CheckTransition(EMotionAnim from, EMotionAnim to)
 {
+    // A transition is a sequence of cycles to PLAY on the way from one pose to
+    // another. With no motion data there is nothing to queue, and claiming the
+    // transition was activated would freeze the target animation out.
+    if (!animation_playback_available())
+        return false;
+
     if (!m_man->check_start_conditions(ControlCom::eControlSequencer))
         return false;
 
@@ -386,18 +420,12 @@ float CControlAnimationBase::GetAnimSpeed(EMotionAnim anim)
     VERIFY(anim_it);
 
     CMotionDef* def = get_motion_def(anim_it, 0);
+    // This is the playback rate of a cycle nobody is playing. Nominal, so the
+    // accel chain still picks the right animation for the current speed.
+    if (!def)
+        return 1.f;
 
     return (def->Speed());
-}
-
-bool CControlAnimationBase::IsTurningCurAnim()
-{
-    SAnimItem* item_it = m_anim_storage[cur_anim_info().get_motion()];
-    VERIFY2(item_it, "animation not found in m_anim_storage!");
-
-    if (!fis_zero(item_it->velocity.velocity.angular_real))
-        return true;
-    return false;
 }
 
 bool CControlAnimationBase::IsStandCurAnim()
@@ -455,59 +483,18 @@ EAction CControlAnimationBase::GetActionFromPath()
 //////////////////////////////////////////////////////////////////////////
 // Debug
 
-LPCSTR CControlAnimationBase::GetAnimationName(EMotionAnim anim)
-{
-    SAnimItem* item_it = m_anim_storage[anim];
-    VERIFY2(item_it, "animation not found in m_anim_storage!");
-
-    return *item_it->target_name;
-}
-
-LPCSTR CControlAnimationBase::GetActionName(EAction action) { return dbg_action_name_table[action]; }
-
 ///////////////////////////////////////////////////////////////////////////////////////
-
-void CControlAnimationBase::ValidateAnimation()
-{
-    SAnimItem* item_it = m_anim_storage[cur_anim_info().get_motion()];
-
-    bool is_moving_anim = !fis_zero(item_it->velocity.velocity.linear);
-    bool is_moving_on_path = m_object->control().path_builder().is_moving_on_path();
-
-    if (is_moving_on_path && is_moving_anim)
-    {
-        m_object->dir().use_path_direction(cur_anim_info().get_motion() == eAnimDragCorpse);
-        return;
-    }
-
-    if (!is_moving_on_path && is_moving_anim)
-    {
-        cur_anim_info().set_motion(eAnimStandIdle);
-        m_object->move().stop();
-        return;
-    }
-
-    if (is_moving_on_path && !is_moving_anim)
-    {
-        m_object->move().stop();
-        return;
-    }
-
-    if (!m_object->control().direction().is_turning() && ((cur_anim_info().get_motion() == eAnimStandTurnLeft) || (cur_anim_info().get_motion() == eAnimStandTurnRight)))
-    {
-        cur_anim_info().set_motion(eAnimStandIdle);
-        return;
-    }
-}
 
 ///////////////////////////////////////////////////////////////////////////////////////
 void CControlAnimationBase::UpdateAnimCount()
 {
     IKinematicsAnimated* skel = smart_cast<IKinematicsAnimated*>(m_object->Visual());
 
-    // [VK stub] no skeleton → ID_Cycle_Safe returns invalid for every name and
-    // the count==0 R_ASSERT below would fire. Bail; monster stays inert.
-    if (!skel || !skel->dcast_PKinematics() || skel->dcast_PKinematics()->LL_BoneCount() == 0)
+    // No motions ⇒ ID_Cycle_Safe returns invalid for every name and the
+    // count==0 R_ASSERT below would fire. `count` is how many variants there
+    // are to play, so it is only wanted on the playback side; the decision
+    // side reads speeds out of m_anim_storage, which code filled.
+    if (!animation_playback_available())
         return;
 
     for (auto it = m_anim_storage.begin(); it != m_anim_storage.end(); it++)
@@ -551,26 +538,27 @@ void CControlAnimationBase::SetCurAnim(EMotionAnim a) { cur_anim_info().set_moti
 
 CMotionDef* CControlAnimationBase::get_motion_def(SAnimItem* it, u32 index)
 {
+    if (!animation_playback_available())
+        return nullptr;
+
     string128 s1, s2;
     IKinematicsAnimated* skeleton_animated = smart_cast<IKinematicsAnimated*>(m_object->Visual());
     const MotionID& motion_id = skeleton_animated->ID_Cycle_Safe(xr_strconcat(s2, *it->target_name, _itoa(index, s1, 10)));
+    // LL_GetMotionDef indexes the slot array with no bounds check -- an invalid
+    // id is not a miss, it is an out-of-range read.
+    if (!motion_id.valid())
+        return nullptr;
+
     return (skeleton_animated->LL_GetMotionDef(motion_id));
 }
 
 void CControlAnimationBase::AddAnimTranslation(const MotionID& motion, LPCSTR str) { m_anim_motion_map.insert(std::make_pair(motion, str)); }
-shared_str CControlAnimationBase::GetAnimTranslation(const MotionID& motion)
-{
-    shared_str ret_value;
-
-    auto anim_it = m_anim_motion_map.find(motion);
-    if (anim_it != m_anim_motion_map.end())
-        ret_value = anim_it->second;
-
-    return ret_value;
-}
 
 MotionID CControlAnimationBase::get_motion_id(EMotionAnim a, u32 index)
 {
+    if (!animation_playback_available())
+        return MotionID();
+
     // получить элемент SAnimItem, соответствующий текущей анимации
     SAnimItem* anim_it = m_anim_storage[a];
     VERIFY(anim_it);

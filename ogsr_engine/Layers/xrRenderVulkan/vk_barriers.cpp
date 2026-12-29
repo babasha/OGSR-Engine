@@ -255,7 +255,11 @@ void SceneAttachmentBarrier(VkCommandBuffer cmd)
 }
 
 // ---------------------------------------------------------------------------
-// ImageState::Require — emit a transition only when the state actually changes.
+// ImageState::Plan / Require — emit a transition only when the state actually
+// changes. Plan answers the hazard question and hands the barrier back so several
+// resources can share one vkCmdPipelineBarrier2 (the derived inter-pass barrier in
+// vk_pass_registry.cpp batches the two scene attachments that way); Require is
+// Plan plus an immediate submit, which is what every other caller wants.
 // ---------------------------------------------------------------------------
 static constexpr VkAccessFlags2 kWriteAccessMask =
       VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT
@@ -264,7 +268,7 @@ static constexpr VkAccessFlags2 kWriteAccessMask =
     | VK_ACCESS_2_TRANSFER_WRITE_BIT
     | VK_ACCESS_2_MEMORY_WRITE_BIT;
 
-void ImageState::Require(VkCommandBuffer cmd, VkImageLayout lay,
+bool ImageState::Plan(VkImageMemoryBarrier2& out, VkImageLayout lay,
     VkPipelineStageFlags2 stg, VkAccessFlags2 acc, u32 mipLevels, u32 layerCount)
 {
     const bool isWrite  = (acc    & kWriteAccessMask) != 0;
@@ -277,26 +281,36 @@ void ImageState::Require(VkCommandBuffer cmd, VkImageLayout lay,
     {
         stage  |= stg;
         access |= acc;
-        return;
+        return false;
     }
 
-    VkImageMemoryBarrier2 b{ VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2 };
-    b.srcStageMask  = stage;
-    b.srcAccessMask = access;
-    b.dstStageMask  = stg;
-    b.dstAccessMask = acc;
-    b.oldLayout = layout;
-    b.newLayout = lay;
-    b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    b.image = image;
-    b.subresourceRange = { aspect, 0, mipLevels, 0, layerCount };
+    out = VkImageMemoryBarrier2{ VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2 };
+    out.srcStageMask  = stage;
+    out.srcAccessMask = access;
+    out.dstStageMask  = stg;
+    out.dstAccessMask = acc;
+    out.oldLayout = layout;
+    out.newLayout = lay;
+    out.srcQueueFamilyIndex = out.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    out.image = image;
+    out.subresourceRange = { aspect, 0, mipLevels, 0, layerCount };
+
+    // Advance now — see the warning on the declaration.
+    layout = lay; stage = stg; access = acc;
+    return true;
+}
+
+bool ImageState::Require(VkCommandBuffer cmd, VkImageLayout lay,
+    VkPipelineStageFlags2 stg, VkAccessFlags2 acc, u32 mipLevels, u32 layerCount)
+{
+    VkImageMemoryBarrier2 b{};
+    if (!Plan(b, lay, stg, acc, mipLevels, layerCount)) return false;
 
     VkDependencyInfo di{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
     di.imageMemoryBarrierCount = 1;
     di.pImageMemoryBarriers = &b;
     vkCmdPipelineBarrier2(cmd, &di);
-
-    layout = lay; stage = stg; access = acc;
+    return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -332,6 +346,14 @@ void BufferState::Require(VkCommandBuffer cmd, VkPipelineStageFlags2 stg, VkAcce
 
     BufferBarrier(cmd, buffer, stage, access, stg, acc, offset, size);
     stage = stg; access = acc;
+}
+
+void MemBarrier(VkCommandBuffer cmd, VkAccessFlags srcAccess, VkAccessFlags dstAccess,
+    VkPipelineStageFlags srcStage, VkPipelineStageFlags dstStage)
+{
+    VkMemoryBarrier b{ VK_STRUCTURE_TYPE_MEMORY_BARRIER };
+    b.srcAccessMask = srcAccess; b.dstAccessMask = dstAccess;
+    vkCmdPipelineBarrier(cmd, srcStage, dstStage, 0, 1, &b, 0, nullptr, 0, nullptr);
 }
 
 } // namespace VK

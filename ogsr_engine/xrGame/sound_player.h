@@ -116,6 +116,7 @@ public:
 
 private:
     SOUND_COLLECTIONS m_sounds;
+    associative_vector<u32, u32> m_fallbacks; // internal type -> type to play when its collection has no files
     xr_vector<CSoundSingle> m_playing_sounds;
     u32 m_sound_mask{};
     CObject* m_object;
@@ -135,6 +136,7 @@ public:
     u32 add(LPCSTR prefix, u32 max_count, ESoundTypes type, u32 priority, u32 mask, u32 internal_type, LPCSTR bone_name, CSound_UserDataPtr data = 0);
     CSoundCollection* add_deferred(LPCSTR prefix, u32 max_count, ESoundTypes type, u32 priority, u32 mask, u32 internal_type, LPCSTR bone_name, CSound_UserDataPtr data = 0);
     void remove(u32 internal_type);
+    void fallback(u32 internal_type, u32 fallback_type) { m_fallbacks[internal_type] = fallback_type; }
     void clear();
     void play(u32 internal_type, u32 max_start_time = 0, u32 min_start_time = 0, u32 max_stop_time = 0, u32 min_stop_time = 0, u32 id = u32(-1));
     void update(float time_delta);
@@ -142,7 +144,6 @@ public:
     IC void remove_active_sounds(u32 sound_mask);
     IC const xr_vector<CSoundSingle>& playing_sounds() const;
     IC u32 active_sound_count(bool only_playing = false) const;
-    bool need_bone_data() const;
     IC const SOUND_COLLECTIONS& objects() const;
     IC bool active_sound_type(u32 synchro_mask) const;
     IC void sound_prefix(const shared_str& sound_prefix);

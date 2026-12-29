@@ -51,11 +51,6 @@ public:
     virtual void activate_physic_shell();
     virtual void on_activate_physic_shell();
 
-#ifdef DEBUG
-protected:
-    virtual void OnRender();
-#endif
-
 public:
     virtual bool Useful() const;
 

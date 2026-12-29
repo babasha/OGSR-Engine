@@ -6,8 +6,8 @@
 //	Description : Server objects for ALife simulator
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
-#include "../xr_3da/NET_Server_Trash/net_utils.h"
+#include "StdAfx.h"
+#include "../xr_3da/NET_Server_Trash/NET_utils.h"
 #include "xrServer_Objects_ALife.h"
 #include "xrServer_Objects_ALife_Monsters.h"
 #include "game_base_space.h"
@@ -16,13 +16,7 @@
 
 #include "character_info.h"
 
-#ifndef XRGAME_EXPORTS
-#include "..\xr_3da\bone.h"
-#include "..\xr_3da\defines.h"
-LPCSTR GAME_CONFIG = "game.ltx";
-#else
 #include "../xr_3da/Render.h"
-#endif
 
 bool SortStringsByAlphabetPred(const shared_str& s1, const shared_str& s2)
 {
@@ -89,13 +83,10 @@ CSE_ALifeObject::CSE_ALifeObject(LPCSTR caSection) : CSE_Abstract(caSection)
     m_flags.one();
     m_story_id = INVALID_STORY_ID;
     m_spawn_story_id = INVALID_SPAWN_STORY_ID;
-#ifdef XRGAME_EXPORTS
     m_alife_simulator = 0;
-#endif
     m_flags.set(flOfflineNoMove, FALSE);
 }
 
-#ifdef XRGAME_EXPORTS
 CALifeSimulator& CSE_ALifeObject::alife() const
 {
     VERIFY(m_alife_simulator);
@@ -103,7 +94,6 @@ CALifeSimulator& CSE_ALifeObject::alife() const
 }
 
 Fvector CSE_ALifeObject::draw_level_position() const { return (Position()); }
-#endif
 
 CSE_ALifeObject::~CSE_ALifeObject() {}
 
@@ -143,11 +133,6 @@ void CSE_ALifeObject::STATE_Read(NET_Packet& tNetPacket, u16 size)
         else
         {
             tNetPacket.r_u8();
-            /**
-            u8					l_ucTemp;
-            tNetPacket.r_u8		(l_ucTemp);
-            m_spawn_probability	= (float)l_ucTemp;
-            /**/
         }
         if (m_wVersion < 83)
         {

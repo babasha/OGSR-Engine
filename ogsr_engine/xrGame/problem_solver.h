@@ -15,7 +15,7 @@ struct Bool2Type
     static const bool value = v;
 };
 template <typename _operator_condition, typename _condition_state, typename _operator, typename _condition_evaluator, typename _operator_id_type, bool _reverse_search = false,
-          typename _operator_ptr = _operator*, typename _condition_evaluator_ptr = _condition_evaluator*>
+          typename _operator_ptr_ = _operator*, typename _condition_evaluator_ptr_ = _condition_evaluator*>
 class CProblemSolver
 {
 public:
@@ -29,8 +29,8 @@ public:
     typedef _operator COperator;
     typedef _condition_state CState;
     typedef _condition_evaluator CConditionEvaluator;
-    typedef _operator_ptr _operator_ptr;
-    typedef _condition_evaluator_ptr _condition_evaluator_ptr;
+    typedef _operator_ptr_ _operator_ptr;
+    typedef _condition_evaluator_ptr_ _condition_evaluator_ptr;
     typedef typename _operator_condition::_condition_type _condition_type;
     typedef typename _operator_condition::_value_type _value_type;
     typedef typename _operator::_edge_value_type _edge_value_type;
@@ -42,7 +42,7 @@ public:
         _operator_id_type m_operator_id;
         _operator_ptr m_operator;
 
-        IC SOperator(const _operator_id_type& operator_id, _operator_ptr _operator) : m_operator_id(operator_id), m_operator(_operator) {}
+        IC SOperator(const _operator_id_type& operator_id, _operator_ptr op) : m_operator_id(operator_id), m_operator(op) {}
 
         bool operator<(const _operator_id_type& operator_id) const { return (m_operator_id < operator_id); }
 
@@ -58,23 +58,33 @@ protected:
     xr_vector<_edge_type> m_solution;
     CState m_target_state;
     mutable CState m_current_state;
+    // Памятка значений эвалуаторов на ВРЕМЯ ОДНОГО solve(): actual()
+    // и последующий поиск спрашивают одни и те же свойства. См. goap_stats.h.
+    mutable CState m_solve_cache;
     mutable CState m_temp;
     mutable bool m_applied;
     bool m_actuality;
     bool m_solution_changed;
     bool m_failed;
 
+public:
+    // Vertex cap of one search (stock 8000). A search that finds no plan runs
+    // into it -- ~100 ms on the Switch -- so a planner whose real plans are short
+    // may lower it (CObjectHandlerPlanner::update, ai_oh_search_cap).
+    u32 m_search_cap = 8000;
+    // What the last solve() did: searched at all, and how many vertices.
+    bool m_last_searched = false;
+    u32 m_last_visited = 0;
+
 private:
-    template <bool>
+    // Tag dispatch instead of an in-class explicit specialization (not accepted by GCC).
+    template <bool _search>
     IC bool is_goal_reached_impl(const _index_type& vertex_index) const
     {
-        return is_goal_reached_impl(vertex_index);
+        return is_goal_reached_impl_help(vertex_index, Bool2Type<_search>());
     }
-    template <>
-    IC bool is_goal_reached_impl<true>(const _index_type& vertex_index) const
-    {
-        return is_goal_reached_impl(vertex_index, true);
-    }
+    IC bool is_goal_reached_impl_help(const _index_type& vertex_index, Bool2Type<false>) const { return is_goal_reached_impl(vertex_index); }
+    IC bool is_goal_reached_impl_help(const _index_type& vertex_index, Bool2Type<true>) const { return is_goal_reached_impl(vertex_index, true); }
 
     IC bool is_goal_reached_impl(const _index_type& vertex_index) const;
     IC bool is_goal_reached_impl(const _index_type& vertex_index, bool) const;
@@ -97,9 +107,6 @@ private:
     IC _edge_value_type estimate_edge_weight_impl(const _index_type& vertex_index, bool) const;
 
 protected:
-#ifdef DEBUG
-    IC void validate_properties(const CState& conditions) const;
-#endif
 
 public:
     // common interface
@@ -118,7 +125,7 @@ public:
     IC _edge_value_type estimate_edge_weight(const _index_type& vertex_index) const;
 
     // operator interface
-    IC virtual void add_operator(const _edge_type& operator_id, _operator_ptr _operator);
+    IC virtual void add_operator(const _edge_type& operator_id, _operator_ptr op);
     IC void remove_operator(const _edge_type& operator_id);
     IC _operator_ptr get_operator(const _operator_id_type& operator_id);
     IC const OPERATOR_VECTOR& operators() const;

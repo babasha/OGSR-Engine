@@ -7,7 +7,7 @@
 
 #include "stdafx.h"
 
-//#include "igame_persistent.h"
+//#include "IGame_Persistent.h"
 #include "XR_IOConsole.h"
 
 #include "line_editor.h"
@@ -192,11 +192,6 @@ void CConsole::Execute_cmd() // DIK_RETURN, DIK_NUMPADENTER
 		ExecuteCommand(ec().str_edit());
 	}
 	m_disable_tips = false;
-}
-
-void CConsole::Show_cmd()
-{
-	Show();
 }
 
 void CConsole::Hide_cmd()

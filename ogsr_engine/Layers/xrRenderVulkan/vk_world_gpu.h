@@ -58,6 +58,7 @@ namespace VK { namespace WorldGPU {
 // the end of the render load phase (dynamic spawns add visuals after that, so
 // nothing may read a stale list later).
 const xr_vector<vkFVisual*>& LeafVisuals();
+void DrawnSlice(vkFVisual* fv, u32& first, u32& count);   // the finest index range actually drawn
 void ReleaseLeafVisuals();
 
 // One cullable ENTRY: either a whole mesh (material fragment) or one cluster
@@ -129,8 +130,22 @@ void Cull(VkCommandBuffer cmd, const Fmatrix& viewProj, const Fvector& camPos, c
 
 // True if the Hi-Z occlusion cull pipeline built OK (world_cull_hzb.comp + the
 // 2nd indirect/count buffers). When false, CullColor no-ops and DrawColor must
-// fall back to the frustum set (useOcclusion=false).
+// fall back to the frustum set (DrawSet::A).
 bool OcclusionReady();
+
+// Which of the two indirect/count buffer pairs a Draw* call consumes. The pairs
+// carry different things depending on which cull path ran this frame:
+//
+//            r_hzb_prepass 0 (single phase)      r_hzb_prepass 1 (two phase)
+//   A        Cull()      -> frustum + LOD cut    CullEarly() -> EARLY set
+//   B        CullColor() -> that set, Hi-Z'd     CullLate()  -> LATE set
+//   AB       (not used)                          the whole prepass set
+//
+// Both pairs use the SAME per-group region layout (groupBase prefix sums), which
+// is what lets AB be two indirect draws at identical offsets rather than a merge.
+// An enum class, not the old `bool useOcclusion`: the compiler then finds every
+// call site instead of silently accepting a stale `false`.
+enum class DrawSet : u32 { A = 0, B = 1, AB = 2 };
 
 // Phase A occlusion cull: frustum + Hi-Z test the static set against `hzbView`
 // (the depth pyramid built from THIS frame's prepass depth) → a SEPARATE indirect/
@@ -145,15 +160,55 @@ bool OcclusionReady();
 void CullColor(VkCommandBuffer cmd, const Fmatrix& viewProj, const Fvector& cameraPos,
                VkImageView hzbView, VkSampler hzbSampler, u32 hzbGen);
 
+// ---- Two-phase occlusion (r_hzb_prepass) -----------------------------------
+// True if world_cull_two.comp + the late list built OK. False ⇒ the caller must
+// keep the single-phase Cull/CullColor pair.
+bool TwoPhaseReady();
+
+// PHASE 1. Replaces Cull() for this frame: same cut, same streaming requests and
+// LRU feedback (it is the only full scan now, so it has to keep feeding the
+// streamer), but entries the PREVIOUS frame's pyramid says are hidden go to a
+// compact late list instead of into set A. `prevHzbUsable` false (first frame,
+// resize, a frame where nothing built the pyramid) ⇒ the test is skipped entirely
+// and set A comes out identical to Cull()'s — the safe degenerate case.
+// The previous frame's matrix and eye are remembered internally, so the caller
+// always passes THIS frame's camera. MUST run OUTSIDE a render pass.
+void CullEarly(VkCommandBuffer cmd, const Fmatrix& viewProj, const Fvector& camPos,
+               const Fvector& viewDir, VkImageView hzbView, VkSampler hzbSampler,
+               u32 hzbGen, bool prevHzbUsable);
+
+// PHASE 2. Re-tests ONLY the late list against the pyramid rebuilt from phase 1's
+// depth, into set B, via vkCmdDispatchIndirect over the group count phase 1
+// accumulated — the CPU never learns how many entries were deferred. Run after
+// the phase-1 depth is down and the pyramid has been rebuilt; MUST run OUTSIDE a
+// render pass. After it, the prepass set is A ∪ B and so is the colour set.
+// `hzbFresh` = "the pyramid really was rebuilt from phase-1 depth THIS frame"
+// (CDetailManager::HZBBuiltThisFrame after the forced rebuild). False makes the
+// pass emit the whole late list untested — the deferred entries are already out
+// of set A, so a stale pyramid must never be allowed to drop them a second time.
+void CullLate(VkCommandBuffer cmd, const Fmatrix& viewProj, const Fvector& cameraPos,
+              VkImageView hzbView, VkSampler hzbSampler, u32 hzbGen, bool hzbFresh);
+
 // Depth prepass: indirect depth-only draw of the culled statics (solid + AT
 // variants), reusing the shared depth pipelines. INSIDE the prepass BeginRendering.
-void DrawDepth(VkCommandBuffer cmd, const Fmatrix& viewProj, bool displaceTerrain = false);
+// mvTarget: the camera prepass scope carries the RG16F motion attachment
+// (r_mv_prepass) — bind the pipeline twins that declare it. See RenderQueue::FlushDepth.
+void DrawDepth(VkCommandBuffer cmd, const Fmatrix& viewProj, bool displaceTerrain = false,
+               DrawSet set = DrawSet::A, bool mvTarget = false);
+
+// NORMAL G-buffer: the same culled statics again, into the SSAO normal RT with
+// depth TEST-only, so GTAO gets real vertex normals instead of depth derivatives.
+// Terrain groups are skipped (their prepass depth is tessellated + displaced —
+// a flat re-raster would fail LEQUAL). INSIDE the AOnormal BeginRendering.
+void DrawNormals(VkCommandBuffer cmd, const Fmatrix& viewProj, DrawSet set = DrawSet::A);
 
 // Color pass: indirect forward draw of the culled statics. Binds per group the
 // pipeline (derived like Flush) + material set + env set, pushes mvp(=viewProj)
 // + per-material tail. INSIDE the color BeginRendering. `envSet` = EnvLight set.
-// useOcclusion=true draws the Hi-Z-culled set (CullColor's cmds2/counts2) instead
-// of the frustum set — the caller passes true only when CullColor ran this frame.
+// `set` picks which culled set to draw: A = frustum (single-phase, no occlusion),
+// B = CullColor's Hi-Z set, AB = the two-phase prepass set (EARLY then LATE, one
+// indirect draw each per group — equality with the prepass, so nothing is written
+// but unshaded).
 // atEqual: AT groups draw with the depth-EQUAL/no-write pipeline variant
 // (r_at_equal) — pass true only when THIS view's depth prepass drew the AT set
 // (home pass); compose clones and other callers without a matching AT prepass
@@ -164,14 +219,14 @@ void DrawDepth(VkCommandBuffer cmd, const Fmatrix& viewProj, bool displaceTerrai
 // the terrain groups (they sort first), query 2 the mesh groups; both always
 // begin+end so the frame's result batch stays readable.
 void DrawColor(VkCommandBuffer cmd, const Fmatrix& viewProj, VkDescriptorSet envSet,
-               bool useOcclusion = false, bool atEqual = false, bool prepassZ = false,
+               DrawSet set = DrawSet::A, bool atEqual = false, bool prepassZ = false,
                int fsFrame = -1);
 
 // Cluster-LOD debug overlay (r_cluster_debug): redraw the culled set colored by
 // cluster id — mode 1 = flat fill (UE-style cluster view), 2 = wireframe over
-// the scene. INSIDE the color BeginRendering, after DrawColor. `useOcclusion`
-// must match the DrawColor call so the overlay shows exactly what was drawn.
-void DrawDebug(VkCommandBuffer cmd, const Fmatrix& viewProj, int mode, bool useOcclusion = false);
+// the scene. INSIDE the color BeginRendering, after DrawColor. `set` must match
+// the DrawColor call so the overlay shows exactly what was drawn.
+void DrawDebug(VkCommandBuffer cmd, const Fmatrix& viewProj, int mode, DrawSet set = DrawSet::A);
 
 // ============================================================================
 //  Phase 3 — cluster-LOD SHADOW casters (sun cascades / far map + VSM)
@@ -182,6 +237,13 @@ void DrawDebug(VkCommandBuffer cmd, const Fmatrix& viewProj, int mode, bool useO
 // (VSM pages, cascade static maps) never changes from camera motion.
 
 // Raw data exports (the VSM bin builds its own descriptor sets over these).
+// Bindless groups share pipeline state only. Entry materials use these
+// dense indices, in the same order as the raster descriptor table.
+VkBuffer EntryMaterialBuffer();
+VkDescriptorSet CurrentBindless();
+u32 BindlessMaterialCount();
+const WorldMaterial* BindlessMaterial(u32 index);
+bool GroupUsesEntryMaterials(u32 group);
 VkBuffer MetaBuffer();        // GpuMeshMeta[] SSBO (80 B entries)
 VkBuffer GroupBaseBuffer();   // per-group cmd-region base (= entryOffset)
 u32      EntryCount();        // total cullable entries (dispatch size)
@@ -212,8 +274,8 @@ bool ShadowATActive();
 void CullShadow(VkCommandBuffer cmd, const u32* targets, const Fmatrix* viewProjs,
                 const float* texelWorld, u32 n);
 // skipTerrain: don't issue the terrain groups' draws — the spot/point light
-// maps exclude terrain by design (kSpotCasterMaxR; the r_light_occ heightfield
-// handles under-terrain leaks), so their kTargetDyn draws must too.
+// maps exclude terrain by design (kSpotCasterMaxR; a lamp under the ground is kept
+// off the terrain by sector, vk_light.cpp), so their kTargetDyn draws must too.
 void DrawShadow(VkCommandBuffer cmd, u32 target, const Fmatrix& lightVP, bool skipTerrain = false);
 
 }} // namespace VK::WorldGPU

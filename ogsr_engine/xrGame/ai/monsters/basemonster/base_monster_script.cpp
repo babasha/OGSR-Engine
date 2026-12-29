@@ -1,7 +1,7 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "base_monster.h"
 #include "../../../script_entity_action.h"
-#include "../../../phmovementcontrol.h"
+#include "../../../PHMovementControl.h"
 #include "../../../sight_manager.h"
 #include "../../../detail_path_manager.h"
 #include "../../../ai_object_location.h"
@@ -10,8 +10,8 @@
 #include "../state_manager.h"
 
 #include "../../../ai_debug.h"
-#include "../../../level.h"
-#include "../../../level_debug.h"
+#include "../../../sv_world_lookup.h"
+#include "../../../Level.h"
 
 #include "../control_animation_base.h"
 #include "../control_path_builder_base.h"
@@ -26,7 +26,7 @@
 #include "../../../alife_simulator.h"
 #include "../../../alife_group_registry.h"
 #include "../../../alife_object_registry.h"
-#include "xrServer_Objects_Alife_Monsters.h"
+#include "xrServer_Objects_ALife_Monsters.h"
 
 using namespace MonsterSpace;
 using namespace MonsterSound;
@@ -191,11 +191,17 @@ bool CBaseMonster::bfAssignMovement(CScriptEntityAction* tpEntityAction)
         break;
 
     case CScriptMovementAction::eGoalTypeFollowLeader: {
-        CSE_ALifeMonsterAbstract* const i_am = smart_cast<CSE_ALifeMonsterAbstract*>(ai().alife().objects().object(ID()));
-        VERIFY(i_am);
-        CSE_ALifeOnlineOfflineGroup& group = ai().alife().groups().object(i_am->m_group_id);
+        CSE_ALifeMonsterAbstract* const i_am = smart_cast<CSE_ALifeMonsterAbstract*>(ai().alife().objects().object(ID(), true));
+        if (!i_am)
+            SVWorld::NoteOrphanRead(ID(), *cName(), "monster follow-leader");
 
-        ALife::_OBJECT_ID leader_id = group.commander_id();
+        // ⚠A creature whose server entity is gone has no group, and therefore
+        // no leader -- which the branch below already handles correctly. The
+        // old code read m_group_id straight out of the null behind an empty
+        // Release `VERIFY`; same shape as the 05-08-2026 storm.
+        ALife::_OBJECT_ID leader_id = (ALife::_OBJECT_ID)(-1);
+        if (i_am)
+            leader_id = ai().alife().groups().object(i_am->m_group_id).commander_id();
         bool const should_follow_leader = leader_id != (ALife::_OBJECT_ID)(-1) && leader_id != ID();
         CCustomMonster* const leader = should_follow_leader ? smart_cast<CCustomMonster*>(Level().Objects.net_Find(leader_id)) : NULL;
 
@@ -264,23 +270,6 @@ bool CBaseMonster::bfAssignObject(CScriptEntityAction* tpEntityAction)
     if (!inherited::bfAssignObject(tpEntityAction))
         return (false);
 
-    //	CScriptObjectAction	&l_tObjectAction = tpEntityAction->m_tObjectAction;
-    //	if (!l_tObjectAction.m_tpObject)
-    //		return	(false == (l_tObjectAction.m_bCompleted = true));
-    //
-    //	CEntityAlive	*l_tpEntity		= smart_cast<CEntityAlive*>(l_tObjectAction.m_tpObject);
-    //	if (!l_tpEntity) return	(false == (l_tObjectAction.m_bCompleted = true));
-    //
-    //	switch (l_tObjectAction.m_tGoalType) {
-    //		case eObjectActionTake:
-    //			m_PhysicMovementControl->PHCaptureObject(l_tpEntity);
-    //			break;
-    //		case eObjectActionDrop:
-    //			m_PhysicMovementControl->PHReleaseObject();
-    //			break;
-    //	}
-    //
-    //	l_tObjectAction.m_bCompleted = true;
     return (true);
 }
 
@@ -472,20 +461,6 @@ void CBaseMonster::ProcessScripts()
 
     m_force_real_speed = false;
     m_script_processing_active = false;
-
-#ifdef DEBUG
-    if (psAI_Flags.test(aiMonsterDebug))
-    {
-        DBG().object_info(this, this).remove_item(u32(0));
-        DBG().object_info(this, this).remove_item(u32(1));
-        DBG().object_info(this, this).add_item(*cName(), D3DCOLOR_XRGB(255, 0, 0), 0);
-        DBG().object_info(this, this).add_item("Under script", D3DCOLOR_XRGB(255, 0, 0), 1);
-    }
-    else
-    {
-        DBG().object_info(this, this).clear();
-    }
-#endif
 }
 
 CEntity* CBaseMonster::GetCurrentEnemy()

@@ -21,21 +21,6 @@ VkPipelineColorBlendAttachmentState OpaqueAttachment(VkColorComponentFlags write
     return ba;
 }
 
-VkPipelineColorBlendAttachmentState AdditiveAttachment()
-{
-    VkPipelineColorBlendAttachmentState ba{};
-    ba.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
-                        VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
-    ba.blendEnable         = VK_TRUE;
-    ba.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
-    ba.dstColorBlendFactor = VK_BLEND_FACTOR_ONE;
-    ba.colorBlendOp        = VK_BLEND_OP_ADD;
-    ba.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
-    ba.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
-    ba.alphaBlendOp        = VK_BLEND_OP_ADD;
-    return ba;
-}
-
 VkPipeline CreatePipeline(VkShaderModule vs, VkShaderModule fs, VkFormat colorFmt,
                           VkPipelineLayout layout,
                           const VkPipelineColorBlendAttachmentState& blend,

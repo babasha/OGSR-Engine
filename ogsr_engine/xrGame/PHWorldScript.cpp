@@ -1,4 +1,4 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "Physics.h"
 #include "PHWorld.h"
 #include "PHCommander.h"

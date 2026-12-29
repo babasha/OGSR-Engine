@@ -1,10 +1,10 @@
 #include "stdafx.h"
 
-#include "igame_level.h"
+#include "IGame_Level.h"
 #include "x_ray.h"
-#include "gamefont.h"
-#include "fDemoRecord.h"
-#include "xr_ioconsole.h"
+#include "GameFont.h"
+#include "FDemoRecord.h"
+#include "XR_IOConsole.h"
 #include "xr_input.h"
 #include "xr_object.h"
 #include "CustomHUD.h"
@@ -107,7 +107,6 @@ CDemoRecord::CDemoRecord(const char* name, float life_time) : CEffectorCam(cefDe
     }
     //if (file)
     {
-        //g_position.set_position = false;
         IR_Capture(); // capture input
         m_Camera.invert(Device.mView);
 
@@ -358,14 +357,6 @@ BOOL CDemoRecord::ProcessCam(SCamEffectorInfo& info)
         m_HPB.x -= m_vR.y;
         m_HPB.y -= m_vR.x;
         m_HPB.z += m_vR.z;
-
-        //if (g_position.set_position)
-        //{
-        //    m_Position.set(g_position.p);
-        //    g_position.set_position = false;
-        //}
-        //else
-        //    g_position.p.set(m_Position);
 
         // move
         Fvector vmove;

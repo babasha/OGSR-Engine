@@ -1,47 +1,42 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 
-#include <dinput.h>
+#include "xr_platform_keys.h"
 
-#include "uigamesp.h"
-#include "actor.h"
-#include "level.h"
+#include "UIGameSP.h"
+#include "Actor.h"
+#include "Level.h"
 
-#include "game_cl_Single.h"
+#include "game_cl_single.h"
 #include "ui/UIPdaAux.h"
 #include "xr_level_controller.h"
-#include "actorcondition.h"
+#include "ActorCondition.h"
 #include "object_broker.h"
-#include "GameTaskManager.h"
+#include "GametaskManager.h"
 #include "GameTask.h"
 #include "PDA.h"
 
-#include "ui/UIInventoryWnd.h"
-#include "ui/UITradeWnd.h"
+#include "ui_rml.h" // the inventory, search, trade and talk screens
+#include "UIDialogHolder.h"
+#include "HUDManager.h"
+#include "UICursor.h"
+#include "../xr_3da/CustomHUD.h"
 #include "ui/UIPdaWnd.h"
-#include "ui/UITalkWnd.h"
-#include "ui/UICarBodyWnd.h"
 #include "ui/UIMessageBox.h"
 
-#include "inventory.h"
+#include "Inventory.h"
 #include "HudItem.h"
 
 CUIGameSP::CUIGameSP()
 {
     m_game = NULL;
 
-    InventoryMenu = xr_new<CUIInventoryWnd>();
     PdaMenu = xr_new<CUIPdaWnd>();
-    TalkMenu = xr_new<CUITalkWnd>();
-    UICarBodyMenu = xr_new<CUICarBodyWnd>();
     UIChangeLevelWnd = xr_new<CChangeLevelWnd>();
 }
 
 CUIGameSP::~CUIGameSP()
 {
-    delete_data(InventoryMenu);
     delete_data(PdaMenu);
-    delete_data(TalkMenu);
-    delete_data(UICarBodyMenu);
     delete_data(UIChangeLevelWnd);
 }
 
@@ -60,9 +55,8 @@ void CUIGameSP::shedule_Update(u32 dt)
 
 void CUIGameSP::HideShownDialogs()
 {
-    CUIDialogWnd* mir = MainInputReceiver();
-    if (mir && (mir == InventoryMenu || mir == PdaMenu || mir == TalkMenu || mir == UICarBodyMenu))
-        mir->GetHolder()->StartStopMenu(mir, true);
+    UIRml::ScreenClose("talk");
+    UIRml::InvClose();
 }
 
 void CUIGameSP::SetClGame(game_cl_GameState* g)
@@ -105,14 +99,13 @@ bool CUIGameSP::IR_OnKeyboardPress(int dik)
     switch (bind)
     {
     case kINVENTORY:
-        if (!MainInputReceiver() || MainInputReceiver() == InventoryMenu)
+        if (!MainInputReceiver())
         {
-            auto Pda = pActor->GetPDA();
-            if (!Pda || !Pda->Is3DPDA() || !psActorFlags.test(AF_3D_PDA) || !PdaMenu->IsShown())
-            {
-                m_game->StartStopMenu(InventoryMenu, true);
-                return true;
-            }
+            // ⚠Closing does NOT come back here: while the document is up
+            // UIRml::OnKey owns the keyboard and handles the bound key
+            // itself, so this branch never sees the second press.
+            UIRml::InvOpen();
+            return true;
         }
         break;
 
@@ -120,30 +113,15 @@ bool CUIGameSP::IR_OnKeyboardPress(int dik)
     case kMAP:
     case kCONTACTS: {
         auto Pda = pActor->GetPDA();
-        if ((!Pda || !Pda->Is3DPDA() || !psActorFlags.test(AF_3D_PDA)) && (!MainInputReceiver() || MainInputReceiver() == PdaMenu))
+        if ((!Pda || !Pda->Is3DPDA() || !psActorFlags.test(AF_3D_PDA)) && !MainInputReceiver())
         {
             if (g_actor_allow_pda)
             {
-                PdaMenu->SetActiveSubdialog(bind == kACTIVE_JOBS ? eptQuests : (bind == kMAP ? eptMap : eptContacts));
-                m_game->StartStopMenu(PdaMenu, true);
+                // 10-10: the PDA is an RmlUi screen (ui_rml_pda.cpp); CUIPdaWnd is only its model.
+                Msg("~ [pda] 2D screen (3d pda: %s, g_3d_pda %d)", Pda ? (Pda->Is3DPDA() ? "yes" : "no") : "no pda", psActorFlags.test(AF_3D_PDA) ? 1 : 0);
+                UIRml::PdaOpen(bind == kACTIVE_JOBS ? eptQuests : (bind == kMAP ? eptMap : eptContacts));
                 return true;
             }
-        }
-    }
-    break;
-
-    case kWPN_FIRE:
-    case kWPN_ZOOM: {
-        auto Pda = pActor->GetPDA();
-        if (Pda && Pda->Is3DPDA() && psActorFlags.test(AF_3D_PDA) && PdaMenu->IsShown() && (!MainInputReceiver() || MainInputReceiver() != PdaMenu))
-        {
-            Flags8 IRFlags{};
-            IRFlags.set(recvItem::eCrosshair, psHUD_Flags.test(HUD_CROSSHAIR_RT));
-            IRFlags.set(recvItem::eIndicators, HUD().GetUI()->GameIndicatorsShown());
-
-            HUD().GetUI()->SetMainInputReceiver(PdaMenu, false, IRFlags);
-            Pda->m_bZoomed = true;
-            return true;
         }
     }
     break;
@@ -179,36 +157,33 @@ void CUIGameSP::Render()
     attach_draw_adjust_mode();
 }
 
-void CUIGameSP::StartTalk() { m_game->StartStopMenu(TalkMenu, true); }
+void CUIGameSP::StartTalk() { UIRml::TalkStart(); }
 
 void CUIGameSP::StartCarBody(CInventoryOwner* pOurInv, CInventoryOwner* pOthers)
 {
     if (MainInputReceiver())
         return;
-    UICarBodyMenu->InitCarBody(pOurInv, pOthers);
-    m_game->StartStopMenu(UICarBodyMenu, true);
+    UIRml::CarBodyOpen(pOthers, nullptr);
 }
 void CUIGameSP::StartCarBody(CInventoryOwner* pOurInv, IInventoryBox* pBox)
 {
     if (MainInputReceiver())
         return;
-    UICarBodyMenu->InitCarBody(pOurInv, pBox);
-    m_game->StartStopMenu(UICarBodyMenu, true);
+    UIRml::CarBodyOpen(nullptr, pBox);
 }
 
 void CUIGameSP::ReInitShownUI()
 {
-    if (InventoryMenu->IsShown())
-        InventoryMenu->InitInventory_delayed();
-    else if (UICarBodyMenu->IsShown())
-        UICarBodyMenu->UpdateLists_delayed();
+    // ⭐The one place the game says "what is carried has changed" -- Lua calls it
+    // through update_inventory_window(). Marks; the rebuild is a frame's job.
+    UIRml::InvInvalidate();
 };
 
 extern ENGINE_API BOOL bShowPauseString;
 
 void CUIGameSP::ChangeLevel(GameGraph::_GRAPH_ID game_vert_id, u32 level_vert_id, Fvector pos, Fvector ang, Fvector pos2, Fvector ang2, bool b)
 {
-    if (!MainInputReceiver() || MainInputReceiver() != UIChangeLevelWnd)
+    if ((!MainInputReceiver() || MainInputReceiver() != UIChangeLevelWnd) && !UIChangeLevelWnd->ShownRml())
     {
         UIChangeLevelWnd->m_game_vertex_id = game_vert_id;
         UIChangeLevelWnd->m_level_vertex_id = level_vert_id;
@@ -217,27 +192,30 @@ void CUIGameSP::ChangeLevel(GameGraph::_GRAPH_ID game_vert_id, u32 level_vert_id
         UIChangeLevelWnd->m_position_cancel = pos2;
         UIChangeLevelWnd->m_angles_cancel = ang2;
         UIChangeLevelWnd->m_b_position_cancel = b;
-        m_game->StartStopMenu(UIChangeLevelWnd, true);
+        if (!UIChangeLevelWnd->ShowRml())
+            m_game->StartStopMenu(UIChangeLevelWnd, true);
     }
 }
 
 void CUIGameSP::reset_ui()
 {
     inherited::reset_ui();
-    InventoryMenu->Reset();
     PdaMenu->Reset();
-    TalkMenu->Reset();
-    UICarBodyMenu->Reset();
     UIChangeLevelWnd->Reset();
 }
 
+// The 3D PDA came into the hands / went out of them (CPda::OnActiveItem / OnHiddenItem).
+// 10-10: not the legacy window drawn over the screen any more but the RmlUi screen,
+// opened once the draw animation has played; closing it puts the PDA away.
 void CUIGameSP::ShowHidePda(const bool show)
 {
-    if ((PdaMenu->IsShown() && !show) || (!PdaMenu->IsShown() && show))
+    if (show)
+        UIRml::PdaOpenWhenDrawn(PdaMenu->m_pActiveSection);
+    else
     {
-        m_game->StartStopMenu(PdaMenu, false);
-        if (show || MainInputReceiver() == PdaMenu)
-            HUD().GetUI()->SetMainInputReceiver(nullptr, false);
+        UIRml::PdaCancelPending();
+        if (UIRml::PdaActive())
+            UIRml::ScreenClose("pda");
     }
 }
 
@@ -272,6 +250,11 @@ void CChangeLevelWnd::SendMessage(CUIWindow* pWnd, s16 msg, void* pData)
 void CChangeLevelWnd::OnOk()
 {
     Game().StartStopMenu(this, true);
+    SendChange();
+}
+
+void CChangeLevelWnd::SendChange()
+{
     NET_Packet p;
     p.w_begin(M_CHANGE_LEVEL);
     p.w(&m_game_vertex_id, sizeof(m_game_vertex_id));
@@ -285,16 +268,11 @@ void CChangeLevelWnd::OnOk()
 void CChangeLevelWnd::OnCancel()
 {
     Game().StartStopMenu(this, true);
+    CancelMove();
+}
 
-    auto pGameSP = smart_cast<CUIGameSP*>(HUD().GetUI()->UIGame());
-    if (auto pda = Actor()->GetPDA(); pda && pda->Is3DPDA() && psActorFlags.test(AF_3D_PDA) && pGameSP->PdaMenu->IsShown())
-    {
-        pGameSP->PdaMenu->SetHolder(HUD().GetUI());
-        GetUICursor()->Show();
-        if (pda->m_bZoomed)
-            HUD().GetUI()->SetMainInputReceiver(pGameSP->PdaMenu, false);
-    }
-
+void CChangeLevelWnd::CancelMove()
+{
     if (m_b_position_cancel)
     {
         Actor()->MoveActor(m_position_cancel, m_angles_cancel);
@@ -332,4 +310,58 @@ void CChangeLevelWnd::Hide()
 {
     g_block_pause = false;
     Device.Pause(FALSE, TRUE, TRUE, "CChangeLevelWnd_hide");
+}
+
+// ⭐10-10 (the owner: "the level change comes up all the time and looks old"). Asked on RmlUi -- level_change.rml,
+// the look of the other screens -- while the window stays the MODEL: the scripts write the question into its message
+// box first (bind_stalker level_changer_action: "<level>: <invitation>") and wait for it to stop being shown (dsh,
+// for the autosave of the transition), so it is marked shown and pauses the game exactly as before, only nothing of
+// it is drawn and the answer comes from the document's buttons (native:yes / native:no, Esc and B are no).
+bool CChangeLevelWnd::ShowRml()
+{
+    auto on_act = [this](LPCSTR act) {
+        if (!m_rml)
+            return;
+        m_rml = false; // the close below must not answer a second time
+        UIRml::ScreenClose("dialog");
+        RmlDone();
+        if (!xr_strcmp(act, "yes"))
+            SendChange();
+        else
+            CancelMove();
+    };
+    auto on_close = [this]() {
+        if (!m_rml)
+            return;
+        m_rml = false;
+        RmlDone();
+        CancelMove();
+    };
+    if (!UIRml::DialogOpenNative("level_change.rml", on_act, on_close))
+        return false;
+
+    // "<level>: <invitation>" -> the level as the title, the rest as the question
+    xr_string text = m_messageBox->GetText() ? m_messageBox->GetText() : "";
+    xr_string level;
+    if (const size_t colon = text.find(": "); colon != xr_string::npos && colon < 64)
+    {
+        level = text.substr(0, colon);
+        text.erase(0, colon + 2);
+    }
+    UIRml::LuaSetInner("lc-level", UIRml::LuaText(level.c_str()).c_str());
+    UIRml::LuaShow("lc-level", !level.empty());
+    UIRml::LuaSetInner("lc-text", UIRml::LuaText(text.c_str()).c_str());
+    UIRml::DialogFocus();
+
+    m_rml = true;
+    CUIWindow::Show(true); // IsShown() is what the scripts wait on
+    Show(); // the pause, as the legacy window
+    Msg("~ [rml] level change: asked [%s]", level.c_str());
+    return true;
+}
+
+void CChangeLevelWnd::RmlDone()
+{
+    CUIWindow::Show(false);
+    Hide();
 }

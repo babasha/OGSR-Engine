@@ -6,7 +6,7 @@
 //	Description : ALife dynamic object class
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "xrServer_Objects_ALife.h"
 #include "alife_simulator.h"
 #include "alife_schedule_registry.h"
@@ -19,9 +19,6 @@
 
 void CSE_ALifeDynamicObject::on_spawn()
 {
-#ifdef DEBUG
-//	Msg			("[LSS] spawning object [%d][%d][%s][%s]",ID,ID_Parent,name(),name_replace());
-#endif
 }
 
 void CSE_ALifeDynamicObject::on_register()
@@ -39,7 +36,7 @@ void CSE_ALifeDynamicObject::on_register()
 
 void CSE_ALifeDynamicObject::on_before_register() {}
 
-#include "level.h"
+#include "Level.h"
 #include "map_manager.h"
 
 void CSE_ALifeDynamicObject::on_unregister() { Level().MapManager().RemoveMapLocationByObjectID(ID); }
@@ -56,10 +53,6 @@ void CSE_ALifeDynamicObject::switch_offline()
     R_ASSERT(m_bOnline);
     m_bOnline = false;
     alife().remove_online(this);
-#ifdef DEBUG
-    if (!client_data.empty())
-        Msg("CSE_ALifeDynamicObject::switch_offline: client_data is cleared for [%d][%s]", ID, name_replace());
-#endif // DEBUG
     if (!keep_saved_data_anyway())
         client_data.clear();
 }
@@ -132,10 +125,6 @@ void CSE_ALifeDynamicObject::try_switch_online()
 
     if (!can_switch_online())
     {
-#ifdef DEBUG
-        if (!client_data.empty())
-            Msg("CSE_ALifeDynamicObject::try_switch_online: client_data is cleared for [%d][%s]", ID, name_replace());
-#endif // DEBUG
         if (!keep_saved_data_anyway())
             client_data.clear();
         return;
@@ -149,10 +138,6 @@ void CSE_ALifeDynamicObject::try_switch_online()
 
     if (alife().graph().actor()->o_Position.distance_to(o_Position) > alife().online_distance())
     {
-#ifdef DEBUG
-        if (!client_data.empty())
-            Msg("CSE_ALifeDynamicObject::try_switch_online2: client_data is cleared for [%d][%s]", ID, name_replace());
-#endif // DEBUG
         if (!keep_saved_data_anyway())
             client_data.clear();
         return;
@@ -173,6 +158,10 @@ void CSE_ALifeDynamicObject::try_switch_offline()
     }
 
     if (alife().graph().actor()->o_Position.distance_to(o_Position) <= alife().offline_distance())
+        return;
+
+    // the owner and its inventory are destroyed on the client in one frame
+    if (!alife().offline_budget_take(1 + (u32)children.size()))
         return;
 
     alife().switch_offline(this);

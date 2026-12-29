@@ -18,12 +18,6 @@ IC void CALifeScheduleRegistry::update()
 {
     //	u32							count =
     objects().empty() ? 0 : inherited::update(CUpdatePredicate(m_objects_per_update));
-#ifdef DEBUG
-    if (psAI_Flags.test(aiALife))
-    {
-        //		Msg						("[LSS][SU][%d : %d]",count, objects().size());
-    }
-#endif
 }
 
 IC CSE_ALifeSchedulable* CALifeScheduleRegistry::object(const ALife::_OBJECT_ID& id, bool no_assert) const

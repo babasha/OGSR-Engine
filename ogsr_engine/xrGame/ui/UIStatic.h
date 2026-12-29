@@ -1,7 +1,7 @@
 #pragma once
 
-#include "uiwindow.h"
-#include "../uistaticitem.h"
+#include "UIWindow.h"
+#include "../UIStaticItem.h"
 #include "../script_export_space.h"
 
 class CUIFrameWindow;
@@ -216,7 +216,6 @@ protected:
 
     // Обрезка надписи
     EElipsisPosition m_ElipsisPos;
-    void Elipsis(const Frect& rect, EElipsisPosition elipsisPos);
     int m_iElipsisIndent;
     Frect m_ClipRect;
 

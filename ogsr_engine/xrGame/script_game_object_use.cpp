@@ -1,4 +1,4 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "script_game_object.h"
 #include "UsableScriptObject.h"
 #include "GameObject.h"
@@ -15,7 +15,7 @@
 #include "PHCommander.h"
 #include "PHScriptCall.h"
 #include "PHSimpleCalls.h"
-#include "phworld.h"
+#include "PHWorld.h"
 void CScriptGameObject::SetTipText(LPCSTR tip_text)
 {
     CUsableScriptObject* l_tpUseableScriptObject = smart_cast<CUsableScriptObject*>(&object());

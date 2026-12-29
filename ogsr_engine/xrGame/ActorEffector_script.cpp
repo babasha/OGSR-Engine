@@ -1,4 +1,4 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "ai_space.h"
 #include "script_engine.h"
 #include "ActorEffector.h"

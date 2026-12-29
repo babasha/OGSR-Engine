@@ -4,10 +4,15 @@
 
 #pragma once
 
+// ⚠19-09: ничего из <io.h> (_access/_open/_findfirst и т.п.) в этом модуле
+// не вызывается (грепом проверено) -- включение мёртвое, оставлено
+// MSVC-only вместо портирования вникуда.
+#ifdef _MSC_VER
 #pragma warning(push)
 #pragma warning(disable : 4995)
 #include <io.h>
 #pragma warning(pop)
+#endif
 
 #include "LocatorAPI_defs.h"
 
@@ -217,6 +222,9 @@ public:
     CStreamReader* rs_open(LPCSTR initial, LPCSTR N);
     IReader* r_open(LPCSTR initial, LPCSTR N);
     IC IReader* r_open(LPCSTR N) { return r_open(nullptr, N); }
+    // A small file read again on every event (the camera/pp effector of each hit
+    // on the player): read once, then a reader over the kept bytes. r_close as usual.
+    IReader* r_open_cached(LPCSTR full_path);
     void r_close(IReader*& S);
     void r_close(CStreamReader*& fs);
 
@@ -230,6 +238,9 @@ public:
     const file* exist(LPCSTR path, LPCSTR name);
     const file* exist(string_path& fn, LPCSTR path, LPCSTR name);
     const file* exist(string_path& fn, LPCSTR path, LPCSTR name, LPCSTR ext);
+    // every known file whose full name starts with full_prefix (lowercase, as update_path makes it): one ordered walk
+    // instead of an exist() per guessed name
+    void file_find_prefix(LPCSTR full_prefix, xr_vector<LPCSTR>& out);
 
     void file_delete(LPCSTR path, LPCSTR nm);
     void file_delete(LPCSTR full_path) { file_delete(nullptr, full_path); }

@@ -9,7 +9,6 @@
 #include "stdafx.h"
 #include "../xrRender/FVF.h"  // For FVF::L in debug rendering
 #include "vk_buffer.h"         // For CVulkanBuffer (bone matrices)
-#include "vk_ring_allocator.h" // For VK::RingAlloc (bone region per-frame)
 
 // Forward declarations (must be struct to match Shader.h definitions)
 struct SGeometry;
@@ -109,75 +108,6 @@ public:
 // ============================================================================
 // CBackend - Low-level Vulkan render backend
 // ============================================================================
-// ============================================================================
-// _VertexStream_vk - Dynamic vertex buffer manager (ring buffer)
-// ============================================================================
-// Implements a ring buffer for dynamic vertex data (particles, UI, debug geometry).
-// Uses persistent mapping with NOOVERWRITE/DISCARD pattern like D3D11.
-//
-// Per-frame-in-flight safety: the buffer is sized FRAMES_IN_FLIGHT * region. Each
-// in-flight frame owns one region [slot*region, (slot+1)*region) selected from
-// CommandManager.GetCurrentFrame() inside Lock(). A frame only writes its own region
-// after WaitForFence(slot) in CRender::Begin proved the GPU finished the previous
-// submission that read it, so regions still in flight are never clobbered. Buffer()
-// returns the single VkBuffer (cached handles stay valid) and vOffset is an ABSOLUTE
-// whole-buffer vertex index so draws land in the active region. Mirrors the bone SSBO.
-//
-// Usage:
-//   u32 offset;
-//   void* data = Vertex.Lock(100, 32, offset);  // Lock 100 vertices
-//   memcpy(data, vertices, 100 * 32);
-//   Vertex.Unlock(100, 32);
-//   vkCmdDraw(..., offset, ...);
-// ============================================================================
-class _VertexStream_vk
-{
-private:
-    VkBuffer        m_Buffer = VK_NULL_HANDLE;
-    VmaAllocation   m_Allocation = VK_NULL_HANDLE;
-    void*           m_MappedData = nullptr;
-
-    u32             m_Size = 0;         // Total buffer size in bytes (m_RegionSize * FRAMES_IN_FLIGHT)
-    u32             m_RegionSize = 0;   // Per-frame-in-flight region size in bytes (the usable ring)
-    u32             m_Position = 0;     // Current write position in bytes (absolute, inside the active region)
-    u32             m_CurrentSlot = ~0u;// In-flight slot whose region is currently active (frame-change detector)
-    u32             m_DiscardID = 0;    // Increments on each discard (for tracking)
-
-#ifdef DEBUG
-    u32             dbg_lock = 0;       // Debug: ensure Lock/Unlock pairs
-#endif
-
-public:
-    _VertexStream_vk();
-    ~_VertexStream_vk();
-
-    // Create dynamic vertex buffer (called once at startup)
-    void Create();
-
-    // Destroy buffer
-    void Destroy();
-
-    // Reset at frame begin/end
-    void reset_begin();
-    void reset_end();
-
-    // Accessors
-    IC VkBuffer Buffer() const { return m_Buffer; }
-    IC u32 DiscardID() const { return m_DiscardID; }
-    IC u32 GetSize() const { return m_Size; }
-
-    // Force flush (reset position to start)
-    void Flush() { m_Position = m_Size; }
-
-    // Lock for writing vertex data
-    // Returns pointer to mapped memory, sets vOffset to vertex offset (not byte offset!)
-    // Uses DISCARD (rewind) or NOOVERWRITE (append) strategy
-    void* Lock(u32 vl_Count, u32 Stride, u32& vOffset);
-
-    // Unlock after writing
-    void Unlock(u32 Count, u32 Stride);
-};
-
 class CBackend
 {
 public:
@@ -199,9 +129,6 @@ public:
 
     // === Shadow pass flag (skip pipeline/material/pushconstant rebind in Render()) ===
     bool                    m_bShadowPass = false;
-
-    // === Dynamic vertex/index streams (for runtime geometry) ===
-    _VertexStream_vk        Vertex;
 
     // === Bone matrices for skeletal animation (GPU skinning) ===
     VK::CVulkanBuffer       m_BoneBuffer;                       // Fallback persistent SSBO (legacy)
@@ -360,7 +287,6 @@ public:
     // Get bone buffer for descriptor set binding
     IC VkBuffer GetBoneBuffer() const { return m_BoneBuffer_Current != VK_NULL_HANDLE ? m_BoneBuffer_Current : m_BoneBuffer.m_Buffer; }
     IC bool IsBoneBufferValid() const { return m_BoneBuffer_Current != VK_NULL_HANDLE || m_BoneBuffer.IsValid(); }
-    void SetBoneRegion(VK::RingAlloc alloc);
 
     // ========================================================================
     // Render target (P3 - Later)
@@ -409,14 +335,6 @@ public:
     // ========================================================================
     void dbg_Draw(D3DPRIMITIVETYPE T, FVF::L* pVerts, int vcnt, u16* pIdx, int pcnt);
     void dbg_Draw(D3DPRIMITIVETYPE T, FVF::L* pVerts, int pcnt);
-    IC void dbg_DrawAABB(Fvector& T, float sx, float sy, float sz, u32 C)
-    {
-        Fvector half_dim;
-        half_dim.set(sx, sy, sz);
-        Fmatrix TM;
-        TM.translate(T);
-        dbg_DrawOBB(TM, half_dim, C);
-    }
     void dbg_DrawOBB(Fmatrix& T, Fvector& half_dim, u32 C);
     IC void dbg_DrawTRI(Fmatrix& T, Fvector* p, u32 C) { dbg_DrawTRI(T, p[0], p[1], p[2], C); }
     void dbg_DrawTRI(Fmatrix& T, Fvector& p1, Fvector& p2, Fvector& p3, u32 C);

@@ -1,5 +1,5 @@
-#include "stdafx.h"
-#include "weaponwalther.h"
+#include "StdAfx.h"
+#include "WeaponWalther.h"
 
 CWeaponWalther::CWeaponWalther(void) : CWeaponPistol("WALTHER")
 {

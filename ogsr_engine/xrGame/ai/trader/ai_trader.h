@@ -9,7 +9,7 @@
 #pragma once
 
 #include "../../CustomMonster.h"
-#include "../../inventoryowner.h"
+#include "../../InventoryOwner.h"
 #include "../../script_entity.h"
 #include "../../sound_player.h"
 #include "../../AI_PhraseDialogManager.h"
@@ -95,8 +95,6 @@ public:
     virtual bool bfAssignSound(CScriptEntityAction* tpEntityAction);
 
     virtual ALife::ERelationType tfGetRelationType(const CEntityAlive* tpEntityAlive) const;
-
-    IC bool busy_now() const { return (m_busy_now); }
 
 private:
     CSoundPlayer* m_sound_player;

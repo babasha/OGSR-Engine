@@ -1,8 +1,8 @@
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "PHShellCreator.h"
 #include "PhysicsShell.h"
-#include "gameobject.h"
-#include "physicsshellholder.h"
+#include "GameObject.h"
+#include "PhysicsShellHolder.h"
 #include "../Include/xrRender/Kinematics.h"
 
 void CPHShellSimpleCreator::CreatePhysicsShell()
@@ -18,9 +18,6 @@ void CPHShellSimpleCreator::CreatePhysicsShell()
     if (owner->PPhysicsShell())
         return;
     owner->PPhysicsShell() = P_create_Shell();
-#ifdef DEBUG
-    owner->PPhysicsShell()->dbg_obj = owner;
-#endif
     owner->m_pPhysicsShell->build_FromKinematics(pKinematics, 0);
 
     if (owner->m_pPhysicsShell->get_ElementsNumber() == 0)

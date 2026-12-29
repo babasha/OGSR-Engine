@@ -2,13 +2,14 @@
 
 //////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
-#include "hudmanager.h"
+#include "StdAfx.h"
+#include "../xrCore/load_prof.h"   // per-spawn breakdown
+#include "HUDManager.h"
 #include "Entity.h"
-#include "actor.h"
-#include "xrserver_objects_alife_monsters.h"
-#include "entity.h"
-#include "level.h"
+#include "Actor.h"
+#include "xrServer_Objects_ALife_Monsters.h"
+#include "Entity.h"
+#include "Level.h"
 #include "seniority_hierarchy_holder.h"
 #include "team_hierarchy_holder.h"
 #include "squad_hierarchy_holder.h"
@@ -52,16 +53,6 @@ void CEntity::OnEvent(NET_Packet& P, u16 type)
         P.r_u16(id);
         P.r_u32(cl);
         CObject* who = Level().Objects.net_Find(id);
-        if (who)
-        {
-            if (this != who)
-            {
-                if (bDebug)
-                    Msg("%s %s %s %s", *cName(), "Killed by ", *(who->cName()), "...");
-            }
-            else if (bDebug)
-                Msg("%s %s", *cName(), "Crashed...");
-        };
         Die(who);
     }
     break;
@@ -83,10 +74,34 @@ void CEntity::Die(CObject* who)
     }
 }
 
+void CEntity::re_register_member()
+{
+    if (m_registered_member)
+        return;
+
+    m_registered_member = true;
+
+    auto& squad = Level().seniority_holder().team(g_Team()).squad(g_Squad());
+    // A group's membership is a bitmask, so a full one cannot take another
+    // member -- net_Spawn walks to the next group for exactly this reason.
+    while (squad.group(g_Group()).members().size() == sizeof(squad_mask_type) * 8)
+        ++id_Group;
+
+    squad.group(g_Group()).register_member(this);
+    ++squad.group(g_Group()).m_dwAliveCount;
+}
+
 //обновление состояния
 float CEntity::CalcCondition(float hit)
 {
     // If Local() - perform some logic
+    if (!_valid(hit))
+    {
+        static u32 s_n = 0;
+        if (s_n++ < 32)
+            Msg("!! [entity] '%s' (id %u) got a non-finite condition hit (%f), health %f -- ignored", cName().c_str(), ID(), hit, GetfHealth());
+        return 0.f;
+    }
     if (Local() && g_Alive())
     {
         SetfHealth(GetfHealth() - hit);
@@ -98,8 +113,6 @@ float CEntity::CalcCondition(float hit)
 // void CEntity::Hit			(float perc, Fvector &dir, CObject* who, s16 element,Fvector position_in_object_space, float impulse, ALife::EHitType hit_type)
 void CEntity::Hit(SHit* pHDS)
 {
-    if (bDebug)
-        Msg("Process HIT: [%s]", cName().c_str());
 
     // *** process hit calculations
     // Calc impulse
@@ -148,6 +161,7 @@ void CEntity::Load(LPCSTR section)
 
 BOOL CEntity::net_Spawn(CSE_Abstract* DC)
 {
+    LoadProf::Scope _lpNetSpawn("entity.net_Spawn");
     m_level_death_time = 0;
     m_game_death_time = 0;
     m_killer_id = ALife::_OBJECT_ID(-1);
@@ -158,6 +172,11 @@ BOOL CEntity::net_Spawn(CSE_Abstract* DC)
     // Initialize variables
     if (E)
     {
+        if (!_valid(E->fHealth))
+        {
+            Msg("!! [entity] '%s' (id %u) loaded with a non-finite health (%f) from the save -- using 1.0", cName().c_str(), ID(), E->fHealth);
+            E->fHealth = 1.f;
+        }
         SetfHealth(E->fHealth);
         VERIFY((E->m_killer_id == ALife::_OBJECT_ID(-1)) || !g_Alive());
         m_killer_id = E->m_killer_id;
@@ -250,20 +269,6 @@ void CEntity::KillEntity(u16 whoID)
 {
     if (whoID != ID())
     {
-#ifdef DEBUG
-        if (m_killer_id != ALife::_OBJECT_ID(-1))
-        {
-            Msg("! Entity [%s][%s] already has killer with id %d, but new killer id arrived - %d", *cNameSect(), *cName(), m_killer_id, whoID);
-
-            CObject* old_killer = Level().Objects.net_Find(m_killer_id);
-            Msg("! Old killer is %s", old_killer ? *old_killer->cName() : "unknown");
-
-            CObject* new_killer = Level().Objects.net_Find(whoID);
-            Msg("! New killer is %s", new_killer ? *new_killer->cName() : "unknown");
-
-            VERIFY(m_killer_id == ALife::_OBJECT_ID(-1));
-        }
-#endif
     }
     else
     {
@@ -275,6 +280,14 @@ void CEntity::KillEntity(u16 whoID)
 
     set_death_time();
 
+    // ⭐The moment somebody decides this entity is dead, and the only place that
+    // turns a local opinion into a GE_DIE for the whole world. Printed
+    // unconditionally: it happens once per death, and "which process said so,
+    // holding what health" is exactly the question the server's ledger cannot
+    // answer about itself. Both binaries link xrGame, so whichever process
+    // decided is the one whose log carries the line.
+    Msg("~ [death] KillEntity id=%u '%s' hp=%.4f local=%d killer=%u frame=%u", ID(), cName().c_str(), GetfHealth(), Local() ? 1 : 0, whoID, Device.dwFrame);
+
     if (!getDestroy())
     {
         NET_Packet P;
@@ -285,12 +298,6 @@ void CEntity::KillEntity(u16 whoID)
         u_EventSend(P, net_flags(TRUE, TRUE, FALSE, TRUE));
     }
 };
-
-// void CEntity::KillEntity(CObject* who)
-//{
-//	VERIFY			(who);
-//	if (who) KillEntity(who->ID());
-// }
 
 void CEntity::reinit() { inherited::reinit(); }
 

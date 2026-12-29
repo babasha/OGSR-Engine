@@ -3,7 +3,7 @@
 // MilitaryOutfit - защитный костюм военного
 ///////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "StdAfx.h"
 #include "MilitaryOutfit.h"
 
 CMilitaryOutfit::CMilitaryOutfit() {}
